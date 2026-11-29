@@ -1,0 +1,59 @@
+name: Build & Release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run unit & integration tests
+        run: cargo test --locked
+
+      - name: Build release binary
+        run: cargo build --release --locked --bin islanddanik
+
+      - name: Verify footprint & system DLL imports
+        shell: pwsh
+        run: |
+          $exe = Get-Item "target\release\islanddanik.exe"
+          $mb = [Math]::Round($exe.Length / 1MB, 3)
+          Write-Host "Executable size: $($exe.Length) bytes ($mb MB)"
+          if ($exe.Length -gt 10485760) {
+            throw "Executable exceeds 10 MB hard limit: $($exe.Length) bytes"
+          }
+
+          $dumpbin = Get-ChildItem "C:\Program Files\Microsoft Visual Studio" -Recurse -Filter "dumpbin.exe" -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match "Hostx64\\x64" } |
+            Select-Object -First 1
+          if ($dumpbin) {
+            & $dumpbin.FullName /DEPENDENTS $exe.FullName
+          }
+
+      - name: Upload release binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: islanddanik-windows-x64
+          path: target/release/islanddanik.exe
+
+      - name: Create GitHub Release (on tag push)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: target/release/islanddanik.exe
+          generate_release_notes: true

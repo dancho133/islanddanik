@@ -10,7 +10,7 @@
 * **Shell fill:** Pure `#000000` (`D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }`).
 * **Top specular highlight:** Inner top arc/stroke `rgba(255, 255, 255, 0.16)` (`0.5px` logical).
 * **Outer hairline contour:** `1px` `rgba(255, 255, 255, 0.09)` (keeps `#000000` pill crisp on black wallpapers and dark titlebars).
-* **Soft outer shadow:** Pre-rendered/Direct2D shadow gaussian halo (`rgba(0,0,0,0.65)` inside expanded window buffer margin) so `SetWindowRgn` clips cleanly or shadows blend naturally over desktop.
+* **Soft outer shadow:** Layered multi-pass ambient shadow halo drawn into the premultiplied DIB buffer around the pill (`HOST_W_DIP = 460`, `HOST_H_DIP = 240`, top offset `12` DIP) so rounded borders and specular rims blend cleanly via `UpdateLayeredWindow(ULW_ALPHA)` over any wallpaper.
 * **Corner radii:**
   * `Idle` / `Compact` / `Split`: `height / 2` (full pill, equivalent to `9999px`).
   * `Expanded`: `36px–40px` continuous Apple-style rounded rect.
@@ -28,15 +28,16 @@
 
 ## 3. Island States & Dimensions (Logical DIPs at 100% Scale)
 
-1. **`Idle` (`124 x 32`):** Black pill at top-center (`top = 6px`), subtle optical camera lens dot (`#141418` with tiny blue/green glint) on left, crisp `HH:MM` clock (`tnum`) centered/right, and subtle status dot (`#30D158` or `#FF9F0A` during focus timer).
-2. **`Compact` (`242 x 34`):** Left: `22x22` rounded-`6px` album cover (or timer/status icon); middle: truncated track title; right: `20x20` mini battery ring (if wireless device present) + 4-bar live waveform (`#FF7EB6` -> `#C084FC` gradient).
-3. **`Split` (`176 x 34` + `12px` gap + `52 x 34`):** Left pill: active media (`22x22` cover + title + 4-bar wave); `12px` click-through gap; Right bubble: active Focus timer (`MM:SS`) or primary wireless device battery ring.
-4. **`Expanded` (`408 x 186`, `radius = 38px`):**
-   * **Top micro-bar (height `26px`):** Minimal SF icon switcher (`Now Playing` waveform, `Devices` headphones, `Focus` timer/sliderring, `Shelf` tray) on left + compact `Pin` & `Hide` icons on right.
-   * **Tab 1 — Now Playing:** `52x52` `rounded-[14px]` cover, track title + artist, 6-bar waveform, `5px` interactive seek bar with `H:MM:SS` / `-H:MM:SS` `tnum`, transport row (Devices pill left, `Prev`/`Play-Pause` `44px` circle/`Next` center, expanding `VolumeCapsule` right with 3-tier wave opacity).
-   * **Tab 2 — Devices:** 4-column grid of Apple Watch battery rings (`r=18`, `stroke=3.4px`, `#30D158` >20%, `#FFD60A` <=20%, `#FF453A` <=10%) with SF icon strictly **inside** the ring and `%` + truncated name **below** in `tnum`, plus monitor selector button (`SFIconDisplay`) in header.
-   * **Tab 3 — Focus Timer:** Preset pills (`15m`, `25m`, `45m`, `+1m/-1m`), large `tnum` `MM:SS` readout, Start/Pause/Reset controls.
-   * **Tab 4 — File Shelf:** Drag-and-drop dropzone with `SFIconShelf`, count badge, and compact file chips (click to open / drag out / clear).
+1. **`Idle` (`124 x 34`):** Black pill at top-center (`top = 12` DIP inside layered host), subtle optical camera lens dot (`#141418` with tiny blue/green glint) on left, crisp `HH:MM` clock (`tnum`) centered/right, and subtle status dot (`#30D158` or `#FF9F0A` during focus timer).
+2. **`Compact` (`228 x 36`):** Left: `22x22` rounded-`6px` album cover (or timer/status icon); middle: truncated track title; right: `20x20` mini battery ring (if wireless device present) + 4-bar live waveform (`#FF7EB6` -> `#C084FC` gradient).
+3. **`Split` (`214 x 36` + `12px` gap + `78 x 36`):** Left pill: active media (`22x22` cover + title + 4-bar wave); `12px` transparent click-through gap; Right bubble: active Focus timer (`MM:SS`) or primary wireless device battery ring.
+4. **`VolumeHud` (`248 x 38`):** Transient master audio volume / mute capsule shown on OS volume changes.
+5. **`Expanded` (`384 x 186`, `radius = 38px`):**
+   * **Top micro-bar (height `26px`):** Minimal SF icon switcher (`Now Playing` waveform, `Devices` headphones, `Focus` timer, `Shelf` tray) on left + compact `Pin` & `Hide` icons on right.
+   * **Tab 1 — Now Playing:** `52x52` `rounded-[14px]` cover, track title + artist, 4-bar pink->violet waveform, `5px` interactive seek bar with `H:MM:SS` / `-H:MM:SS` `tnum`, transport row (Devices badge left, `Prev`/`Play-Pause` `44px` circle/`Next` center, `VolumeCapsule` right).
+   * **Tab 2 — Devices:** Up to 4-column grid of Apple Watch battery rings (`#30D158` >20%, `#FFD60A` <=20%, `#FF453A` <=10%) with SF icon strictly **inside** the ring and `%` + truncated name **below** in `tnum`, plus monitor switcher button (`SFIconDisplay`) in header.
+   * **Tab 3 — Focus Timer:** Preset pills (`15m`, `25m`, `45m`, `+1m/-1m`), large `tnum` `MM:SS` readout (`SemiBold`), Start/Pause/Reset controls.
+   * **Tab 4 — File Shelf:** Drag-and-drop dropzone with `SFIconShelf`, count badge, and compact file chips (click to open / drag out via `DoDragDrop` / clear).
 
 ## 4. Locked 16 Apple SF Hierarchical SVGs (+ Minimal Geometric Timer/Close Primitives)
 
