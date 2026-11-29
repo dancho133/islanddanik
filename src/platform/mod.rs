@@ -1,4 +1,8 @@
+pub mod autostart;
+pub mod gamemode;
 pub mod monitors;
+pub mod tray;
+pub mod window;
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};

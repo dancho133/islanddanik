@@ -1,0 +1,220 @@
+use crate::platform::WM_APP_TRAY;
+use crate::platform::monitors::MonitorInfo;
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Shell::{
+    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
+    Shell_NotifyIconW,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, HICON, IDI_APPLICATION, LoadIconW,
+    MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, PostMessageW, SetForegroundWindow,
+    TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, TrackPopupMenuEx, WM_NULL,
+};
+use windows::core::{HSTRING, PCWSTR};
+
+pub const CMD_TOGGLE_HIDE: u32 = 1001;
+pub const CMD_TOGGLE_EXPAND: u32 = 1002;
+pub const CMD_TOGGLE_CLOCK: u32 = 1003;
+pub const CMD_TOGGLE_AUTOSTART: u32 = 1004;
+pub const CMD_EXIT: u32 = 1005;
+pub const CMD_MONITOR_BASE: u32 = 1100;
+
+pub fn build_tray_tooltip(user_hidden: bool, monitors: &[MonitorInfo]) -> String {
+    let state = if user_hidden { "Hidden" } else { "Active" };
+    let mon = monitors.first().map(|m| m.device_name.as_str()).unwrap_or("Primary");
+    format!("IslandDanik — {} ({})", state, mon)
+}
+
+fn fill_tip(buf: &mut [u16; 128], text: &str) {
+    buf.fill(0);
+    for (i, ch) in text.encode_utf16().take(127).enumerate() {
+        buf[i] = ch;
+    }
+}
+
+pub fn load_app_icon() -> HICON {
+    unsafe {
+        if let Ok(hmod) = GetModuleHandleW(None)
+            && let Ok(icon) = LoadIconW(Some(hmod.into()), PCWSTR(1 as *const u16))
+            && !icon.is_invalid()
+        {
+            return icon;
+        }
+        LoadIconW(None, IDI_APPLICATION).unwrap_or_default()
+    }
+}
+
+pub struct TrayIcon {
+    hwnd: HWND,
+    added: bool,
+}
+
+impl TrayIcon {
+    pub fn add(hwnd: HWND, tooltip: &str) -> Self {
+        let mut nid = NOTIFYICONDATAW {
+            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: hwnd,
+            uID: 1,
+            uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
+            uCallbackMessage: WM_APP_TRAY,
+            hIcon: load_app_icon(),
+            ..Default::default()
+        };
+        fill_tip(&mut nid.szTip, tooltip);
+        let added = unsafe { Shell_NotifyIconW(NIM_ADD, &nid).as_bool() };
+        Self { hwnd, added }
+    }
+
+    pub fn recreate(&mut self, tooltip: &str) {
+        self.remove();
+        let mut nid = NOTIFYICONDATAW {
+            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: self.hwnd,
+            uID: 1,
+            uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
+            uCallbackMessage: WM_APP_TRAY,
+            hIcon: load_app_icon(),
+            ..Default::default()
+        };
+        fill_tip(&mut nid.szTip, tooltip);
+        self.added = unsafe { Shell_NotifyIconW(NIM_ADD, &nid).as_bool() };
+    }
+
+    pub fn update_tooltip(&self, tooltip: &str) {
+        if !self.added {
+            return;
+        }
+        let mut nid = NOTIFYICONDATAW {
+            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: self.hwnd,
+            uID: 1,
+            uFlags: NIF_TIP,
+            ..Default::default()
+        };
+        fill_tip(&mut nid.szTip, tooltip);
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
+        }
+    }
+
+    pub fn remove(&mut self) {
+        if self.added {
+            let nid = NOTIFYICONDATAW {
+                cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+                hWnd: self.hwnd,
+                uID: 1,
+                ..Default::default()
+            };
+            unsafe {
+                let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
+            }
+            self.added = false;
+        }
+    }
+}
+
+impl Drop for TrayIcon {
+    fn drop(&mut self) {
+        self.remove();
+    }
+}
+
+/// Shows native Win32 context menu at cursor and returns chosen command ID (`0` if cancelled).
+pub fn show_context_menu(
+    hwnd: HWND,
+    user_hidden: bool,
+    expanded: bool,
+    idle_show_clock: bool,
+    autostart_enabled: bool,
+    monitors: &[MonitorInfo],
+    active_device: &str,
+) -> u32 {
+    unsafe {
+        let Ok(menu) = CreatePopupMenu() else {
+            return 0;
+        };
+
+        let show_lbl = HSTRING::from(if user_hidden {
+            "Show Island (Ctrl+Alt+H)"
+        } else {
+            "Hide Island (Ctrl+Alt+H)"
+        });
+        let exp_lbl = HSTRING::from(if expanded { "Collapse" } else { "Expand" });
+        let clock_lbl = HSTRING::from("Show Clock When Idle");
+        let start_lbl = HSTRING::from("Start with Windows");
+        let exit_lbl = HSTRING::from("Exit IslandDanik");
+
+        let _ = AppendMenuW(menu, MF_STRING, CMD_TOGGLE_HIDE as usize, &show_lbl);
+        let _ = AppendMenuW(menu, MF_STRING, CMD_TOGGLE_EXPAND as usize, &exp_lbl);
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING | if idle_show_clock { MF_CHECKED } else { MF_UNCHECKED },
+            CMD_TOGGLE_CLOCK as usize,
+            &clock_lbl,
+        );
+
+        let sub = CreatePopupMenu().ok();
+        if let Some(sub_menu) = sub {
+            for (idx, m) in monitors.iter().enumerate() {
+                let title = HSTRING::from(format!(
+                    "{}{} ({}x{} @ {}%)",
+                    m.device_name,
+                    if m.is_primary { " [Primary]" } else { "" },
+                    m.width_px(),
+                    m.height_px(),
+                    (m.scale() * 100.0).round() as u32
+                ));
+                let chk = if m.device_name == active_device {
+                    MF_CHECKED
+                } else {
+                    MF_UNCHECKED
+                };
+                let _ = AppendMenuW(
+                    sub_menu,
+                    MF_STRING | chk,
+                    (CMD_MONITOR_BASE as usize) + idx,
+                    &title,
+                );
+            }
+            let mon_title = HSTRING::from("Display Monitor");
+            let _ = AppendMenuW(menu, MF_POPUP, sub_menu.0 as usize, &mon_title);
+        }
+
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING | if autostart_enabled { MF_CHECKED } else { MF_UNCHECKED },
+            CMD_TOGGLE_AUTOSTART as usize,
+            &start_lbl,
+        );
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+        let _ = AppendMenuW(menu, MF_STRING, CMD_EXIT as usize, &exit_lbl);
+
+        let mut pt = POINT::default();
+        let _ = GetCursorPos(&mut pt);
+        let _ = SetForegroundWindow(hwnd);
+        let cmd = TrackPopupMenuEx(
+            menu,
+            (TPM_RETURNCMD | TPM_LEFTALIGN | TPM_BOTTOMALIGN).0,
+            pt.x,
+            pt.y,
+            hwnd,
+            None,
+        );
+        let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
+        let _ = DestroyMenu(menu);
+        cmd.0.max(0) as u32
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tray_tooltip_describes_visibility_cleanly() {
+        assert!(build_tray_tooltip(false, &[]).contains("IslandDanik"));
+        assert!(build_tray_tooltip(true, &[]).contains("Hidden"));
+    }
+}
