@@ -9,7 +9,6 @@ use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
 pub const WM_APP_SENSOR: u32 = WM_APP + 1;
 pub const WM_APP_TRAY: u32 = WM_APP + 2;
-pub const WM_APP_SHELF_DROP: u32 = WM_APP + 3;
 
 pub const SENSOR_MEDIA: usize = 1;
 pub const SENSOR_AUDIO: usize = 2;

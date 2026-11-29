@@ -34,6 +34,7 @@ impl Default for AppConfig {
 /// Returns the per-user writable application data directory (`%LOCALAPPDATA%\IslandDanik`).
 pub fn app_data_dir() -> PathBuf {
     std::env::var_os("LOCALAPPDATA")
+        .filter(|s| !s.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
         .join("IslandDanik")
@@ -43,7 +44,15 @@ pub fn app_data_dir() -> PathBuf {
 pub fn load_config(path: &Path) -> AppConfig {
     let raw = match fs::read_to_string(path) {
         Ok(s) => s,
-        Err(_) => return AppConfig::default(),
+        Err(err) => {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                crate::logging::log_line(
+                    "WARN",
+                    &format!("failed to read config {:?}, using defaults: {}", path, err),
+                );
+            }
+            return AppConfig::default();
+        }
     };
     let mut cfg: AppConfig = match serde_json::from_str(&raw) {
         Ok(parsed) => parsed,

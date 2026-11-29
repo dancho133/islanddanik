@@ -14,6 +14,25 @@ use windows::Win32::System::Com::{
 };
 use windows::core::{PCWSTR, implement};
 
+struct ComGuard(bool);
+
+impl ComGuard {
+    fn init_mta() -> Self {
+        let ok = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
+        Self(ok)
+    }
+}
+
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe {
+                CoUninitialize();
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AudioSnapshot {
     pub volume_pct: u8,
@@ -70,40 +89,23 @@ struct DeviceNotifyCb {
 }
 
 impl IMMNotificationClient_Impl for DeviceNotifyCb_Impl {
-    fn OnDeviceStateChanged(
-        &self,
-        _pwstrdeviceid: &PCWSTR,
-        _dwnewstate: DEVICE_STATE,
-    ) -> windows::core::Result<()> {
+    fn OnDeviceStateChanged(&self, _: &PCWSTR, _: DEVICE_STATE) -> windows::core::Result<()> {
         Ok(())
     }
-
-    fn OnDeviceAdded(&self, _pwstrdeviceid: &PCWSTR) -> windows::core::Result<()> {
+    fn OnDeviceAdded(&self, _: &PCWSTR) -> windows::core::Result<()> {
         Ok(())
     }
-
-    fn OnDeviceRemoved(&self, _pwstrdeviceid: &PCWSTR) -> windows::core::Result<()> {
+    fn OnDeviceRemoved(&self, _: &PCWSTR) -> windows::core::Result<()> {
         Ok(())
     }
-
-    fn OnDefaultDeviceChanged(
-        &self,
-        flow: EDataFlow,
-        role: ERole,
-        _pwstrdefaultdeviceid: &PCWSTR,
-    ) -> windows::core::Result<()> {
+    fn OnDefaultDeviceChanged(&self, flow: EDataFlow, role: ERole, _: &PCWSTR) -> windows::core::Result<()> {
         if flow == eRender && role == eConsole {
             self.pending_rebind.store(true, Ordering::Relaxed);
             let _ = self.tx.send(AudioCommand::RebindDefaultDevice);
         }
         Ok(())
     }
-
-    fn OnPropertyValueChanged(
-        &self,
-        _pwstrdeviceid: &PCWSTR,
-        _key: &PROPERTYKEY,
-    ) -> windows::core::Result<()> {
+    fn OnPropertyValueChanged(&self, _: &PCWSTR, _: &PROPERTYKEY) -> windows::core::Result<()> {
         Ok(())
     }
 }
@@ -112,6 +114,35 @@ pub struct AudioMonitor {
     state: Arc<Mutex<AudioSnapshot>>,
     tx: mpsc::Sender<AudioCommand>,
     join: Option<std::thread::JoinHandle<()>>,
+}
+
+fn bind_default_endpoint(
+    enum_opt: &Option<IMMDeviceEnumerator>,
+    vol_cb: &IAudioEndpointVolumeCallback,
+    state_bg: &Arc<Mutex<AudioSnapshot>>,
+    pending_rebind: &Arc<AtomicBool>,
+    hwnd_raw: isize,
+    emit_hud: bool,
+) -> Option<IAudioEndpointVolume> {
+    unsafe {
+        let enumerator = enum_opt.as_ref()?;
+        let device = enumerator.GetDefaultAudioEndpoint(eRender, eConsole).ok()?;
+        let vol: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None).ok()?;
+        let _ = vol.RegisterControlChangeNotify(vol_cb);
+        let scalar = vol.GetMasterVolumeLevelScalar().unwrap_or(0.5);
+        let muted = vol.GetMute().map(|b| b.as_bool()).unwrap_or(false);
+        {
+            let mut g = state_bg.lock().unwrap_or_else(|e| e.into_inner());
+            g.volume_pct = scalar_to_percent(scalar);
+            g.muted = muted;
+            g.available = true;
+        }
+        pending_rebind.store(false, Ordering::Relaxed);
+        if emit_hud {
+            post_sensor_wake(hwnd_raw, SENSOR_AUDIO);
+        }
+        Some(vol)
+    }
 }
 
 impl AudioMonitor {
@@ -123,19 +154,22 @@ impl AudioMonitor {
 
         let join = std::thread::Builder::new()
             .name("audio-sensor".into())
-            .spawn(move || unsafe {
-                let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            .spawn(move || {
+                // `_com` is declared first so it drops LAST, ensuring all COM pointers release before CoUninitialize().
+                let _com = ComGuard::init_mta();
                 let pending_rebind = Arc::new(AtomicBool::new(false));
 
                 let enumerator: Option<IMMDeviceEnumerator> =
-                    CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok();
+                    unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok() };
                 let notify_cb: Option<IMMNotificationClient> = enumerator.as_ref().map(|e| {
                     let client: IMMNotificationClient = DeviceNotifyCb {
                         tx: tx_cb,
                         pending_rebind: Arc::clone(&pending_rebind),
                     }
                     .into();
-                    let _ = e.RegisterEndpointNotificationCallback(&client);
+                    unsafe {
+                        let _ = e.RegisterEndpointNotificationCallback(&client);
+                    }
                     client
                 });
 
@@ -146,51 +180,49 @@ impl AudioMonitor {
                 }
                 .into();
 
-                let bind_endpoint = |enum_opt: &Option<IMMDeviceEnumerator>,
-                                     emit_hud: bool|
-                 -> Option<IAudioEndpointVolume> {
-                    let enumerator = enum_opt.as_ref()?;
-                    let device = enumerator.GetDefaultAudioEndpoint(eRender, eConsole).ok()?;
-                    let vol: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None).ok()?;
-                    let _ = vol.RegisterControlChangeNotify(&vol_cb);
-                    let scalar = vol.GetMasterVolumeLevelScalar().unwrap_or(0.5);
-                    let muted = vol.GetMute().map(|b| b.as_bool()).unwrap_or(false);
-                    {
-                        let mut g = state_bg.lock().unwrap_or_else(|e| e.into_inner());
-                        g.volume_pct = scalar_to_percent(scalar);
-                        g.muted = muted;
-                        g.available = true;
-                    }
-                    pending_rebind.store(false, Ordering::Relaxed);
-                    if emit_hud {
-                        post_sensor_wake(hwnd_raw, SENSOR_AUDIO);
-                    }
-                    Some(vol)
-                };
-
-                let mut endpoint = bind_endpoint(&enumerator, false);
+                let mut endpoint = bind_default_endpoint(
+                    &enumerator,
+                    &vol_cb,
+                    &state_bg,
+                    &pending_rebind,
+                    hwnd_raw,
+                    false,
+                );
 
                 while let Ok(cmd) = rx.recv() {
                     match cmd {
                         AudioCommand::RebindDefaultDevice => {
                             if let Some(prev) = endpoint.take() {
-                                let _ = prev.UnregisterControlChangeNotify(&vol_cb);
+                                unsafe {
+                                    let _ = prev.UnregisterControlChangeNotify(&vol_cb);
+                                }
                             }
-                            endpoint = bind_endpoint(&enumerator, true);
+                            endpoint = bind_default_endpoint(
+                                &enumerator,
+                                &vol_cb,
+                                &state_bg,
+                                &pending_rebind,
+                                hwnd_raw,
+                                true,
+                            );
                         }
                         AudioCommand::SetVolumeScalar(scalar) => {
                             if let Some(ep) = endpoint.as_ref() {
                                 let clamped = scalar.clamp(0.0, 1.0);
-                                let _ = ep.SetMasterVolumeLevelScalar(clamped, std::ptr::null());
-                                if clamped > 0.0 {
-                                    let _ = ep.SetMute(false, std::ptr::null());
+                                unsafe {
+                                    let _ = ep.SetMasterVolumeLevelScalar(clamped, std::ptr::null());
+                                    if clamped > 0.0 {
+                                        let _ = ep.SetMute(false, std::ptr::null());
+                                    }
                                 }
                             }
                         }
                         AudioCommand::ToggleMute => {
                             if let Some(ep) = endpoint.as_ref() {
-                                let cur = ep.GetMute().map(|b| b.as_bool()).unwrap_or(false);
-                                let _ = ep.SetMute(!cur, std::ptr::null());
+                                unsafe {
+                                    let cur = ep.GetMute().map(|b| b.as_bool()).unwrap_or(false);
+                                    let _ = ep.SetMute(!cur, std::ptr::null());
+                                }
                             }
                         }
                         AudioCommand::Shutdown => break,
@@ -198,12 +230,15 @@ impl AudioMonitor {
                 }
 
                 if let Some(ep) = endpoint.take() {
-                    let _ = ep.UnregisterControlChangeNotify(&vol_cb);
+                    unsafe {
+                        let _ = ep.UnregisterControlChangeNotify(&vol_cb);
+                    }
                 }
                 if let (Some(enum_ref), Some(client)) = (enumerator.as_ref(), notify_cb.as_ref()) {
-                    let _ = enum_ref.UnregisterEndpointNotificationCallback(client);
+                    unsafe {
+                        let _ = enum_ref.UnregisterEndpointNotificationCallback(client);
+                    }
                 }
-                CoUninitialize();
             })
             .ok();
 

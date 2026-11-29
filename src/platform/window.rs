@@ -7,7 +7,7 @@ use crate::platform::tray::{
     CMD_EXIT, CMD_MONITOR_BASE, CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_CLOCK, CMD_TOGGLE_EXPAND,
     CMD_TOGGLE_HIDE, TrayIcon, build_tray_tooltip, load_app_icon, show_context_menu,
 };
-use crate::platform::{SENSOR_BATTERY, SENSOR_GAMEMODE, SENSOR_MEDIA, SENSOR_AUDIO, WM_APP_SENSOR, WM_APP_TRAY};
+use crate::platform::{SENSOR_AUDIO, SENSOR_BATTERY, SENSOR_GAMEMODE, SENSOR_MEDIA, WM_APP_SENSOR, WM_APP_TRAY};
 use crate::sensors::audio::AudioMonitor;
 use crate::sensors::battery::BatteryMonitor;
 use crate::sensors::media::{MediaCommand, MediaMonitor};
@@ -15,15 +15,17 @@ use crate::services::arbiter::{ActivitySnapshot, Arbiter, IslandTab, IslandVisua
 use crate::services::shelf::{FileShelf, begin_shelf_drag_out, open_shelf_item};
 use crate::services::timer::FocusTimer;
 use crate::ui::renderer::{
-    HOST_H_DIP, HOST_W_DIP, HitTarget, PillLayout, RenderFrameData, Renderer, TOP_MARGIN_DIP,
-    compute_pill_layout, hit_test,
+    HOST_H_DIP, HOST_W_DIP, HitTarget, PillLayout, RenderFrameData, Renderer, SEEK_W_DIP,
+    SEEK_X_DIP, TOP_MARGIN_DIP, VOL_W_DIP, VOL_X_DIP, compute_pill_layout, hit_test,
 };
+use std::cell::RefCell;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicI32, AtomicIsize, Ordering};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use std::sync::atomic::{AtomicI32, AtomicIsize, AtomicU32, Ordering};
+use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
 use windows::Win32::System::SystemInformation::{GetLocalTime, GetTickCount64};
+use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOD_ALT, MOD_CONTROL, RegisterHotKey, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
     UnregisterHotKey,
@@ -31,14 +33,15 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow,
-    DispatchMessageW, GetMessageW, GetWindowRect, HHOOK, HWND_TOPMOST, KillTimer,
-    LoadCursorW, MA_NOACTIVATE, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW, PostMessageW,
-    PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SW_HIDE, SW_SHOWNOACTIVATE,
-    SWP_NOACTIVATE, SWP_NOZORDER, SetTimer, SetWindowPos, SetWindowsHookExW, ShowWindow,
-    TranslateMessage, UnhookWindowsHookEx, WH_MOUSE_LL, WM_APP, WM_DESTROY, WM_DISPLAYCHANGE,
-    WM_DPICHANGED, WM_DROPFILES, WM_HOTKEY, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
-    WM_MOUSEMOVE, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    DispatchMessageW, GWLP_USERDATA, GetMessageW, GetWindowLongPtrW, GetWindowRect, HHOOK,
+    HWND_TOPMOST, IDC_ARROW, KillTimer, LoadCursorW, MA_NOACTIVATE, MSG, MSLLHOOKSTRUCT,
+    PM_NOREMOVE, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassExW,
+    RegisterWindowMessageW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOZORDER, SetTimer,
+    SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW, ShowWindow, TranslateMessage,
+    UnhookWindowsHookEx, WH_MOUSE_LL, WM_APP, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
+    WM_DROPFILES, WM_HOTKEY, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+    WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::w;
 
@@ -52,7 +55,7 @@ static CLICK_HOOK_RECT_L: AtomicI32 = AtomicI32::new(0);
 static CLICK_HOOK_RECT_T: AtomicI32 = AtomicI32::new(0);
 static CLICK_HOOK_RECT_R: AtomicI32 = AtomicI32::new(0);
 static CLICK_HOOK_RECT_B: AtomicI32 = AtomicI32::new(0);
-static TASKBAR_CREATED_MSG: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static TASKBAR_CREATED_MSG: AtomicU32 = AtomicU32::new(0);
 
 unsafe extern "system" fn low_level_mouse_proc(
     code: i32,
@@ -65,8 +68,7 @@ unsafe extern "system" fn low_level_mouse_proc(
         let t = CLICK_HOOK_RECT_T.load(Ordering::Relaxed);
         let r = CLICK_HOOK_RECT_R.load(Ordering::Relaxed);
         let b = CLICK_HOOK_RECT_B.load(Ordering::Relaxed);
-        let inside = info.pt.x >= l && info.pt.x <= r && info.pt.y >= t && info.pt.y <= b;
-        if !inside {
+        if info.pt.x < l || info.pt.x > r || info.pt.y < t || info.pt.y > b {
             let hwnd_raw = CLICK_OUTSIDE_HWND.load(Ordering::Relaxed);
             if hwnd_raw != 0 {
                 unsafe {
@@ -83,7 +85,7 @@ unsafe extern "system" fn low_level_mouse_proc(
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
 }
 
-/// Converts logical `PillLayout` rectangles into physical pixel `[left, top, right, bottom, corner_diam_px]` tuples for `CreateRoundRectRgn`.
+/// Converts logical `PillLayout` rectangles into physical pixel `[left, top, right, bottom, corner_diam_px]` tuples.
 pub fn build_rgn_coords(layout: &PillLayout, scale: f32) -> Vec<[i32; 5]> {
     let diam = (layout.radius_dip * 2.0 * scale).round().max(2.0) as i32;
     layout
@@ -108,6 +110,62 @@ fn pointer_dip(lparam: LPARAM, scale: f32) -> (f32, f32) {
     let x_px = (lparam.0 & 0xFFFF) as i16 as f32;
     let y_px = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
     (x_px / scale.max(0.5), y_px / scale.max(0.5))
+}
+
+struct HandleGuard(Option<HANDLE>);
+impl Drop for HandleGuard {
+    fn drop(&mut self) {
+        if let Some(h) = self.0.take()
+            && !h.is_invalid()
+        {
+            unsafe {
+                let _ = CloseHandle(h);
+            }
+        }
+    }
+}
+
+struct OleGuard(bool);
+impl Drop for OleGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe {
+                OleUninitialize();
+            }
+        }
+    }
+}
+
+struct WindowGuard {
+    hwnd: Option<HWND>,
+    hotkey_id: Option<i32>,
+}
+impl Drop for WindowGuard {
+    fn drop(&mut self) {
+        if let Some(hwnd) = self.hwnd.take() {
+            if let Some(hk) = self.hotkey_id.take() {
+                unsafe {
+                    let _ = UnregisterHotKey(Some(hwnd), hk);
+                }
+            }
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
+        }
+    }
+}
+
+struct MenuSnapshot {
+    user_hidden: bool,
+    expanded: bool,
+    idle_show_clock: bool,
+    monitors: Vec<MonitorInfo>,
+    active_device: String,
+}
+
+enum DeferredModal {
+    OpenMenu(MenuSnapshot),
+    DragShelf(PathBuf),
 }
 
 struct AppController {
@@ -135,16 +193,52 @@ struct AppController {
     outside_hook: Option<HHOOK>,
     timer_ms: u32,
     battery_poll_tick_ms: u64,
+    window_shown: bool,
+}
+
+impl Drop for AppController {
+    fn drop(&mut self) {
+        if let Some(hhk) = self.outside_hook.take() {
+            unsafe {
+                let _ = UnhookWindowsHookEx(hhk);
+            }
+        }
+        CLICK_OUTSIDE_HWND.store(0, Ordering::Relaxed);
+    }
 }
 
 impl AppController {
-    fn save_cfg(&self) {
-        let mut out = self.cfg.clone();
-        out.user_hidden = self.arbiter.user_hidden;
-        out.shelf_paths = self.shelf.config_paths();
-        out.focus_minutes = (self.focus.duration_secs / 60).clamp(1, 180);
-        out.monitor_device = Some(self.active_monitor.device_name.clone());
-        let _ = save_config(&self.cfg_path, &out);
+    fn save_cfg(&mut self) {
+        self.cfg.user_hidden = self.arbiter.user_hidden;
+        self.cfg.shelf_paths = self.shelf.config_paths();
+        self.cfg.focus_minutes = (self.focus.duration_secs / 60).clamp(1, 180);
+        if let Err(err) = save_config(&self.cfg_path, &self.cfg) {
+            log_line("WARN", &err);
+        }
+    }
+
+    fn toggle_user_hidden(&mut self) {
+        self.arbiter.user_hidden = !self.arbiter.user_hidden;
+        if self.arbiter.user_hidden {
+            self.arbiter.collapse();
+        }
+        self.save_cfg();
+        self.tray.update_tooltip(&build_tray_tooltip(
+            self.arbiter.user_hidden,
+            Some(&self.active_monitor),
+        ));
+    }
+
+    fn activity_snapshot(&self) -> (crate::sensors::media::MediaSnapshot, crate::sensors::audio::AudioSnapshot, ActivitySnapshot) {
+        let media_snap = self.media.snapshot();
+        let audio_snap = self.audio.snapshot();
+        let act = ActivitySnapshot {
+            media_active: !media_snap.title.is_empty() || media_snap.is_playing,
+            media_playing: media_snap.is_playing,
+            focus_phase: Some(self.focus.phase),
+            shelf_count: self.shelf.items().len(),
+        };
+        (media_snap, audio_snap, act)
     }
 
     fn sync_outside_click_hook(&mut self) {
@@ -221,11 +315,9 @@ impl AppController {
                         SWP_NOACTIVATE | SWP_NOZORDER,
                     );
                 }
-                let _ = self.renderer.resize(
-                    bounds[2] as u32,
-                    bounds[3] as u32,
-                    self.active_monitor.dpi,
-                );
+                if let Err(err) = self.renderer.resize(bounds[2] as u32, bounds[3] as u32, self.active_monitor.dpi) {
+                    log_line("WARN", &err);
+                }
             }
         }
     }
@@ -240,34 +332,27 @@ impl AppController {
         self.last_tick_ms = now_ms;
 
         let _ = self.focus.tick(now_ms);
-        let media_snap = self.media.snapshot();
-        let audio_snap = self.audio.snapshot();
-        let snap = ActivitySnapshot {
-            media_active: !media_snap.title.is_empty() || media_snap.is_playing,
-            media_playing: media_snap.is_playing,
-            focus_phase: Some(self.focus.phase),
-            shelf_count: self.shelf.items().len(),
-        };
-
+        let (media_snap, audio_snap, snap) = self.activity_snapshot();
         let _ = self.arbiter.tick(now_ms, dt_secs, snap);
         let visual = self.arbiter.effective_state(now_ms, snap);
 
-        unsafe {
-            if visual == IslandVisualState::Hidden {
-                let _ = ShowWindow(self.hwnd, SW_HIDE);
-            } else {
-                let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+        let should_show = visual != IslandVisualState::Hidden;
+        if should_show != self.window_shown {
+            self.window_shown = should_show;
+            unsafe {
+                let _ = ShowWindow(self.hwnd, if should_show { SW_SHOWNOACTIVATE } else { SW_HIDE });
             }
         }
 
-        if visual == IslandVisualState::Hidden {
+        if !should_show {
             self.sync_outside_click_hook();
             self.update_timer_cadence(visual, false);
             return;
         }
 
         if now_ms.saturating_sub(self.battery_poll_tick_ms) >= 15_000
-            && (self.arbiter.expanded && self.arbiter.active_tab == IslandTab::Devices)
+            && self.arbiter.expanded
+            && self.arbiter.active_tab == IslandTab::Devices
         {
             self.battery_poll_tick_ms = now_ms;
             self.battery.trigger_refresh();
@@ -279,8 +364,6 @@ impl AppController {
             self.arbiter.split_spring.value,
             HOST_W_DIP,
         );
-        // UpdateLayeredWindow (ULW_ALPHA) handles per-pixel alpha transparency click-through
-        // natively in USER32/DWM; mixing SetWindowRgn on layered HWNDs breaks DWM surface updates.
         self.sync_outside_click_hook();
         self.update_timer_cadence(visual, media_snap.is_playing);
 
@@ -307,9 +390,7 @@ impl AppController {
     }
 
     fn apply_seek_at(&self, x_dip: f32) {
-        let seek_x = (HOST_W_DIP - 384.0) * 0.5 + 94.0;
-        let seek_w = 272.0;
-        let frac = ((x_dip - seek_x) / seek_w).clamp(0.0, 1.0);
+        let frac = ((x_dip - SEEK_X_DIP) / SEEK_W_DIP).clamp(0.0, 1.0);
         let media = self.media.snapshot();
         if !media.is_live && media.duration_secs > 0 {
             let secs = ((media.duration_secs as f32) * frac).round() as u64;
@@ -318,9 +399,7 @@ impl AppController {
     }
 
     fn apply_volume_at(&self, x_dip: f32) {
-        let vx = (HOST_W_DIP - 384.0) * 0.5 + 194.0;
-        let vw = 172.0;
-        let scalar = ((x_dip - vx) / vw).clamp(0.0, 1.0);
+        let scalar = ((x_dip - VOL_X_DIP) / VOL_W_DIP).clamp(0.0, 1.0);
         self.audio.set_volume_scalar(scalar);
     }
 
@@ -342,13 +421,7 @@ impl AppController {
                 }
             }
             HitTarget::Collapse => self.arbiter.collapse(),
-            HitTarget::HideOverlay => {
-                self.arbiter.user_hidden = true;
-                self.arbiter.collapse();
-                self.save_cfg();
-                self.tray
-                    .update_tooltip(&build_tray_tooltip(true, &[self.active_monitor.clone()]));
-            }
+            HitTarget::HideOverlay => self.toggle_user_hidden(),
             HitTarget::PrevTrack => self.media.send(MediaCommand::Previous),
             HitTarget::PlayPause => self.media.send(MediaCommand::TogglePlayPause),
             HitTarget::NextTrack => self.media.send(MediaCommand::Next),
@@ -382,20 +455,22 @@ impl AppController {
         }
     }
 
+    fn menu_snapshot(&self) -> MenuSnapshot {
+        MenuSnapshot {
+            user_hidden: self.arbiter.user_hidden,
+            expanded: self.arbiter.expanded,
+            idle_show_clock: self.cfg.idle_show_clock,
+            monitors: self.monitors.clone(),
+            active_device: self.active_monitor.device_name.clone(),
+        }
+    }
+
     fn handle_tray_cmd(&mut self, cmd: u32) {
         if cmd == 0 {
             return;
         }
         if cmd == CMD_TOGGLE_HIDE {
-            self.arbiter.user_hidden = !self.arbiter.user_hidden;
-            if self.arbiter.user_hidden {
-                self.arbiter.collapse();
-            }
-            self.save_cfg();
-            self.tray.update_tooltip(&build_tray_tooltip(
-                self.arbiter.user_hidden,
-                &[self.active_monitor.clone()],
-            ));
+            self.toggle_user_hidden();
         } else if cmd == CMD_TOGGLE_EXPAND {
             self.arbiter.user_hidden = false;
             self.arbiter.toggle_expanded();
@@ -418,11 +493,159 @@ impl AppController {
             let idx = (cmd - CMD_MONITOR_BASE) as usize;
             if let Some(m) = self.monitors.get(idx).cloned() {
                 self.cfg.monitor_device = Some(m.device_name);
-                self.save_cfg();
                 self.refresh_monitors();
+                self.save_cfg();
+                self.tray.update_tooltip(&build_tray_tooltip(
+                    self.arbiter.user_hidden,
+                    Some(&self.active_monitor),
+                ));
             }
         }
         self.render_now();
+    }
+
+    fn handle_message(&mut self, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<DeferredModal> {
+        match msg {
+            WM_TIMER if wparam.0 == TIMER_FRAME => self.render_now(),
+            WM_APP_SENSOR => {
+                match wparam.0 {
+                    SENSOR_GAMEMODE => self.refresh_gamemode(),
+                    SENSOR_AUDIO => self.arbiter.on_volume_event(unsafe { GetTickCount64() }),
+                    SENSOR_MEDIA | SENSOR_BATTERY => {}
+                    _ => {}
+                }
+                self.render_now();
+            }
+            WM_APP_CLICK_OUTSIDE => {
+                if self.arbiter.expanded {
+                    self.arbiter.collapse();
+                    self.render_now();
+                }
+            }
+            WM_HOTKEY if wparam.0 as i32 == HOTKEY_TOGGLE_HIDE => {
+                self.toggle_user_hidden();
+                self.render_now();
+            }
+            WM_DISPLAYCHANGE | WM_DPICHANGED => {
+                self.refresh_monitors();
+                self.refresh_gamemode();
+                self.render_now();
+            }
+            WM_MOUSEMOVE => {
+                let now_ms = unsafe { GetTickCount64() };
+                if !self.hover_tracking {
+                    let mut tme = TRACKMOUSEEVENT {
+                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: self.hwnd,
+                        dwHoverTime: 0,
+                    };
+                    unsafe {
+                        let _ = TrackMouseEvent(&mut tme);
+                    }
+                    self.hover_tracking = true;
+                    self.arbiter.on_pointer_enter(now_ms);
+                }
+                let (xd, yd) = pointer_dip(lparam, self.active_monitor.scale());
+                if let Some((idx, sx, sy)) = self.pressed_shelf_drag
+                    && (xd - sx).hypot(yd - sy) >= 6.0
+                {
+                    self.pressed_shelf_drag = None;
+                    if let Some(item) = self.shelf.items().get(idx) {
+                        return Some(DeferredModal::DragShelf(item.path.clone()));
+                    }
+                    return None;
+                }
+                if self.drag_seek {
+                    self.apply_seek_at(xd);
+                }
+                if self.drag_volume {
+                    self.apply_volume_at(xd);
+                }
+                let (_, _, snap) = self.activity_snapshot();
+                let visual = self.arbiter.effective_state(now_ms, snap);
+                let layout = compute_pill_layout(visual, self.arbiter.expand_spring.value, self.arbiter.split_spring.value, HOST_W_DIP);
+                let new_hover = hit_test(xd, yd, visual, &layout, self.arbiter.active_tab, snap.shelf_count);
+                if new_hover != self.hover_target || self.arbiter.hover_since_ms.is_some() {
+                    self.hover_target = new_hover;
+                    self.render_now();
+                }
+            }
+            WM_MOUSELEAVE => {
+                self.hover_tracking = false;
+                self.hover_target = None;
+                self.drag_seek = false;
+                self.drag_volume = false;
+                self.pressed_shelf_drag = None;
+                self.arbiter.on_pointer_leave();
+                self.render_now();
+            }
+            WM_LBUTTONDOWN => {
+                let now_ms = unsafe { GetTickCount64() };
+                let (xd, yd) = pointer_dip(lparam, self.active_monitor.scale());
+                let (_, _, snap) = self.activity_snapshot();
+                let visual = self.arbiter.effective_state(now_ms, snap);
+                let layout = compute_pill_layout(visual, self.arbiter.expand_spring.value, self.arbiter.split_spring.value, HOST_W_DIP);
+                if let Some(target) = hit_test(xd, yd, visual, &layout, self.arbiter.active_tab, snap.shelf_count) {
+                    match target {
+                        HitTarget::SeekBar => self.drag_seek = true,
+                        HitTarget::VolumeBar => self.drag_volume = true,
+                        HitTarget::ShelfOpen(idx) => self.pressed_shelf_drag = Some((idx, xd, yd)),
+                        _ => {}
+                    }
+                    if !matches!(target, HitTarget::ShelfOpen(_)) {
+                        self.handle_click_target(target, xd, now_ms);
+                        self.render_now();
+                    }
+                }
+            }
+            WM_LBUTTONUP => {
+                self.drag_seek = false;
+                self.drag_volume = false;
+                if let Some((idx, _, _)) = self.pressed_shelf_drag.take() {
+                    let now_ms = unsafe { GetTickCount64() };
+                    self.handle_click_target(HitTarget::ShelfOpen(idx), 0.0, now_ms);
+                    self.render_now();
+                }
+            }
+            WM_RBUTTONUP => return Some(DeferredModal::OpenMenu(self.menu_snapshot())),
+            WM_DROPFILES => {
+                let hdrop = HDROP(wparam.0 as *mut _);
+                unsafe {
+                    let count = DragQueryFileW(hdrop, u32::MAX, None);
+                    let mut paths = Vec::with_capacity(count as usize);
+                    for i in 0..count {
+                        let needed = DragQueryFileW(hdrop, i, None);
+                        if needed > 0 && needed < 32768 {
+                            let mut buf = vec![0u16; (needed + 1) as usize];
+                            let written = DragQueryFileW(hdrop, i, Some(&mut buf));
+                            if written > 0 {
+                                paths.push(PathBuf::from(String::from_utf16_lossy(&buf[..written as usize])));
+                            }
+                        }
+                    }
+                    DragFinish(hdrop);
+                    if self.shelf.add_paths(paths) > 0 {
+                        self.save_cfg();
+                        self.arbiter.user_hidden = false;
+                        self.arbiter.expanded = true;
+                        self.arbiter.active_tab = IslandTab::Shelf;
+                        self.render_now();
+                    }
+                }
+            }
+            WM_APP_TRAY => {
+                let mouse_msg = (lparam.0 & 0xFFFF) as u32;
+                if mouse_msg == WM_RBUTTONUP {
+                    return Some(DeferredModal::OpenMenu(self.menu_snapshot()));
+                } else if mouse_msg == WM_LBUTTONUP {
+                    self.toggle_user_hidden();
+                    self.render_now();
+                }
+            }
+            _ => {}
+        }
+        None
     }
 }
 
@@ -432,291 +655,106 @@ unsafe extern "system" fn wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    let ptr = unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowLongPtrW(hwnd, windows::Win32::UI::WindowsAndMessaging::GWLP_USERDATA) };
-    if ptr == 0 {
-        return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+    if msg == WM_MOUSEACTIVATE {
+        return LRESULT(MA_NOACTIVATE as isize);
     }
-    let app = unsafe { &mut *(ptr as *mut AppController) };
-
-    let tb_msg = TASKBAR_CREATED_MSG.load(Ordering::Relaxed);
-    if tb_msg != 0 && msg == tb_msg {
-        app.tray.recreate(&build_tray_tooltip(
-            app.arbiter.user_hidden,
-            &[app.active_monitor.clone()],
-        ));
+    if msg == WM_DESTROY {
+        unsafe {
+            PostQuitMessage(0);
+        }
         return LRESULT(0);
     }
 
-    match msg {
-        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
-        WM_TIMER => {
-            if wparam.0 == TIMER_FRAME {
-                app.render_now();
-            }
-            LRESULT(0)
+    let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
+    if ptr == 0 {
+        return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+    }
+    let cell = unsafe { &*(ptr as *const RefCell<AppController>) };
+
+    let tb_msg = TASKBAR_CREATED_MSG.load(Ordering::Relaxed);
+    if tb_msg != 0 && msg == tb_msg {
+        if let Ok(mut app) = cell.try_borrow_mut() {
+            let tip = build_tray_tooltip(app.arbiter.user_hidden, Some(&app.active_monitor));
+            app.tray.recreate(&tip);
         }
-        WM_APP_SENSOR => {
-            let sid = wparam.0;
-            if sid == SENSOR_GAMEMODE {
-                app.refresh_gamemode();
-            } else if sid == SENSOR_AUDIO {
-                let now_ms = unsafe { GetTickCount64() };
-                app.arbiter.on_volume_event(now_ms);
-            } else if sid == SENSOR_MEDIA || sid == SENSOR_BATTERY {
-                // Re-render smoothly on fresh data
-            }
-            app.render_now();
-            LRESULT(0)
-        }
-        WM_APP_CLICK_OUTSIDE => {
-            if app.arbiter.expanded {
-                app.arbiter.collapse();
-                app.render_now();
-            }
-            LRESULT(0)
-        }
-        WM_HOTKEY => {
-            if wparam.0 as i32 == HOTKEY_TOGGLE_HIDE {
-                app.arbiter.user_hidden = !app.arbiter.user_hidden;
-                if app.arbiter.user_hidden {
-                    app.arbiter.collapse();
-                }
-                app.save_cfg();
-                app.tray.update_tooltip(&build_tray_tooltip(
-                    app.arbiter.user_hidden,
-                    &[app.active_monitor.clone()],
-                ));
-                app.render_now();
-            }
-            LRESULT(0)
-        }
-        WM_DISPLAYCHANGE | WM_DPICHANGED => {
-            app.refresh_monitors();
-            app.refresh_gamemode();
-            app.render_now();
-            LRESULT(0)
-        }
-        WM_MOUSEMOVE => {
-            let now_ms = unsafe { GetTickCount64() };
-            if !app.hover_tracking {
-                let mut tme = TRACKMOUSEEVENT {
-                    cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
-                    dwFlags: TME_LEAVE,
-                    hwndTrack: hwnd,
-                    dwHoverTime: 0,
-                };
-                unsafe {
-                    let _ = TrackMouseEvent(&mut tme);
-                }
-                app.hover_tracking = true;
-                app.arbiter.on_pointer_enter(now_ms);
-            }
-            let (xd, yd) = pointer_dip(lparam, app.active_monitor.scale());
-            if let Some((idx, sx, sy)) = app.pressed_shelf_drag
-                && ((xd - sx).hypot(yd - sy) >= 6.0)
-            {
-                app.pressed_shelf_drag = None;
-                if let Some(item) = app.shelf.items().get(idx).cloned() {
-                    let _ = begin_shelf_drag_out(&item.path);
-                }
-                return LRESULT(0);
-            }
-            if app.drag_seek {
-                app.apply_seek_at(xd);
-            }
-            if app.drag_volume {
-                app.apply_volume_at(xd);
-            }
-            let visual = app.arbiter.effective_state(
-                now_ms,
-                ActivitySnapshot {
-                    media_active: !app.media.snapshot().title.is_empty(),
-                    media_playing: app.media.snapshot().is_playing,
-                    focus_phase: Some(app.focus.phase),
-                    shelf_count: app.shelf.items().len(),
-                },
-            );
-            let layout = compute_pill_layout(
-                visual,
-                app.arbiter.expand_spring.value,
-                app.arbiter.split_spring.value,
-                HOST_W_DIP,
-            );
-            let new_hover = hit_test(
-                xd,
-                yd,
-                visual,
-                &layout,
-                app.arbiter.active_tab,
-                app.shelf.items().len(),
-            );
-            if new_hover != app.hover_target || app.arbiter.hover_since_ms.is_some() {
-                app.hover_target = new_hover;
-                app.render_now();
-            }
-            LRESULT(0)
-        }
-        WM_MOUSELEAVE => {
-            app.hover_tracking = false;
-            app.hover_target = None;
-            app.drag_seek = false;
-            app.drag_volume = false;
-            app.pressed_shelf_drag = None;
-            app.arbiter.on_pointer_leave();
-            app.render_now();
-            LRESULT(0)
-        }
-        WM_LBUTTONDOWN => {
-            let now_ms = unsafe { GetTickCount64() };
-            let (xd, yd) = pointer_dip(lparam, app.active_monitor.scale());
-            let visual = app.arbiter.effective_state(
-                now_ms,
-                ActivitySnapshot {
-                    media_active: !app.media.snapshot().title.is_empty(),
-                    media_playing: app.media.snapshot().is_playing,
-                    focus_phase: Some(app.focus.phase),
-                    shelf_count: app.shelf.items().len(),
-                },
-            );
-            let layout = compute_pill_layout(
-                visual,
-                app.arbiter.expand_spring.value,
-                app.arbiter.split_spring.value,
-                HOST_W_DIP,
-            );
-            if let Some(target) = hit_test(
-                xd,
-                yd,
-                visual,
-                &layout,
-                app.arbiter.active_tab,
-                app.shelf.items().len(),
-            ) {
-                match target {
-                    HitTarget::SeekBar => app.drag_seek = true,
-                    HitTarget::VolumeBar => app.drag_volume = true,
-                    HitTarget::ShelfOpen(idx) => app.pressed_shelf_drag = Some((idx, xd, yd)),
-                    _ => {}
-                }
-                if !matches!(target, HitTarget::ShelfOpen(_)) {
-                    app.handle_click_target(target, xd, now_ms);
-                    app.render_now();
-                }
-            }
-            LRESULT(0)
-        }
-        WM_LBUTTONUP => {
-            app.drag_seek = false;
-            app.drag_volume = false;
-            if let Some((idx, _, _)) = app.pressed_shelf_drag.take() {
-                let now_ms = unsafe { GetTickCount64() };
-                app.handle_click_target(HitTarget::ShelfOpen(idx), 0.0, now_ms);
-                app.render_now();
-            }
-            LRESULT(0)
-        }
-        WM_RBUTTONUP => {
-            let monitors = app.monitors.clone();
+        return LRESULT(0);
+    }
+
+    let modal = {
+        let Ok(mut app) = cell.try_borrow_mut() else {
+            // Re-entrant nested message during modal TrackPopupMenuEx/DoDragDrop/ShowWindow safely defers to Windows.
+            return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+        };
+        app.handle_message(msg, wparam, lparam)
+    };
+
+    // Execute modal nested Win32 loops strictly OUTSIDE RefCell borrow so re-entrant messages never alias `&mut`.
+    match modal {
+        Some(DeferredModal::OpenMenu(snap)) => {
             let cmd = show_context_menu(
                 hwnd,
-                app.arbiter.user_hidden,
-                app.arbiter.expanded,
-                app.cfg.idle_show_clock,
+                snap.user_hidden,
+                snap.expanded,
+                snap.idle_show_clock,
                 is_autostart_enabled(),
-                &monitors,
-                &app.active_monitor.device_name,
+                &snap.monitors,
+                &snap.active_device,
             );
-            app.handle_tray_cmd(cmd);
-            LRESULT(0)
-        }
-        WM_DROPFILES => {
-            let hdrop = HDROP(wparam.0 as *mut _);
-            unsafe {
-                let count = DragQueryFileW(hdrop, u32::MAX, None);
-                let mut paths = Vec::with_capacity(count as usize);
-                for i in 0..count {
-                    let needed = DragQueryFileW(hdrop, i, None);
-                    if needed > 0 && needed < 32768 {
-                        let mut buf = vec![0u16; (needed + 1) as usize];
-                        let written = DragQueryFileW(hdrop, i, Some(&mut buf));
-                        if written > 0 {
-                            paths.push(PathBuf::from(String::from_utf16_lossy(
-                                &buf[..written as usize],
-                            )));
-                        }
-                    }
-                }
-                DragFinish(hdrop);
-                if app.shelf.add_paths(paths) > 0 {
-                    app.save_cfg();
-                    app.arbiter.user_hidden = false;
-                    app.arbiter.expanded = true;
-                    app.arbiter.active_tab = IslandTab::Shelf;
-                    app.render_now();
-                }
-            }
-            LRESULT(0)
-        }
-        WM_APP_TRAY => {
-            let mouse_msg = (lparam.0 & 0xFFFF) as u32;
-            if mouse_msg == WM_RBUTTONUP {
-                let monitors = app.monitors.clone();
-                let cmd = show_context_menu(
-                    hwnd,
-                    app.arbiter.user_hidden,
-                    app.arbiter.expanded,
-                    app.cfg.idle_show_clock,
-                    is_autostart_enabled(),
-                    &monitors,
-                    &app.active_monitor.device_name,
-                );
+            if cmd != 0
+                && let Ok(mut app) = cell.try_borrow_mut()
+            {
                 app.handle_tray_cmd(cmd);
-            } else if mouse_msg == WM_LBUTTONUP {
-                app.arbiter.user_hidden = !app.arbiter.user_hidden;
-                app.save_cfg();
-                app.tray.update_tooltip(&build_tray_tooltip(
-                    app.arbiter.user_hidden,
-                    &[app.active_monitor.clone()],
-                ));
-                app.render_now();
             }
-            LRESULT(0)
         }
-        WM_DESTROY => {
-            let _ = unsafe { UnregisterHotKey(Some(hwnd), HOTKEY_TOGGLE_HIDE) };
-            unsafe {
-                PostQuitMessage(0);
-            }
-            LRESULT(0)
+        Some(DeferredModal::DragShelf(path)) => {
+            let _ = begin_shelf_drag_out(&path);
         }
-        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+        None => {}
+    }
+
+    if matches!(
+        msg,
+        WM_TIMER
+            | WM_APP_SENSOR
+            | WM_APP_CLICK_OUTSIDE
+            | WM_HOTKEY
+            | WM_DISPLAYCHANGE
+            | WM_DPICHANGED
+            | WM_MOUSEMOVE
+            | WM_MOUSELEAVE
+            | WM_LBUTTONDOWN
+            | WM_LBUTTONUP
+            | WM_RBUTTONUP
+            | WM_DROPFILES
+            | WM_APP_TRAY
+    ) {
+        LRESULT(0)
+    } else {
+        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
     }
 }
 
-/// Runs the production Pure Rust DirectComposition overlay event loop until user exit.
+/// Runs the production Pure Rust Direct2D + UpdateLayeredWindow overlay event loop until user exit.
 pub fn run_overlay_app() -> Result<(), String> {
     enable_per_monitor_dpi_v2();
 
     let data_dir = app_data_dir();
-    let _ = crate::logging::init_logging(&data_dir.join("logs"));
+    if let Err(err) = crate::logging::init_logging(&data_dir.join("logs")) {
+        eprintln!("IslandDanik logging init failed: {}", err);
+    }
     let cfg_path = data_dir.join("settings.json");
     let cfg = load_config(&cfg_path);
 
     unsafe {
-        // Ensure single instance per Windows desktop session
-        let _mutex = windows::Win32::System::Threading::CreateMutexW(
-            None,
-            false,
-            w!("Local\\IslandDanik_SingleInstance"),
-        );
-        if windows::Win32::Foundation::GetLastError()
-            == windows::Win32::Foundation::ERROR_ALREADY_EXISTS
-        {
+        let raw_mutex = CreateMutexW(None, false, w!("Local\\IslandDanik_SingleInstance"))
+            .map_err(|e| format!("CreateMutexW failed: {}", e))?;
+        let _mutex_guard = HandleGuard(Some(raw_mutex));
+        if GetLastError() == ERROR_ALREADY_EXISTS {
             log_line("INFO", "another instance is already running, exiting");
             return Ok(());
         }
 
-        let _ = OleInitialize(None);
+        let _ole_guard = OleGuard(OleInitialize(None).is_ok());
         let hmod = GetModuleHandleW(None).map_err(|e| format!("GetModuleHandleW failed: {}", e))?;
         let cls_name = w!("IslandDanikOverlay");
         let wc = WNDCLASSEXW {
@@ -725,8 +763,7 @@ pub fn run_overlay_app() -> Result<(), String> {
             lpfnWndProc: Some(wnd_proc),
             hInstance: hmod.into(),
             hIcon: load_app_icon(),
-            hCursor: LoadCursorW(None, windows::Win32::UI::WindowsAndMessaging::IDC_ARROW)
-                .unwrap_or_default(),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
             lpszClassName: cls_name,
             ..Default::default()
         };
@@ -756,20 +793,22 @@ pub fn run_overlay_app() -> Result<(), String> {
         )
         .map_err(|e| format!("CreateWindowExW failed: {}", e))?;
 
-        let mut dummy_msg = MSG::default();
-        let _ = PeekMessageW(&mut dummy_msg, None, 0, 0, PM_NOREMOVE);
-
-        TASKBAR_CREATED_MSG.store(
-            RegisterWindowMessageW(w!("TaskbarCreated")),
-            Ordering::Relaxed,
-        );
-        DragAcceptFiles(hwnd, true);
-        let _ = RegisterHotKey(
+        let hotkey_ok = RegisterHotKey(
             Some(hwnd),
             HOTKEY_TOGGLE_HIDE,
             MOD_CONTROL | MOD_ALT,
             b'H' as u32,
-        );
+        )
+        .is_ok();
+        let _win_guard = WindowGuard {
+            hwnd: Some(hwnd),
+            hotkey_id: hotkey_ok.then_some(HOTKEY_TOGGLE_HIDE),
+        };
+
+        let mut dummy_msg = MSG::default();
+        let _ = PeekMessageW(&mut dummy_msg, None, 0, 0, PM_NOREMOVE);
+        TASKBAR_CREATED_MSG.store(RegisterWindowMessageW(w!("TaskbarCreated")), Ordering::Relaxed);
+        DragAcceptFiles(hwnd, true);
 
         let renderer = Renderer::new(hwnd, bounds[2] as u32, bounds[3] as u32, active_monitor.dpi)?;
         let hwnd_raw = hwnd.0 as isize;
@@ -779,10 +818,10 @@ pub fn run_overlay_app() -> Result<(), String> {
         let media = MediaMonitor::start(hwnd_raw);
         let audio = AudioMonitor::start(hwnd_raw);
         let battery = BatteryMonitor::start(hwnd_raw);
-        let tray = TrayIcon::add(hwnd, &build_tray_tooltip(cfg.user_hidden, &[active_monitor.clone()]));
+        let tray = TrayIcon::add(hwnd, &build_tray_tooltip(cfg.user_hidden, Some(&active_monitor)));
         let fg_hook = ForegroundHook::install(hwnd_raw);
 
-        let app = Box::new(AppController {
+        let app_cell = Box::new(RefCell::new(AppController {
             hwnd,
             cfg,
             cfg_path,
@@ -807,37 +846,27 @@ pub fn run_overlay_app() -> Result<(), String> {
             outside_hook: None,
             timer_ms: 0,
             battery_poll_tick_ms: 0,
-        });
+            window_shown: false,
+        }));
 
-        let app_ptr = Box::into_raw(app);
-        windows::Win32::UI::WindowsAndMessaging::SetWindowLongPtrW(
-            hwnd,
-            windows::Win32::UI::WindowsAndMessaging::GWLP_USERDATA,
-            app_ptr as isize,
-        );
+        let app_ptr = Box::into_raw(app_cell);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, app_ptr as isize);
 
-        (&mut *app_ptr).refresh_gamemode();
-        (&mut *app_ptr).render_now();
+        {
+            let mut app = (*app_ptr).borrow_mut();
+            app.refresh_gamemode();
+            app.render_now();
+        }
         log_line("INFO", "IslandDanik overlay initialized cleanly");
 
         let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
 
-        windows::Win32::UI::WindowsAndMessaging::SetWindowLongPtrW(
-            hwnd,
-            windows::Win32::UI::WindowsAndMessaging::GWLP_USERDATA,
-            0,
-        );
-        let mut owned = Box::from_raw(app_ptr);
-        if let Some(hhk) = owned.outside_hook.take() {
-            let _ = UnhookWindowsHookEx(hhk);
-        }
-        drop(owned);
-        let _ = DestroyWindow(hwnd);
-        OleUninitialize();
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        drop(Box::from_raw(app_ptr));
         Ok(())
     }
 }

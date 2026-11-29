@@ -20,9 +20,9 @@ pub const CMD_TOGGLE_AUTOSTART: u32 = 1004;
 pub const CMD_EXIT: u32 = 1005;
 pub const CMD_MONITOR_BASE: u32 = 1100;
 
-pub fn build_tray_tooltip(user_hidden: bool, monitors: &[MonitorInfo]) -> String {
+pub fn build_tray_tooltip(user_hidden: bool, monitor: Option<&MonitorInfo>) -> String {
     let state = if user_hidden { "Hidden" } else { "Active" };
-    let mon = monitors.first().map(|m| m.device_name.as_str()).unwrap_or("Primary");
+    let mon = monitor.map(|m| m.device_name.as_str()).unwrap_or("Primary");
     format!("IslandDanik — {} ({})", state, mon)
 }
 
@@ -45,6 +45,22 @@ pub fn load_app_icon() -> HICON {
     }
 }
 
+fn make_notify_data(hwnd: HWND, flags: windows::Win32::UI::Shell::NOTIFY_ICON_DATA_FLAGS, tooltip: Option<&str>) -> NOTIFYICONDATAW {
+    let mut nid = NOTIFYICONDATAW {
+        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: 1,
+        uFlags: flags,
+        uCallbackMessage: WM_APP_TRAY,
+        hIcon: load_app_icon(),
+        ..Default::default()
+    };
+    if let Some(tip) = tooltip {
+        fill_tip(&mut nid.szTip, tip);
+    }
+    nid
+}
+
 pub struct TrayIcon {
     hwnd: HWND,
     added: bool,
@@ -52,32 +68,14 @@ pub struct TrayIcon {
 
 impl TrayIcon {
     pub fn add(hwnd: HWND, tooltip: &str) -> Self {
-        let mut nid = NOTIFYICONDATAW {
-            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
-            hWnd: hwnd,
-            uID: 1,
-            uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
-            uCallbackMessage: WM_APP_TRAY,
-            hIcon: load_app_icon(),
-            ..Default::default()
-        };
-        fill_tip(&mut nid.szTip, tooltip);
+        let nid = make_notify_data(hwnd, NIF_MESSAGE | NIF_ICON | NIF_TIP, Some(tooltip));
         let added = unsafe { Shell_NotifyIconW(NIM_ADD, &nid).as_bool() };
         Self { hwnd, added }
     }
 
     pub fn recreate(&mut self, tooltip: &str) {
         self.remove();
-        let mut nid = NOTIFYICONDATAW {
-            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
-            hWnd: self.hwnd,
-            uID: 1,
-            uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
-            uCallbackMessage: WM_APP_TRAY,
-            hIcon: load_app_icon(),
-            ..Default::default()
-        };
-        fill_tip(&mut nid.szTip, tooltip);
+        let nid = make_notify_data(self.hwnd, NIF_MESSAGE | NIF_ICON | NIF_TIP, Some(tooltip));
         self.added = unsafe { Shell_NotifyIconW(NIM_ADD, &nid).as_bool() };
     }
 
@@ -85,14 +83,7 @@ impl TrayIcon {
         if !self.added {
             return;
         }
-        let mut nid = NOTIFYICONDATAW {
-            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
-            hWnd: self.hwnd,
-            uID: 1,
-            uFlags: NIF_TIP,
-            ..Default::default()
-        };
-        fill_tip(&mut nid.szTip, tooltip);
+        let nid = make_notify_data(self.hwnd, NIF_TIP, Some(tooltip));
         unsafe {
             let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
         }
@@ -100,12 +91,7 @@ impl TrayIcon {
 
     pub fn remove(&mut self) {
         if self.added {
-            let nid = NOTIFYICONDATAW {
-                cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
-                hWnd: self.hwnd,
-                uID: 1,
-                ..Default::default()
-            };
+            let nid = make_notify_data(self.hwnd, Default::default(), None);
             unsafe {
                 let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
             }
@@ -214,7 +200,7 @@ mod tests {
 
     #[test]
     fn tray_tooltip_describes_visibility_cleanly() {
-        assert!(build_tray_tooltip(false, &[]).contains("IslandDanik"));
-        assert!(build_tray_tooltip(true, &[]).contains("Hidden"));
+        assert!(build_tray_tooltip(false, None).contains("IslandDanik"));
+        assert!(build_tray_tooltip(true, None).contains("Hidden"));
     }
 }

@@ -73,10 +73,11 @@ impl FontSystem {
             let family_name = if use_sf_pro {
                 "SF Pro Display".to_string()
             } else {
-                if let Ok(loader) = dwrite.CreateInMemoryFontFileLoader() {
-                    if dwrite.RegisterFontFileLoader(&loader).is_ok()
-                        && let Ok(builder) = dwrite.CreateFontSetBuilder()
-                    {
+                if let Ok(loader) = dwrite.CreateInMemoryFontFileLoader()
+                    && dwrite.RegisterFontFileLoader(&loader).is_ok()
+                {
+                    let loaded_col = (|| -> Option<IDWriteFontCollection> {
+                        let builder = dwrite.CreateFontSetBuilder().ok()?;
                         let mut loaded_any = false;
                         for slice in [INTER_REGULAR_TTF, INTER_MEDIUM_TTF, INTER_SEMIBOLD_TTF] {
                             if let Ok(file) = loader.CreateInMemoryFontFileReference(
@@ -89,14 +90,19 @@ impl FontSystem {
                                 loaded_any = true;
                             }
                         }
-                        if loaded_any
-                            && let Ok(font_set) = builder.CreateFontSet()
-                            && let Ok(col1) = dwrite.CreateFontCollectionFromFontSet(&font_set)
-                            && let Ok(col_base) = col1.cast::<IDWriteFontCollection>()
-                        {
-                            mem_loader = Some(loader);
-                            custom_collection = Some(col_base);
+                        if !loaded_any {
+                            return None;
                         }
+                        let font_set = builder.CreateFontSet().ok()?;
+                        let col1 = dwrite.CreateFontCollectionFromFontSet(&font_set).ok()?;
+                        col1.cast::<IDWriteFontCollection>().ok()
+                    })();
+
+                    if let Some(col_base) = loaded_col {
+                        mem_loader = Some(loader);
+                        custom_collection = Some(col_base);
+                    } else {
+                        let _ = dwrite.UnregisterFontFileLoader(&loader);
                     }
                 }
                 if custom_collection.is_some() {
@@ -214,9 +220,12 @@ impl FontSystem {
 
 impl Drop for FontSystem {
     fn drop(&mut self) {
-        if let Some(ref loader) = self._mem_loader {
+        // Release font collection referencing in-memory font files BEFORE unregistering loader.
+        self.typography = None;
+        self.custom_collection = None;
+        if let Some(loader) = self._mem_loader.take() {
             unsafe {
-                let _ = self.dwrite.UnregisterFontFileLoader(loader);
+                let _ = self.dwrite.UnregisterFontFileLoader(&loader);
             }
         }
     }

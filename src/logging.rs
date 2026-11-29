@@ -7,7 +7,7 @@ const MAX_LOG_BYTES: u64 = 512 * 1024;
 
 struct LogState {
     path: PathBuf,
-    writer: BufWriter<File>,
+    writer: Option<BufWriter<File>>,
 }
 
 static LOG_STATE: Mutex<Option<LogState>> = Mutex::new(None);
@@ -57,7 +57,7 @@ pub fn init_logging(log_dir: &Path) -> Result<PathBuf, String> {
         let mut guard = LOG_STATE.lock().unwrap_or_else(|e| e.into_inner());
         *guard = Some(LogState {
             path: log_path.clone(),
-            writer,
+            writer: Some(writer),
         });
     }
 
@@ -83,7 +83,7 @@ pub fn init_logging(log_dir: &Path) -> Result<PathBuf, String> {
     Ok(log_path)
 }
 
-/// Appends one timestamped diagnostic line and flushes immediately so crashes preserve context.
+/// Appends one timestamped diagnostic line, closing before Windows rename when live rotation triggers.
 pub fn log_line(level: &str, msg: &str) {
     let line = format!("{} [{}] {}\n", format_local_timestamp(), level, msg);
     let mut guard = LOG_STATE.lock().unwrap_or_else(|e| e.into_inner());
@@ -92,13 +92,20 @@ pub fn log_line(level: &str, msg: &str) {
     };
     if let Ok(meta) = fs::metadata(&state.path)
         && meta.len() >= MAX_LOG_BYTES
-        && let Ok(new_writer) = open_log_writer(&state.path)
     {
-        let _ = state.writer.flush();
-        state.writer = new_writer;
+        if let Some(mut old_w) = state.writer.take() {
+            let _ = old_w.flush();
+            drop(old_w);
+        }
+        match open_log_writer(&state.path) {
+            Ok(new_writer) => state.writer = Some(new_writer),
+            Err(_) => return,
+        }
     }
-    let _ = state.writer.write_all(line.as_bytes());
-    let _ = state.writer.flush();
+    if let Some(w) = state.writer.as_mut() {
+        let _ = w.write_all(line.as_bytes());
+        let _ = w.flush();
+    }
 }
 
 #[cfg(test)]
@@ -111,17 +118,22 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
 
-        // Seed an oversized log to verify rotation produces app.log.1
         let seeded = dir.join("app.log");
         fs::write(&seeded, vec![b'x'; (MAX_LOG_BYTES as usize) + 64]).unwrap();
 
         let log_path = init_logging(&dir).expect("init_logging should succeed");
-        assert!(dir.join("app.log.1").exists(), "oversized log must rotate to app.log.1");
+        assert!(dir.join("app.log.1").exists(), "oversized log must rotate on startup");
 
-        log_line("INFO", "startup probe");
+        // Trigger live mid-session rotation while handle is open
+        let chunk = "A".repeat(1024);
+        for _ in 0..((MAX_LOG_BYTES as usize / 1024) + 8) {
+            log_line("INFO", &chunk);
+        }
+        log_line("INFO", "post live rotate");
+
         let content = fs::read_to_string(&log_path).expect("log file should exist");
-        assert!(content.contains("[INFO] startup probe"));
-        assert!(content.len() < 1024, "fresh rotated log should stay small");
+        assert!(content.contains("[INFO] post live rotate"));
+        assert!(content.len() < (MAX_LOG_BYTES as usize), "live rotated log should stay bounded");
 
         {
             let mut guard = LOG_STATE.lock().unwrap_or_else(|e| e.into_inner());

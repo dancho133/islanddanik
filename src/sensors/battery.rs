@@ -262,11 +262,15 @@ unsafe fn read_devprop_battery(hdev: HDEVINFO, dev: &SP_DEVINFO_DATA) -> Option<
     }
     .is_ok()
         && req >= 1
-        && (ptype == DEVPROP_TYPE_BYTE || ptype.0 == 4 || ptype.0 == 7)
     {
-        let pct = buf[0];
-        if pct <= 100 {
-            return Some(pct);
+        if ptype == DEVPROP_TYPE_BYTE && buf[0] <= 100 {
+            return Some(buf[0]);
+        }
+        if (ptype.0 == 4 || ptype.0 == 7) && req == 4 {
+            let val = u32::from_le_bytes(buf);
+            if val <= 100 {
+                return Some(val as u8);
+            }
         }
     }
     None

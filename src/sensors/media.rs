@@ -6,11 +6,12 @@ use windows::Foundation::TypedEventHandler;
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSession,
     GlobalSystemMediaTransportControlsSessionManager,
+    GlobalSystemMediaTransportControlsSessionMediaProperties,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus,
 };
 use windows::Storage::Streams::{DataReader, IRandomAccessStreamReference};
 use windows::Win32::Graphics::Imaging::{
-    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory,
+    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICBitmapSource, IWICImagingFactory,
     WICBitmapDitherTypeNone, WICBitmapInterpolationModeFant, WICBitmapPaletteTypeCustom,
     WICDecodeMetadataCacheOnDemand,
 };
@@ -21,6 +22,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput,
     VIRTUAL_KEY, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK,
 };
+use windows_core::Interface;
 
 pub const MAX_COVER_CACHE: usize = 5;
 pub const MAX_COVER_DIM: u32 = 128;
@@ -30,6 +32,24 @@ const KNOWN_PLAYERS: &[&str] = &[
     "vivaldi", "vlc", "aimp", "foobar", "itunes", "deezer", "soundcloud", "vk", "zune",
     "winamp", "musicbee", "tidal", "amazon", "youtube", "mpc", "potplayer", "telegram",
 ];
+
+struct ComGuard(bool);
+
+impl ComGuard {
+    fn init_mta() -> Self {
+        Self(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok())
+    }
+}
+
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe {
+                CoUninitialize();
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CoverArt {
@@ -123,9 +143,6 @@ pub fn select_best_session_idx(
     candidates: &[SessionCandidate],
     last_app_id: Option<&str>,
 ) -> Option<usize> {
-    if candidates.is_empty() {
-        return None;
-    }
     let mut best: Option<(i32, usize)> = None;
     for (idx, c) in candidates.iter().enumerate() {
         let has_meta = !c.title.trim().is_empty() || !c.artist.trim().is_empty();
@@ -198,10 +215,11 @@ fn decode_thumbnail_wic(
     thumb_ref: &IRandomAccessStreamReference,
 ) -> Option<CoverArt> {
     let stream = thumb_ref.OpenReadAsync().ok()?.join().ok()?;
-    let size = stream.Size().ok()? as u32;
-    if size == 0 || size > 12 * 1024 * 1024 {
+    let size_u64 = stream.Size().ok()?;
+    if size_u64 == 0 || size_u64 > 12 * 1024 * 1024 {
         return None;
     }
+    let size = size_u64 as u32;
     let input_stream = stream.GetInputStreamAt(0).ok()?;
     let reader = DataReader::CreateDataReader(&input_stream).ok()?;
     let loaded = reader.LoadAsync(size).ok()?.join().ok()? as usize;
@@ -240,33 +258,25 @@ fn decode_thumbnail_wic(
         };
 
         let converter = wic.CreateFormatConverter().ok()?;
-        if dst_w != w || dst_h != h {
+        let src_bitmap: IWICBitmapSource = if dst_w != w || dst_h != h {
             let scaler = wic.CreateBitmapScaler().ok()?;
             scaler
                 .Initialize(&frame, dst_w, dst_h, WICBitmapInterpolationModeFant)
                 .ok()?;
-            converter
-                .Initialize(
-                    &scaler,
-                    &GUID_WICPixelFormat32bppPBGRA,
-                    WICBitmapDitherTypeNone,
-                    None,
-                    0.0,
-                    WICBitmapPaletteTypeCustom,
-                )
-                .ok()?;
+            scaler.into()
         } else {
-            converter
-                .Initialize(
-                    &frame,
-                    &GUID_WICPixelFormat32bppPBGRA,
-                    WICBitmapDitherTypeNone,
-                    None,
-                    0.0,
-                    WICBitmapPaletteTypeCustom,
-                )
-                .ok()?;
-        }
+            frame.into()
+        };
+        converter
+            .Initialize(
+                &src_bitmap,
+                &GUID_WICPixelFormat32bppPBGRA,
+                WICBitmapDitherTypeNone,
+                None,
+                0.0,
+                WICBitmapPaletteTypeCustom,
+            )
+            .ok()?;
 
         let stride = dst_w * 4;
         let mut bgra_premul = vec![0u8; (stride * dst_h) as usize];
@@ -288,6 +298,250 @@ enum MediaMsg {
     Shutdown,
 }
 
+struct HookedSession {
+    raw_ptr: usize,
+    t_props: i64,
+    t_pb: i64,
+    t_tl: i64,
+    session: GlobalSystemMediaTransportControlsSession,
+}
+
+impl Drop for HookedSession {
+    fn drop(&mut self) {
+        let _ = self.session.RemoveMediaPropertiesChanged(self.t_props);
+        let _ = self.session.RemovePlaybackInfoChanged(self.t_pb);
+        let _ = self.session.RemoveTimelinePropertiesChanged(self.t_tl);
+    }
+}
+
+fn make_session_handler<A: windows_core::RuntimeType>(
+    tx: &mpsc::Sender<MediaMsg>,
+    dirty: &Arc<AtomicBool>,
+) -> TypedEventHandler<GlobalSystemMediaTransportControlsSession, A> {
+    let tx_c = tx.clone();
+    let d_c = Arc::clone(dirty);
+    TypedEventHandler::new(move |_, _| {
+        if !d_c.swap(true, Ordering::AcqRel) {
+            let _ = tx_c.send(MediaMsg::Refresh);
+        }
+        Ok(())
+    })
+}
+
+struct WorkerState {
+    wic: Option<IWICImagingFactory>,
+    cover_cache: CoverLruCache,
+    last_app_id: Option<String>,
+    hooks: Vec<HookedSession>,
+    active_session: Option<GlobalSystemMediaTransportControlsSession>,
+    active_start_100ns: i64,
+    tx_worker: mpsc::Sender<MediaMsg>,
+    dirty: Arc<AtomicBool>,
+}
+
+impl WorkerState {
+    fn reconcile_hooks(&mut self, sessions: &[(GlobalSystemMediaTransportControlsSession, Option<GlobalSystemMediaTransportControlsSessionMediaProperties>)]) {
+        // Remove closed/gone sessions cleanly so restarts of the same player re-hook fresh instances
+        self.hooks
+            .retain(|h| sessions.iter().any(|(s, _)| (s.as_raw() as usize) == h.raw_ptr));
+
+        for (s, _) in sessions {
+            let raw_ptr = s.as_raw() as usize;
+            if self.hooks.iter().any(|h| h.raw_ptr == raw_ptr) {
+                continue;
+            }
+            let t_props = s
+                .MediaPropertiesChanged(&make_session_handler(&self.tx_worker, &self.dirty))
+                .unwrap_or(0);
+            let t_pb = s
+                .PlaybackInfoChanged(&make_session_handler(&self.tx_worker, &self.dirty))
+                .unwrap_or(0);
+            let t_tl = s
+                .TimelinePropertiesChanged(&make_session_handler(&self.tx_worker, &self.dirty))
+                .unwrap_or(0);
+            self.hooks.push(HookedSession {
+                raw_ptr,
+                t_props,
+                t_pb,
+                t_tl,
+                session: s.clone(),
+            });
+        }
+    }
+
+    fn sync_and_publish(
+        &mut self,
+        mgr_opt: &Option<GlobalSystemMediaTransportControlsSessionManager>,
+        shared_state: &Arc<Mutex<MediaSnapshot>>,
+        hwnd_raw: isize,
+    ) {
+        self.dirty.store(false, Ordering::Release);
+        let snap = if let Some(mgr) = mgr_opt.as_ref() {
+            self.read_best_snapshot(mgr)
+        } else {
+            self.active_session = None;
+            MediaSnapshot::default()
+        };
+        *shared_state.lock().unwrap_or_else(|e| e.into_inner()) = snap;
+        post_sensor_wake(hwnd_raw, SENSOR_MEDIA);
+    }
+
+    fn read_best_snapshot(&mut self, mgr: &GlobalSystemMediaTransportControlsSessionManager) -> MediaSnapshot {
+        let Ok(vec) = mgr.GetSessions() else {
+            self.active_session = None;
+            return MediaSnapshot::default();
+        };
+        let count = vec.Size().unwrap_or(0);
+        let mut sessions = Vec::with_capacity(count as usize);
+        let mut candidates = Vec::with_capacity(count as usize);
+
+        for i in 0..count {
+            let Ok(s) = vec.GetAt(i) else { continue };
+            let app_id = s
+                .SourceAppUserModelId()
+                .map(|h| h.to_string_lossy())
+                .unwrap_or_default();
+            let pb = s.GetPlaybackInfo().ok();
+            let is_playing = pb
+                .as_ref()
+                .and_then(|p| p.PlaybackStatus().ok())
+                .map(|st| st == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing)
+                .unwrap_or(false);
+            let props = s.TryGetMediaPropertiesAsync().ok().and_then(|op| op.join().ok());
+            let title = props
+                .as_ref()
+                .and_then(|p| p.Title().ok())
+                .map(|h| h.to_string_lossy())
+                .unwrap_or_default();
+            let artist = props
+                .as_ref()
+                .and_then(|p| p.Artist().ok())
+                .map(|h| h.to_string_lossy())
+                .unwrap_or_default();
+            candidates.push(SessionCandidate {
+                app_id,
+                title,
+                artist,
+                is_playing,
+                has_playback: pb.is_some(),
+            });
+            sessions.push((s, props));
+        }
+
+        self.reconcile_hooks(&sessions);
+
+        let Some(chosen) = select_best_session_idx(&candidates, self.last_app_id.as_deref()) else {
+            self.active_session = None;
+            return MediaSnapshot::default();
+        };
+
+        let c = &candidates[chosen];
+        let (ref session, ref props_opt) = sessions[chosen];
+        self.last_app_id = Some(c.app_id.clone());
+        self.active_session = Some(session.clone());
+
+        let tl = session.GetTimelineProperties().ok();
+        let start_100ns = tl
+            .as_ref()
+            .and_then(|t| t.StartTime().ok())
+            .map(|ts| ts.Duration)
+            .unwrap_or(0);
+        let end_100ns = tl
+            .as_ref()
+            .and_then(|t| t.EndTime().ok())
+            .map(|ts| ts.Duration)
+            .unwrap_or(0);
+        let pos_100ns = tl
+            .as_ref()
+            .and_then(|t| t.Position().ok())
+            .map(|ts| ts.Duration)
+            .unwrap_or(0);
+
+        self.active_start_100ns = start_100ns;
+        let dur_100ns = end_100ns.saturating_sub(start_100ns).max(0);
+        let cur_100ns = pos_100ns.saturating_sub(start_100ns).max(0);
+        let duration_secs = (dur_100ns / 10_000_000) as u64;
+        let position_secs = (cur_100ns / 10_000_000) as u64;
+        let is_live = (!c.title.is_empty() || c.is_playing) && duration_secs == 0;
+
+        let cover_key = format!("{}|{}|{}", c.app_id, c.title, c.artist);
+        let cover = if !c.title.is_empty() || !c.artist.is_empty() {
+            if let Some(hit) = self.cover_cache.get_mut_promote(&cover_key) {
+                Some(hit.clone())
+            } else if let (Some(wic), Some(props)) = (self.wic.as_ref(), props_opt.as_ref()) {
+                let decoded = props
+                    .Thumbnail()
+                    .ok()
+                    .and_then(|tref| decode_thumbnail_wic(wic, &tref));
+                if let Some(art) = decoded {
+                    self.cover_cache.insert(cover_key.clone(), art.clone());
+                    Some(art)
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        MediaSnapshot {
+            app_id: c.app_id.clone(),
+            title: c.title.clone(),
+            artist: c.artist.clone(),
+            is_playing: c.is_playing,
+            position_secs,
+            duration_secs,
+            is_live,
+            cover_key,
+            cover,
+            updated_ms: monotonic_ms(),
+        }
+    }
+
+    fn execute_command(&self, cmd: MediaCommand) {
+        let ok = if let Some(s) = self.active_session.as_ref() {
+            match cmd {
+                MediaCommand::TogglePlayPause => s
+                    .TryTogglePlayPauseAsync()
+                    .ok()
+                    .and_then(|op| op.join().ok())
+                    .unwrap_or(false),
+                MediaCommand::Next => s
+                    .TrySkipNextAsync()
+                    .ok()
+                    .and_then(|op| op.join().ok())
+                    .unwrap_or(false),
+                MediaCommand::Previous => s
+                    .TrySkipPreviousAsync()
+                    .ok()
+                    .and_then(|op| op.join().ok())
+                    .unwrap_or(false),
+                MediaCommand::SeekToSecs(secs) => {
+                    let target_100ns = self
+                        .active_start_100ns
+                        .saturating_add((secs as i64).saturating_mul(10_000_000));
+                    s.TryChangePlaybackPositionAsync(target_100ns)
+                        .ok()
+                        .and_then(|op| op.join().ok())
+                        .unwrap_or(false)
+                }
+            }
+        } else {
+            false
+        };
+        if !ok {
+            match cmd {
+                MediaCommand::TogglePlayPause => send_media_vk(VK_MEDIA_PLAY_PAUSE),
+                MediaCommand::Next => send_media_vk(VK_MEDIA_NEXT_TRACK),
+                MediaCommand::Previous => send_media_vk(VK_MEDIA_PREV_TRACK),
+                MediaCommand::SeekToSecs(_) => {}
+            }
+        }
+    }
+}
+
 pub struct MediaMonitor {
     state: Arc<Mutex<MediaSnapshot>>,
     tx: mpsc::Sender<MediaMsg>,
@@ -303,283 +557,59 @@ impl MediaMonitor {
 
         let join = std::thread::Builder::new()
             .name("smtc-sensor".into())
-            .spawn(move || unsafe {
-                let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-                let wic: Option<IWICImagingFactory> =
-                    CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok();
+            .spawn(move || {
+                // `_com` must outlive all COM/WinRT objects in this thread so Release runs prior to CoUninitialize().
+                let _com = ComGuard::init_mta();
+                let wic: Option<IWICImagingFactory> = unsafe {
+                    CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()
+                };
                 let manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
                     .ok()
                     .and_then(|op| op.join().ok());
 
-                let dirty = Arc::new(AtomicBool::new(true));
-                let notify_refresh = |tx_ref: &mpsc::Sender<MediaMsg>, flag: &AtomicBool| {
-                    if !flag.swap(true, Ordering::AcqRel) {
-                        let _ = tx_ref.send(MediaMsg::Refresh);
-                    }
-                };
-
-                if let Some(mgr) = manager.as_ref() {
+                let dirty = Arc::new(AtomicBool::new(false));
+                let sessions_token = manager.as_ref().and_then(|mgr| {
                     let tx_s = tx_worker.clone();
                     let d_s = Arc::clone(&dirty);
-                    let _ = mgr.SessionsChanged(&TypedEventHandler::<
+                    mgr.SessionsChanged(&TypedEventHandler::<
                         GlobalSystemMediaTransportControlsSessionManager,
                         _,
                     >::new(move |_, _| {
-                        notify_refresh(&tx_s, &d_s);
+                        if !d_s.swap(true, Ordering::AcqRel) {
+                            let _ = tx_s.send(MediaMsg::Refresh);
+                        }
                         Ok(())
-                    }));
-                }
+                    }))
+                    .ok()
+                });
 
-                let mut cover_cache = CoverLruCache::default();
-                let mut last_app_id: Option<String> = None;
-                let mut hooked_sessions: Vec<(String, i64, i64, i64, GlobalSystemMediaTransportControlsSession)> =
-                    Vec::new();
-
-                let read_all = |mgr: &GlobalSystemMediaTransportControlsSessionManager,
-                                wic_opt: &Option<IWICImagingFactory>,
-                                cache: &mut CoverLruCache,
-                                last_app: &mut Option<String>,
-                                hooks: &mut Vec<(String, i64, i64, i64, GlobalSystemMediaTransportControlsSession)>|
-                 -> (Option<GlobalSystemMediaTransportControlsSession>, MediaSnapshot, i64) {
-                    let Ok(vec) = mgr.GetSessions() else {
-                        return (None, MediaSnapshot::default(), 0);
-                    };
-                    let count = vec.Size().unwrap_or(0);
-                    let mut sessions = Vec::with_capacity(count as usize);
-                    let mut candidates = Vec::with_capacity(count as usize);
-
-                    for i in 0..count {
-                        let Ok(s) = vec.GetAt(i) else { continue };
-                        let app_id = s
-                            .SourceAppUserModelId()
-                            .map(|h| h.to_string_lossy())
-                            .unwrap_or_default();
-                        let pb = s.GetPlaybackInfo().ok();
-                        let is_playing = pb
-                            .as_ref()
-                            .and_then(|p| p.PlaybackStatus().ok())
-                            .map(|st| st == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing)
-                            .unwrap_or(false);
-                        let props = s.TryGetMediaPropertiesAsync().ok().and_then(|op| op.join().ok());
-                        let title = props
-                            .as_ref()
-                            .and_then(|p| p.Title().ok())
-                            .map(|h| h.to_string_lossy())
-                            .unwrap_or_default();
-                        let artist = props
-                            .as_ref()
-                            .and_then(|p| p.Artist().ok())
-                            .map(|h| h.to_string_lossy())
-                            .unwrap_or_default();
-                        candidates.push(SessionCandidate {
-                            app_id,
-                            title,
-                            artist,
-                            is_playing,
-                            has_playback: pb.is_some(),
-                        });
-                        sessions.push((s, props));
-                    }
-
-                    // Ensure newly seen sessions have change hooks attached once
-                    for (idx, c) in candidates.iter().enumerate() {
-                        if !hooks.iter().any(|(id, ..)| id == &c.app_id) {
-                            let s = sessions[idx].0.clone();
-                            let tx1 = tx_worker.clone();
-                            let d1 = Arc::clone(&dirty);
-                            let t1 = s
-                                .MediaPropertiesChanged(&TypedEventHandler::new(move |_, _| {
-                                    if !d1.swap(true, Ordering::AcqRel) {
-                                        let _ = tx1.send(MediaMsg::Refresh);
-                                    }
-                                    Ok(())
-                                }))
-                                .unwrap_or(0);
-                            let tx2 = tx_worker.clone();
-                            let d2 = Arc::clone(&dirty);
-                            let t2 = s
-                                .PlaybackInfoChanged(&TypedEventHandler::new(move |_, _| {
-                                    if !d2.swap(true, Ordering::AcqRel) {
-                                        let _ = tx2.send(MediaMsg::Refresh);
-                                    }
-                                    Ok(())
-                                }))
-                                .unwrap_or(0);
-                            let tx3 = tx_worker.clone();
-                            let d3 = Arc::clone(&dirty);
-                            let t3 = s
-                                .TimelinePropertiesChanged(&TypedEventHandler::new(move |_, _| {
-                                    if !d3.swap(true, Ordering::AcqRel) {
-                                        let _ = tx3.send(MediaMsg::Refresh);
-                                    }
-                                    Ok(())
-                                }))
-                                .unwrap_or(0);
-                            hooks.push((c.app_id.clone(), t1, t2, t3, s));
-                        }
-                    }
-
-                    let Some(chosen) = select_best_session_idx(&candidates, last_app.as_deref()) else {
-                        return (None, MediaSnapshot::default(), 0);
-                    };
-
-                    let c = &candidates[chosen];
-                    let (ref session, ref props_opt) = sessions[chosen];
-                    *last_app = Some(c.app_id.clone());
-
-                    let tl = session.GetTimelineProperties().ok();
-                    let start_100ns = tl
-                        .as_ref()
-                        .and_then(|t| t.StartTime().ok())
-                        .map(|ts| ts.Duration)
-                        .unwrap_or(0);
-                    let end_100ns = tl
-                        .as_ref()
-                        .and_then(|t| t.EndTime().ok())
-                        .map(|ts| ts.Duration)
-                        .unwrap_or(0);
-                    let pos_100ns = tl
-                        .as_ref()
-                        .and_then(|t| t.Position().ok())
-                        .map(|ts| ts.Duration)
-                        .unwrap_or(0);
-
-                    let dur_100ns = (end_100ns - start_100ns).max(0);
-                    let cur_100ns = (pos_100ns - start_100ns).max(0);
-                    let duration_secs = (dur_100ns / 10_000_000) as u64;
-                    let position_secs = (cur_100ns / 10_000_000) as u64;
-                    let is_live = (!c.title.is_empty() || c.is_playing) && duration_secs == 0;
-
-                    let cover_key = format!("{}|{}|{}", c.app_id, c.title, c.artist);
-                    let cover = if !c.title.is_empty() || !c.artist.is_empty() {
-                        if let Some(hit) = cache.get_mut_promote(&cover_key) {
-                            Some(hit.clone())
-                        } else if let (Some(wic), Some(props)) = (wic_opt.as_ref(), props_opt.as_ref()) {
-                            let decoded = props
-                                .Thumbnail()
-                                .ok()
-                                .and_then(|tref| decode_thumbnail_wic(wic, &tref));
-                            if let Some(art) = decoded {
-                                cache.insert(cover_key.clone(), art.clone());
-                                Some(art)
-                            } else {
-                                None
-                            }
-                        } else {
-                            None
-                        }
-                    } else {
-                        None
-                    };
-
-                    let snap = MediaSnapshot {
-                        app_id: c.app_id.clone(),
-                        title: c.title.clone(),
-                        artist: c.artist.clone(),
-                        is_playing: c.is_playing,
-                        position_secs,
-                        duration_secs,
-                        is_live,
-                        cover_key,
-                        cover,
-                        updated_ms: monotonic_ms(),
-                    };
-                    (Some(session.clone()), snap, start_100ns)
+                let mut worker = WorkerState {
+                    wic,
+                    cover_cache: CoverLruCache::default(),
+                    last_app_id: None,
+                    hooks: Vec::new(),
+                    active_session: None,
+                    active_start_100ns: 0,
+                    tx_worker,
+                    dirty,
                 };
-
-                let mut active_session: Option<GlobalSystemMediaTransportControlsSession> = None;
-                let mut active_start_100ns: i64 = 0;
-
-                if let Some(mgr) = manager.as_ref() {
-                    dirty.store(false, Ordering::Release);
-                    let (sess, snap, st) =
-                        read_all(mgr, &wic, &mut cover_cache, &mut last_app_id, &mut hooked_sessions);
-                    active_session = sess;
-                    active_start_100ns = st;
-                    *state_bg.lock().unwrap_or_else(|e| e.into_inner()) = snap;
-                    post_sensor_wake(hwnd_raw, SENSOR_MEDIA);
-                }
+                worker.sync_and_publish(&manager, &state_bg, hwnd_raw);
 
                 while let Ok(msg) = rx.recv() {
                     match msg {
-                        MediaMsg::Refresh => {
-                            dirty.store(false, Ordering::Release);
-                            if let Some(mgr) = manager.as_ref() {
-                                let (sess, snap, st) = read_all(
-                                    mgr,
-                                    &wic,
-                                    &mut cover_cache,
-                                    &mut last_app_id,
-                                    &mut hooked_sessions,
-                                );
-                                active_session = sess;
-                                active_start_100ns = st;
-                                *state_bg.lock().unwrap_or_else(|e| e.into_inner()) = snap;
-                                post_sensor_wake(hwnd_raw, SENSOR_MEDIA);
-                            }
-                        }
+                        MediaMsg::Refresh => worker.sync_and_publish(&manager, &state_bg, hwnd_raw),
                         MediaMsg::Command(cmd) => {
-                            let ok = if let Some(s) = active_session.as_ref() {
-                                match cmd {
-                                    MediaCommand::TogglePlayPause => s
-                                        .TryTogglePlayPauseAsync()
-                                        .ok()
-                                        .and_then(|op| op.join().ok())
-                                        .unwrap_or(false),
-                                    MediaCommand::Next => s
-                                        .TrySkipNextAsync()
-                                        .ok()
-                                        .and_then(|op| op.join().ok())
-                                        .unwrap_or(false),
-                                    MediaCommand::Previous => s
-                                        .TrySkipPreviousAsync()
-                                        .ok()
-                                        .and_then(|op| op.join().ok())
-                                        .unwrap_or(false),
-                                    MediaCommand::SeekToSecs(secs) => {
-                                        let target_100ns = active_start_100ns
-                                            .saturating_add((secs as i64).saturating_mul(10_000_000));
-                                        s.TryChangePlaybackPositionAsync(target_100ns)
-                                            .ok()
-                                            .and_then(|op| op.join().ok())
-                                            .unwrap_or(false)
-                                    }
-                                }
-                            } else {
-                                false
-                            };
-                            if !ok {
-                                match cmd {
-                                    MediaCommand::TogglePlayPause => send_media_vk(VK_MEDIA_PLAY_PAUSE),
-                                    MediaCommand::Next => send_media_vk(VK_MEDIA_NEXT_TRACK),
-                                    MediaCommand::Previous => send_media_vk(VK_MEDIA_PREV_TRACK),
-                                    MediaCommand::SeekToSecs(_) => {}
-                                }
-                            }
-                            if let Some(mgr) = manager.as_ref() {
-                                let (sess, snap, st) = read_all(
-                                    mgr,
-                                    &wic,
-                                    &mut cover_cache,
-                                    &mut last_app_id,
-                                    &mut hooked_sessions,
-                                );
-                                active_session = sess;
-                                active_start_100ns = st;
-                                *state_bg.lock().unwrap_or_else(|e| e.into_inner()) = snap;
-                                post_sensor_wake(hwnd_raw, SENSOR_MEDIA);
-                            }
+                            worker.execute_command(cmd);
+                            worker.sync_and_publish(&manager, &state_bg, hwnd_raw);
                         }
                         MediaMsg::Shutdown => break,
                     }
                 }
 
-                for (_, t1, t2, t3, s) in hooked_sessions {
-                    let _ = s.RemoveMediaPropertiesChanged(t1);
-                    let _ = s.RemovePlaybackInfoChanged(t2);
-                    let _ = s.RemoveTimelinePropertiesChanged(t3);
+                if let (Some(mgr), Some(tok)) = (manager.as_ref(), sessions_token) {
+                    let _ = mgr.RemoveSessionsChanged(tok);
                 }
-                CoUninitialize();
+                worker.hooks.clear();
             })
             .ok();
 
