@@ -1,0 +1,9 @@
+/target/
+**/*.pdb
+*.exe
+!design-reference/**
+.DS_Store
+Thumbs.db
+logs/
+*.log
+.superpowers/

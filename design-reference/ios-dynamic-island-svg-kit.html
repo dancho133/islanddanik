@@ -1,0 +1,657 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Dynamic Island — Apple SF Hierarchical SVG Kit</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <style>
+    :root {
+      color-scheme: dark;
+    }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", system-ui, sans-serif;
+      font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+      background-color: #08080a;
+      background-image: radial-gradient(1000px 520px at 50% -80px, rgba(255, 255, 255, 0.045), transparent 70%);
+      color: #f5f5f7;
+      min-height: 100vh;
+    }
+    .sf-title {
+      letter-spacing: -0.028em;
+    }
+    .sf-sub {
+      letter-spacing: -0.012em;
+    }
+    .tabular-nums {
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Authentic Apple Dynamic Island Shell */
+    .island-stage {
+      background:
+        radial-gradient(480px 260px at 50% 45%, rgba(255, 255, 255, 0.05), transparent 72%),
+        linear-gradient(180deg, #111114 0%, #0b0b0d 100%);
+      border: 1px solid rgba(255, 255, 255, 0.065);
+    }
+    .island-shell {
+      background: #000000;
+      box-shadow:
+        inset 0 0.5px 0 rgba(255, 255, 255, 0.16),
+        0 0 0 1px rgba(255, 255, 255, 0.075),
+        0 30px 70px -10px rgba(0, 0, 0, 0.85),
+        0 10px 24px -6px rgba(0, 0, 0, 0.65);
+      transition:
+        max-width 500ms cubic-bezier(0.22, 1.14, 0.36, 1),
+        border-radius 500ms cubic-bezier(0.22, 1.14, 0.36, 1),
+        padding 500ms cubic-bezier(0.22, 1.14, 0.36, 1);
+    }
+
+    /* Tactile Apple Controls */
+    .apple-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 9999px;
+      color: rgba(255, 255, 255, 0.9);
+      transition:
+        transform 150ms cubic-bezier(0.22, 1, 0.36, 1),
+        background-color 160ms ease,
+        color 160ms ease;
+    }
+    .apple-btn:hover {
+      color: #ffffff;
+      background-color: rgba(255, 255, 255, 0.1);
+    }
+    .apple-btn:active {
+      transform: scale(0.86);
+    }
+
+    /* Segmented Pill */
+    .seg-pill {
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid rgba(255, 255, 255, 0.06);
+    }
+    .seg-item {
+      transition: background-color 180ms ease, color 180ms ease;
+    }
+    .seg-item.active {
+      background: rgba(255, 255, 255, 0.14);
+      color: #ffffff;
+    }
+
+    /* Expanding Volume Capsule */
+    .vol-capsule {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      border-radius: 9999px;
+      transition: background-color 180ms ease, padding 220ms cubic-bezier(0.22, 1.12, 0.36, 1);
+    }
+    .vol-capsule:hover,
+    .vol-capsule:focus-within {
+      background: rgba(255, 255, 255, 0.09);
+      padding-right: 10px;
+    }
+    .vol-track-wrap {
+      width: 0;
+      opacity: 0;
+      overflow: hidden;
+      transition: width 280ms cubic-bezier(0.22, 1.12, 0.36, 1), opacity 200ms ease;
+    }
+    .vol-capsule:hover .vol-track-wrap,
+    .vol-capsule:focus-within .vol-track-wrap {
+      width: 68px;
+      opacity: 1;
+    }
+    input[type="range"].apple-slider {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 64px;
+      height: 5px;
+      border-radius: 9999px;
+      background: rgba(255, 255, 255, 0.22);
+      outline: none;
+      cursor: pointer;
+    }
+    input[type="range"].apple-slider::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 11px;
+      height: 11px;
+      border-radius: 9999px;
+      background: #ffffff;
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.55);
+    }
+
+    /* Live 6-bar Apple Music Waveform */
+    @keyframes waveBar {
+      0%, 100% { transform: scaleY(0.28); }
+      50% { transform: scaleY(1); }
+    }
+    .wave-bar {
+      width: 2.5px;
+      border-radius: 9999px;
+      background: linear-gradient(180deg, #ff7eb6 0%, #c084fc 100%);
+      transform-origin: center;
+      animation: waveBar 1.15s ease-in-out infinite;
+    }
+    .wave-paused .wave-bar {
+      animation: none;
+      transform: scaleY(0.24);
+      opacity: 0.45;
+    }
+
+    /* Album Cover with subtle realistic lighting */
+    .album-art {
+      background:
+        radial-gradient(circle at 28% 22%, rgba(255, 166, 193, 0.95), transparent 55%),
+        radial-gradient(circle at 76% 78%, rgba(99, 102, 241, 0.95), transparent 60%),
+        linear-gradient(135deg, #2b1055 0%, #75276e 52%, #1d2671 100%);
+      box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.28), 0 6px 16px rgba(0, 0, 0, 0.55);
+    }
+
+    /* Icon Card */
+    .sf-card {
+      background: #111114;
+      border: 1px solid rgba(255, 255, 255, 0.065);
+      transition: border-color 180ms ease, background-color 180ms ease, transform 180ms ease;
+    }
+    .sf-card:hover {
+      background: #16161a;
+      border-color: rgba(255, 255, 255, 0.14);
+    }
+    .sf-card:active {
+      transform: scale(0.985);
+    }
+
+    /* Toast */
+    .toast {
+      position: fixed;
+      bottom: 24px;
+      left: 50%;
+      transform: translateX(-50%) translateY(14px);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 180ms ease, transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+      z-index: 50;
+    }
+    .toast.show {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+  </style>
+</head>
+<body class="selection:bg-white/20">
+  <div class="max-w-5xl mx-auto px-4 sm:px-6 py-8 sm:py-11">
+    <!-- Minimal Apple-Style Header -->
+    <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-7">
+      <div>
+        <div class="text-[11px] font-medium uppercase tracking-[0.14em] text-zinc-500 mb-1.5">
+          SF Symbols Hierarchical · Solid Optical Glyphs
+        </div>
+        <h1 class="sf-title text-2xl sm:text-[28px] font-semibold text-white">
+          Dynamic Island UI &amp; Icon System
+        </h1>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2">
+        <div class="seg-pill inline-flex items-center p-1 rounded-full text-xs font-medium text-zinc-400">
+          <button id="btnCompact" type="button" class="seg-item px-3 py-1 rounded-full">Compact</button>
+          <button id="btnExpanded" type="button" class="seg-item active px-3 py-1 rounded-full">Expanded</button>
+        </div>
+        <button id="btnCopyAll" type="button" class="px-3.5 py-1.5 rounded-full text-xs font-medium bg-white text-black hover:bg-zinc-200 active:scale-95 transition">
+          Копировать все 16 SVG
+        </button>
+      </div>
+    </div>
+
+    <!-- Live Dynamic Island Stage -->
+    <div class="island-stage rounded-[28px] px-4 sm:px-8 py-9 sm:py-12 mb-10 flex flex-col items-center">
+      <!-- Tab switcher above island -->
+      <div class="seg-pill inline-flex items-center p-1 rounded-full text-[11px] font-medium text-zinc-400 mb-7">
+        <button id="tabMusic" type="button" class="seg-item active px-3.5 py-1 rounded-full">Now Playing</button>
+        <button id="tabDevices" type="button" class="seg-item px-3.5 py-1 rounded-full">Devices</button>
+        <button id="tabShelf" type="button" class="seg-item px-3.5 py-1 rounded-full">File Shelf</button>
+      </div>
+
+      <!-- Pure Black Dynamic Island -->
+      <div id="island" class="island-shell w-full max-w-[408px] rounded-[40px] px-6 py-5 text-white">
+        <!-- COMPACT MODE -->
+        <div id="viewCompact" class="hidden items-center justify-between gap-3 h-[34px]">
+          <div class="flex items-center gap-2.5 min-w-0">
+            <div class="album-art w-[22px] h-[22px] rounded-[6px] shrink-0"></div>
+            <span class="sf-sub text-[12.5px] font-medium text-white/95 truncate">Midnight City</span>
+          </div>
+          <div class="flex items-center gap-2.5 shrink-0">
+            <div id="compactMiniRing" class="flex items-center" title="AirPods Pro · 84%"></div>
+            <div id="compactWave" class="flex items-center gap-[2.5px] h-3.5">
+              <span class="wave-bar h-2.5" style="animation-delay:0s"></span>
+              <span class="wave-bar h-3.5" style="animation-delay:.18s"></span>
+              <span class="wave-bar h-2" style="animation-delay:.35s"></span>
+              <span class="wave-bar h-3" style="animation-delay:.12s"></span>
+            </div>
+          </div>
+        </div>
+
+        <!-- EXPANDED: NOW PLAYING -->
+        <div id="viewMusic" class="flex flex-col gap-4">
+          <div class="flex items-center justify-between gap-3.5">
+            <div class="flex items-center gap-3.5 min-w-0">
+              <div class="album-art w-[52px] h-[52px] rounded-[14px] shrink-0"></div>
+              <div class="min-w-0">
+                <div class="sf-sub text-[15px] font-semibold text-white leading-tight truncate">Midnight City</div>
+                <div class="sf-sub text-[13px] text-white/50 leading-snug truncate mt-0.5">M83 — Hurry Up, We're Dreaming</div>
+              </div>
+            </div>
+            <!-- Apple 6-Bar Live Waveform -->
+            <div id="expandedWave" class="flex items-center gap-[3px] h-5 pr-1 shrink-0">
+              <span class="wave-bar h-3" style="animation-delay:0s"></span>
+              <span class="wave-bar h-5" style="animation-delay:.15s"></span>
+              <span class="wave-bar h-3.5" style="animation-delay:.32s"></span>
+              <span class="wave-bar h-4.5" style="animation-delay:.08s"></span>
+              <span class="wave-bar h-2.5" style="animation-delay:.25s"></span>
+              <span class="wave-bar h-4" style="animation-delay:.42s"></span>
+            </div>
+          </div>
+
+          <!-- Ultra-slim Apple Scrubber -->
+          <div class="flex items-center gap-2.5 text-[11px] font-medium text-white/40 tabular-nums">
+            <span>1:42</span>
+            <div class="flex-1 h-[5px] rounded-full bg-white/15 overflow-hidden">
+              <div class="h-full w-[44%] rounded-full bg-white/90"></div>
+            </div>
+            <span>-2:21</span>
+          </div>
+
+          <!-- Clean Uncluttered Apple Transport Row -->
+          <div class="flex items-center justify-between pt-0.5">
+            <!-- Left: AirPods / Monitor quick pill -->
+            <button id="slotQuickDevice" type="button" class="apple-btn h-9 px-2.5 gap-1.5 text-[11.5px] font-medium text-white/75" title="Переключить на Devices">
+              <span id="quickRingIcon" class="flex items-center"></span>
+              <span class="tabular-nums text-white/60">84%</span>
+            </button>
+
+            <!-- Center: Sculpted Apple Transport -->
+            <div class="flex items-center gap-3">
+              <button id="slotPrev" type="button" class="apple-btn w-9 h-9" aria-label="Предыдущий трек"></button>
+              <button id="slotPlayPause" type="button" class="apple-btn w-11 h-11 bg-white/[0.11] hover:bg-white/[0.18]" aria-label="Пауза / Воспроизвести"></button>
+              <button id="slotNext" type="button" class="apple-btn w-9 h-9" aria-label="Следующий трек"></button>
+            </div>
+
+            <!-- Right: Hover/Wheel Hierarchical Volume -->
+            <div id="volCapsule" class="vol-capsule">
+              <button id="slotVolume" type="button" class="apple-btn w-9 h-9" aria-label="Громкость"></button>
+              <div class="vol-track-wrap flex items-center">
+                <input id="volSlider" type="range" min="0" max="100" value="74" class="apple-slider" aria-label="Громкость" />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- EXPANDED: WIRELESS DEVICES (Apple Battery Widget Style) -->
+        <div id="viewDevices" class="hidden flex-col gap-3.5">
+          <div class="flex items-center justify-between">
+            <span class="sf-sub text-[13px] font-medium text-white/90">Беспроводные устройства</span>
+            <div class="flex items-center gap-1">
+              <button id="slotMonitor" type="button" class="apple-btn w-7 h-7" title="Выбор монитора"></button>
+              <button id="slotPin" type="button" class="apple-btn w-7 h-7" title="Закрепить остров"></button>
+              <button id="slotSettings" type="button" class="apple-btn w-7 h-7" title="Настройки"></button>
+            </div>
+          </div>
+          <div id="devicesRow" class="grid grid-cols-4 gap-2 pt-1"></div>
+        </div>
+
+        <!-- EXPANDED: FILE SHELF -->
+        <div id="viewShelf" class="hidden items-center justify-between gap-4 py-1">
+          <div class="flex items-center gap-3.5">
+            <div id="shelfIconSlot" class="w-11 h-11 rounded-2xl bg-white/[0.08] flex items-center justify-center text-white"></div>
+            <div>
+              <div class="sf-sub text-[14px] font-medium text-white">Полка файлов</div>
+              <div class="sf-sub text-[12px] text-white/45">Перетащи файл сюда, чтобы быстро перекинуть в окно</div>
+            </div>
+          </div>
+          <span class="text-[11px] font-medium px-2.5 py-1 rounded-full bg-white/10 text-white/75 shrink-0">0 файлов</span>
+        </div>
+      </div>
+
+      <!-- Subtle Hint -->
+      <div class="mt-6 text-[11.5px] text-zinc-500 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 tabular-nums">
+        <span>Наведи на динамик или покрути колесо мыши: <strong id="volText" class="text-zinc-300 font-medium">74%</strong></span>
+        <span>·</span>
+        <span>Кликни на процент <strong class="text-zinc-300 font-medium">84%</strong> для перехода к устройствам</span>
+      </div>
+    </div>
+
+    <!-- SF Hierarchical Icon Gallery -->
+    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
+      <h2 class="sf-sub text-sm font-semibold text-white">Все 16 иконок · Apple SF Hierarchical Style</h2>
+      <span class="text-xs text-zinc-500">Нажми на любую карточку, чтобы скопировать чистый SVG</span>
+    </div>
+
+    <div id="iconGallery" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3"></div>
+  </div>
+
+  <!-- Toast -->
+  <div id="toast" class="toast px-4 py-2 rounded-full bg-white text-black text-xs font-medium shadow-2xl">
+    SVG скопирован
+  </div>
+
+  <script>
+    // Apple SF-Symbols-inspired solid & hierarchical (duotone opacity) 24x24 glyphs
+    const ICONS = [
+      {
+        id: "play",
+        name: "Play",
+        sf: "play.fill",
+        svg: `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7.8 5.26c0-1.15 1.24-1.87 2.24-1.3l9.56 5.48c1 .57 1 2.01 0 2.58l-9.56 5.48c-1 .57-2.24-.15-2.24-1.3V5.26Z"/></svg>`
+      },
+      {
+        id: "pause",
+        name: "Pause",
+        sf: "pause.fill",
+        svg: `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="5.75" y="4.5" width="4.75" height="15" rx="1.9"/><rect x="13.5" y="4.5" width="4.75" height="15" rx="1.9"/></svg>`
+      },
+      {
+        id: "prev",
+        name: "Backward",
+        sf: "backward.fill",
+        svg: `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M11.65 7.45c0-.94-1.02-1.52-1.83-1.04L3.08 10.96c-.78.46-.78 1.62 0 2.08l6.74 4.55c.81.48 1.83-.1 1.83-1.04V7.45Z"/><path d="M21 7.45c0-.94-1.02-1.52-1.83-1.04l-6.74 4.55c-.78.46-.78 1.62 0 2.08l6.74 4.55c.81.48 1.83-.1 1.83-1.04V7.45Z"/></svg>`
+      },
+      {
+        id: "next",
+        name: "Forward",
+        sf: "forward.fill",
+        svg: `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12.35 7.45c0-.94 1.02-1.52 1.83-1.04l6.74 4.55c.78.46.78 1.62 0 2.08l-6.74 4.55c-.81.48-1.83-.1-1.83-1.04V7.45Z"/><path d="M3 7.45c0-.94 1.02-1.52 1.83-1.04l6.74 4.55c.78.46.78 1.62 0 2.08l-6.74 4.55C4.02 18.07 3 17.49 3 16.55V7.45Z"/></svg>`
+      },
+      {
+        id: "volume-3",
+        name: "Volume (3-Tier)",
+        sf: "speaker.wave.3.fill",
+        svg: `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M10.4 5.75 6.35 9.1H3.6c-.88 0-1.6.72-1.6 1.6v2.6c0 .88.72 1.6 1.6 1.6h2.75l4.05 3.35c.78.64 1.95.08 1.95-.93V6.68c0-1.01-1.17-1.57-1.95-.93Z" fill="currentColor"/><path d="M14.7 9.65a3.5 3.5 0 0 1 0 4.7" stroke="currentColor" stroke-width="1.95" stroke-linecap="round"/><path d="M17.2 7.5a6.4 6.4 0 0 1 0 9" stroke="currentColor" stroke-opacity="0.65" stroke-width="1.95" stroke-linecap="round"/><path d="M19.7 5.35a9.35 9.35 0 0 1 0 13.3" stroke="currentColor" stroke-opacity="0.34" stroke-width="1.95" stroke-linecap="round"/></svg>`
+      },
+      {
+        id: "volume-mute",
+        name: "Volume Mute",
+        sf: "speaker.slash.fill",
+        svg: `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M10.4 5.75 6.35 9.1H3.6c-.88 0-1.6.72-1.6 1.6v2.6c0 .88.72 1.6 1.6 1.6h2.75l4.05 3.35c.78.64 1.95.08 1.95-.93V6.68c0-1.01-1.17-1.57-1.95-.93Z" fill="currentColor" fill-opacity="0.45"/><path d="m15.75 9.25 5.5 5.5M21.25 9.25l-5.5 5.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`
+      },
+      {
+        id: "airpods",
+        name: "AirPods Pro",
+        sf: "airpodspro",
+        svg: `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7.2 5.25c-2.3 0-4.1 1.72-4.1 3.95 0 2.08 1.56 3.74 3.6 3.92l.35 4.88c.05.72.65 1.25 1.37 1.25.76 0 1.35-.64 1.29-1.4l-.45-5.65c1.12-.72 1.84-1.92 1.84-3.3 0-2.05-1.7-3.65-3.9-3.65Zm-.55 4.85a1.15 1.15 0 1 1 0-2.3 1.15 1.15 0 0 1 0 2.3Z"/><path d="M16.8 5.25c2.3 0 4.1 1.72 4.1 3.95 0 2.08-1.56 3.74-3.6 3.92l-.35 4.88c-.05.72-.65 1.25-1.37 1.25-.76 0-1.35-.64-1.29-1.4l.45-5.65c-1.12-.72-1.84-1.92-1.84-3.3 0-2.05 1.7-3.65 3.9-3.65Zm.55 4.85a1.15 1.15 0 1 0 0-2.3 1.15 1.15 0 0 0 0 2.3Z" fill-opacity="0.72"/></svg>`
+      },
+      {
+        id: "headphones",
+        name: "Headphones",
+        sf: "headphones",
+        svg: `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4.25 13.5v-1A7.75 7.75 0 0 1 19.75 12.5v1" stroke="currentColor" stroke-opacity="0.45" stroke-width="2.3" stroke-linecap="round"/><rect x="2.75" y="12" width="4.5" height="7.75" rx="2.25" fill="currentColor"/><rect x="16.75" y="12" width="4.5" height="7.75" rx="2.25" fill="currentColor"/></svg>`
+      },
+      {
+        id: "mouse",
+        name: "Magic Mouse",
+        sf: "magicmouse.fill",
+        svg: `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="6.25" y="2.75" width="11.5" height="18.5" rx="5.75" fill="currentColor" fill-opacity="0.28"/><rect x="6.25" y="2.75" width="11.5" height="18.5" rx="5.75" stroke="currentColor" stroke-width="1.65"/><rect x="11" y="6.25" width="2" height="4.25" rx="1" fill="currentColor"/></svg>`
+      },
+      {
+        id: "keyboard",
+        name: "Keyboard",
+        sf: "keyboard.fill",
+        svg: `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="2" y="5.5" width="20" height="13" rx="3.2" fill="currentColor" fill-opacity="0.26"/><rect x="5" y="8.5" width="2.2" height="2.2" rx="0.7" fill="currentColor"/><rect x="8.8" y="8.5" width="2.2" height="2.2" rx="0.7" fill="currentColor"/><rect x="12.6" y="8.5" width="2.2" height="2.2" rx="0.7" fill="currentColor"/><rect x="16.4" y="8.5" width="2.6" height="2.2" rx="0.7" fill="currentColor"/><rect x="5" y="12.2" width="2.2" height="2.2" rx="0.7" fill="currentColor" fill-opacity="0.7"/><rect x="16.8" y="12.2" width="2.2" height="2.2" rx="0.7" fill="currentColor" fill-opacity="0.7"/><rect x="8.3" y="13.2" width="7.4" height="2.1" rx="1.05" fill="currentColor"/></svg>`
+      },
+      {
+        id: "gamepad",
+        name: "Game Controller",
+        sf: "gamecontroller.fill",
+        svg: `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M7.3 6.5h9.4c2.3 0 4.2 1.72 4.5 4.02l.55 4.18c.24 1.8-1.15 3.3-2.95 3.3-.82 0-1.6-.34-2.16-.92l-1.36-1.42c-.45-.47-1.08-.74-1.74-.74h-3.08c-.66 0-1.29.27-1.74.74l-1.36 1.42c-.56.58-1.34.92-2.16.92-1.8 0-3.19-1.5-2.95-3.3l.55-4.18C3.1 8.22 5 6.5 7.3 6.5Z" fill="currentColor" fill-opacity="0.28"/><path d="M7.3 6.5h9.4c2.3 0 4.2 1.72 4.5 4.02l.55 4.18c.24 1.8-1.15 3.3-2.95 3.3-.82 0-1.6-.34-2.16-.92l-1.36-1.42c-.45-.47-1.08-.74-1.74-.74h-3.08c-.66 0-1.29.27-1.74.74l-1.36 1.42c-.56.58-1.34.92-2.16.92-1.8 0-3.19-1.5-2.95-3.3l.55-4.18C3.1 8.22 5 6.5 7.3 6.5Z" stroke="currentColor" stroke-width="1.55" stroke-linejoin="round"/><path d="M6.4 11.4h3.6M8.2 9.6v3.6" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/><circle cx="15.35" cy="10.35" r="1.05" fill="currentColor"/><circle cx="17.45" cy="12.35" r="1.05" fill="currentColor"/></svg>`
+      },
+      {
+        id: "display",
+        name: "Studio Display",
+        sf: "display",
+        svg: `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="2.5" y="4" width="19" height="12.5" rx="2.75" fill="currentColor" fill-opacity="0.26"/><rect x="2.5" y="4" width="19" height="12.5" rx="2.75" stroke="currentColor" stroke-width="1.65"/><path d="M10.5 16.5h3l.6 3.25H9.9l.6-3.25Z" fill="currentColor" fill-opacity="0.65"/><rect x="7.75" y="19.25" width="8.5" height="1.75" rx="0.88" fill="currentColor"/></svg>`
+      },
+      {
+        id: "sliders",
+        name: "Customize",
+        sf: "slider.horizontal.3",
+        svg: `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3" y="6.1" width="18" height="1.8" rx="0.9" fill="currentColor" fill-opacity="0.32"/><circle cx="15.5" cy="7" r="2.5" fill="currentColor"/><rect x="3" y="11.1" width="18" height="1.8" rx="0.9" fill="currentColor" fill-opacity="0.32"/><circle cx="8.5" cy="12" r="2.5" fill="currentColor"/><rect x="3" y="16.1" width="18" height="1.8" rx="0.9" fill="currentColor" fill-opacity="0.32"/><circle cx="14" cy="17" r="2.5" fill="currentColor"/></svg>`
+      },
+      {
+        id: "shelf",
+        name: "File Shelf",
+        sf: "tray.and.arrow.down.fill",
+        svg: `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M3.25 13.5h4.4c.5 0 .93.31 1.1.78a3.45 3.45 0 0 0 6.5 0c.17-.47.6-.78 1.1-.78h4.4v3.4A3.1 3.1 0 0 1 17.65 20H6.35a3.1 3.1 0 0 1-3.1-3.1v-3.4Z" fill="currentColor" fill-opacity="0.34"/><path d="M12 4.25v9.25m0 0-3.35-3.35M12 13.5l3.35-3.35" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`
+      },
+      {
+        id: "pin",
+        name: "Pin Island",
+        sf: "pin.fill",
+        svg: `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m14.2 3.8 6 6c.42.42.42 1.1 0 1.52l-.8.8c-.35.35-.88.44-1.32.22l-.58-.29-3.1 3.1.48 2.18c.12.52-.04 1.06-.42 1.44l-.46.46a.9.9 0 0 1-1.28 0l-7.95-7.95a.9.9 0 0 1 0-1.28l.46-.46c.38-.38.92-.54 1.44-.42l2.18.48 3.1-3.1-.29-.58a1.1 1.1 0 0 1 .22-1.32l.8-.8c.42-.42 1.1-.42 1.52 0Z" fill="currentColor"/><path d="M8.75 15.25 4.2 19.8" stroke="currentColor" stroke-opacity="0.55" stroke-width="2.1" stroke-linecap="round"/></svg>`
+      },
+      {
+        id: "waveform",
+        name: "Live Waveform",
+        sf: "waveform",
+        svg: `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="3" y="10" width="2.4" height="4" rx="1.2" fill-opacity="0.45"/><rect x="7" y="6.5" width="2.4" height="11" rx="1.2" fill-opacity="0.8"/><rect x="11" y="3.5" width="2.4" height="17" rx="1.2"/><rect x="15" y="7.5" width="2.4" height="9" rx="1.2" fill-opacity="0.8"/><rect x="19" y="10" width="2.4" height="4" rx="1.2" fill-opacity="0.45"/></svg>`
+      }
+    ];
+
+    const byId = Object.fromEntries(ICONS.map(i => [i.id, i.svg]));
+    let isPlaying = true;
+    let isPinned = false;
+    let volume = 74;
+    let prevVolume = 74;
+    let currentTab = "music";
+    let isCompact = false;
+
+    function batteryColor(pct) {
+      if (pct <= 10) return "#FF453A";
+      if (pct <= 20) return "#FFD60A";
+      return "#30D158";
+    }
+
+    // Authentic Apple Watch / iOS Battery Ring: clean device glyph INSIDE ring, no microscopic text!
+    function makeAppleBatteryRing(pct, iconId, size = 44) {
+      const r = 18;
+      const c = 2 * Math.PI * r;
+      const offset = (c * (1 - pct / 100)).toFixed(2);
+      const color = batteryColor(pct);
+      const innerSize = Math.round(size * 0.44);
+      const glyph = byId[iconId].replace('width="24" height="24"', `width="${innerSize}" height="${innerSize}"`);
+      return `
+        <div class="relative inline-flex items-center justify-center" style="width:${size}px;height:${size}px;">
+          <svg width="${size}" height="${size}" viewBox="0 0 44 44" fill="none">
+            <circle cx="22" cy="22" r="${r}" stroke="rgba(255,255,255,0.13)" stroke-width="3.4"/>
+            <circle cx="22" cy="22" r="${r}" stroke="${color}" stroke-width="3.4" stroke-linecap="round"
+                    stroke-dasharray="${c.toFixed(2)}" stroke-dashoffset="${offset}" transform="rotate(-90 22 22)"/>
+          </svg>
+          <span class="absolute inset-0 flex items-center justify-center text-white/90">${glyph}</span>
+        </div>`;
+    }
+
+    // Reactive Apple Volume SVG (waves light up by level!)
+    function makeDynamicVolumeSvg(vol) {
+      if (vol === 0) return byId["volume-mute"].replace('width="24" height="24"', 'width="19" height="19"');
+      const w1 = vol > 0 ? 1 : 0.2;
+      const w2 = vol > 35 ? 0.85 : 0.22;
+      const w3 = vol > 70 ? 0.7 : 0.2;
+      return `<svg xmlns="http://www.w3.org/2000/svg" width="19" height="19" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <path d="M10.4 5.75 6.35 9.1H3.6c-.88 0-1.6.72-1.6 1.6v2.6c0 .88.72 1.6 1.6 1.6h2.75l4.05 3.35c.78.64 1.95.08 1.95-.93V6.68c0-1.01-1.17-1.57-1.95-.93Z" fill="currentColor"/>
+        <path d="M14.7 9.65a3.5 3.5 0 0 1 0 4.7" stroke="currentColor" stroke-opacity="${w1}" stroke-width="1.95" stroke-linecap="round"/>
+        <path d="M17.2 7.5a6.4 6.4 0 0 1 0 9" stroke="currentColor" stroke-opacity="${w2}" stroke-width="1.95" stroke-linecap="round"/>
+        <path d="M19.7 5.35a9.35 9.35 0 0 1 0 13.3" stroke="currentColor" stroke-opacity="${w3}" stroke-width="1.95" stroke-linecap="round"/>
+      </svg>`;
+    }
+
+    function showToast(msg) {
+      const t = document.getElementById("toast");
+      t.textContent = msg;
+      t.classList.add("show");
+      clearTimeout(window.__toastTimer);
+      window.__toastTimer = setTimeout(() => t.classList.remove("show"), 1700);
+    }
+
+    function copyText(text, label) {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(() => showToast(label)).catch(() => fallbackCopy(text, label));
+      } else {
+        fallbackCopy(text, label);
+      }
+    }
+
+    function fallbackCopy(text, label) {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand("copy"); showToast(label); } catch (_) {}
+      document.body.removeChild(ta);
+    }
+
+    function renderIsland() {
+      document.getElementById("slotPrev").innerHTML = byId["prev"].replace('width="24" height="24"', 'width="22" height="22"');
+      document.getElementById("slotNext").innerHTML = byId["next"].replace('width="24" height="24"', 'width="22" height="22"');
+      document.getElementById("slotPlayPause").innerHTML = (isPlaying ? byId["pause"] : byId["play"]).replace('width="24" height="24"', 'width="22" height="22"');
+      document.getElementById("slotVolume").innerHTML = makeDynamicVolumeSvg(volume);
+      document.getElementById("quickRingIcon").innerHTML = makeAppleBatteryRing(84, "airpods", 22);
+      document.getElementById("compactMiniRing").innerHTML = makeAppleBatteryRing(84, "airpods", 20);
+
+      document.getElementById("slotMonitor").innerHTML = byId["display"].replace('width="24" height="24"', 'width="17" height="17"');
+      document.getElementById("slotSettings").innerHTML = byId["sliders"].replace('width="24" height="24"', 'width="17" height="17"');
+      const pinEl = document.getElementById("slotPin");
+      pinEl.innerHTML = byId["pin"].replace('width="24" height="24"', 'width="16" height="16"');
+      pinEl.classList.toggle("text-sky-400", isPinned);
+      pinEl.classList.toggle("bg-sky-400/15", isPinned);
+
+      document.getElementById("shelfIconSlot").innerHTML = byId["shelf"].replace('width="24" height="24"', 'width="22" height="22"');
+
+      // Waveform state
+      document.getElementById("expandedWave").classList.toggle("wave-paused", !isPlaying);
+      document.getElementById("compactWave").classList.toggle("wave-paused", !isPlaying);
+
+      // Devices Grid
+      const devices = [
+        { name: "AirPods Pro", pct: 84, icon: "airpods" },
+        { name: "Mouse", pct: 62, icon: "mouse" },
+        { name: "Keyboard", pct: 91, icon: "keyboard" },
+        { name: "Xbox", pct: 18, icon: "gamepad" }
+      ];
+      document.getElementById("devicesRow").innerHTML = devices.map(d => `
+        <div class="flex flex-col items-center gap-1.5 py-2 rounded-2xl bg-white/[0.04]">
+          ${makeAppleBatteryRing(d.pct, d.icon, 44)}
+          <div class="text-[11.5px] font-semibold text-white tabular-nums leading-none mt-0.5">${d.pct}%</div>
+          <div class="text-[10px] text-white/45 truncate max-w-[74px]">${d.name}</div>
+        </div>
+      `).join("");
+
+      document.getElementById("volText").textContent = volume + "%";
+      document.getElementById("volSlider").value = String(volume);
+    }
+
+    function updateLayout() {
+      const island = document.getElementById("island");
+      const vCompact = document.getElementById("viewCompact");
+      const vMusic = document.getElementById("viewMusic");
+      const vDevices = document.getElementById("viewDevices");
+      const vShelf = document.getElementById("viewShelf");
+
+      document.getElementById("btnCompact").classList.toggle("active", isCompact);
+      document.getElementById("btnExpanded").classList.toggle("active", !isCompact);
+
+      ["tabMusic", "tabDevices", "tabShelf"].forEach(id => {
+        const key = id.replace("tab", "").toLowerCase();
+        document.getElementById(id).classList.toggle("active", key === currentTab);
+      });
+
+      if (isCompact) {
+        island.style.maxWidth = "236px";
+        island.style.borderRadius = "9999px";
+        island.style.padding = "7px 14px";
+        vCompact.classList.remove("hidden");
+        vCompact.classList.add("flex");
+        vMusic.classList.add("hidden");
+        vDevices.classList.add("hidden");
+        vShelf.classList.add("hidden");
+      } else {
+        island.style.maxWidth = "408px";
+        island.style.borderRadius = "40px";
+        island.style.padding = "20px 24px";
+        vCompact.classList.add("hidden");
+        vCompact.classList.remove("flex");
+        vMusic.classList.toggle("hidden", currentTab !== "music");
+        vDevices.classList.toggle("hidden", currentTab !== "devices");
+        vDevices.classList.toggle("flex", currentTab === "devices");
+        vShelf.classList.toggle("hidden", currentTab !== "shelf");
+        vShelf.classList.toggle("flex", currentTab === "shelf");
+      }
+    }
+
+    function renderGallery() {
+      const gallery = document.getElementById("iconGallery");
+      gallery.innerHTML = ICONS.map(item => `
+        <button type="button" data-copy-id="${item.id}" class="sf-card group text-left rounded-[22px] p-4 flex flex-col justify-between gap-4">
+          <div class="flex items-start justify-between gap-2">
+            <div>
+              <div class="sf-sub text-[13.5px] font-medium text-white">${item.name}</div>
+              <div class="text-[11px] font-mono text-zinc-500 mt-0.5">${item.sf}</div>
+            </div>
+            <span class="text-[10.5px] font-medium px-2 py-0.5 rounded-full bg-white/[0.06] text-zinc-400 group-hover:bg-white group-hover:text-black transition">SVG</span>
+          </div>
+          <div class="h-[74px] rounded-2xl bg-black border border-white/[0.06] flex items-center justify-center text-white">
+            ${item.svg.replace('width="24" height="24"', 'width="34" height="34"')}
+          </div>
+        </button>
+      `).join("");
+
+      gallery.querySelectorAll("[data-copy-id]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const item = ICONS.find(i => i.id === btn.getAttribute("data-copy-id"));
+          if (item) copyText(item.svg, `Скопирован ${item.sf}`);
+        });
+      });
+    }
+
+    // Event bindings
+    document.getElementById("btnCompact").addEventListener("click", () => { isCompact = true; updateLayout(); });
+    document.getElementById("btnExpanded").addEventListener("click", () => { isCompact = false; updateLayout(); });
+    document.getElementById("tabMusic").addEventListener("click", () => { isCompact = false; currentTab = "music"; updateLayout(); });
+    document.getElementById("tabDevices").addEventListener("click", () => { isCompact = false; currentTab = "devices"; updateLayout(); });
+    document.getElementById("tabShelf").addEventListener("click", () => { isCompact = false; currentTab = "shelf"; updateLayout(); });
+    document.getElementById("slotQuickDevice").addEventListener("click", () => { isCompact = false; currentTab = "devices"; updateLayout(); });
+
+    document.getElementById("slotPlayPause").addEventListener("click", () => { isPlaying = !isPlaying; renderIsland(); });
+    document.getElementById("slotPin").addEventListener("click", () => { isPinned = !isPinned; renderIsland(); });
+    document.getElementById("slotVolume").addEventListener("click", () => {
+      if (volume > 0) { prevVolume = volume; volume = 0; } else { volume = prevVolume || 70; }
+      renderIsland();
+    });
+    document.getElementById("volSlider").addEventListener("input", (e) => {
+      volume = Number(e.target.value);
+      renderIsland();
+    });
+    document.getElementById("volCapsule").addEventListener("wheel", (e) => {
+      e.preventDefault();
+      volume = Math.max(0, Math.min(100, volume + (e.deltaY < 0 ? 4 : -4)));
+      renderIsland();
+    }, { passive: false });
+
+    document.getElementById("btnCopyAll").addEventListener("click", () => {
+      const all = ICONS.map(i => `<!-- ${i.sf} (${i.name}) -->\n${i.svg}`).join("\n\n");
+      copyText(all, "Все 16 SF-иконок скопированы");
+    });
+
+    renderIsland();
+    updateLayout();
+    renderGallery();
+  </script>
+</body>
+</html>
