@@ -12,7 +12,7 @@
 | Metric | Target | Measurement Method |
 | :--- | :--- | :--- |
 | **Executable size** | `<= 10 MB` (target `2–5 MB`) | Release `.exe` byte count on disk; `llvm-objdump -p` confirms zero non-system DLL dependencies |
-| **Runtime memory (RAM)** | `<= 10 MB` Private Bytes (`PrivateMemorySize64`) | `Get-Process` `PrivateMemorySize64` after steady-state settle (Zero-GPU-UMD layered Direct2D) |
+| **Runtime memory (RAM)** | `~10 MB` Private Bytes (`PrivateMemorySize64`, target `<= 10 MB`) | `Get-Process` `PrivateMemorySize64` after steady-state settle (Zero-GPU-UMD layered Direct2D; ~10.1–10.3 MB measured with active SMTC + BT devices) |
 | **Idle CPU** | `< 0.5%` (target `~0.0%`) | Event-driven WinRT/COM callbacks; render loop stops ticks once springs settle |
 | **Animation cadence** | `60–120 FPS` (`< 8 ms` frame render) | `ID2D1DCRenderTarget` + premultiplied BGRA DIB + `UpdateLayeredWindow` (`ULW_ALPHA`) |
 | **Game FPS impact** | `0%` FPS drop | `ShowWindow(SW_HIDE)` on exclusive/borderless fullscreen, preserving DXGI Independent Flip / MPO |

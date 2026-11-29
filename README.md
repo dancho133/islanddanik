@@ -7,7 +7,7 @@ Pure-Rust Dynamic Island overlay for Windows 11 — **0.71 MB** single `.exe`, *
 | Metric | Electron Island Bar | IslandDanik (Pure Rust) |
 | :--- | :---: | :---: |
 | **Executable size** | ~188.8 MB (+ `.ps1` scripts) | **0.71 MB** (`741,888 B`) |
-| **Private RAM** | ~150–300+ MB | **~9.1 MB** (`PrivateMemorySize64`) |
+| **Private RAM** | ~150–300+ MB | **~10.1–10.3 MB** (`PrivateMemorySize64`) |
 | **External DLL dependencies** | Chromium / Node / GPU UMDs | Windows system DLLs only |
 | **Focus safety** | Chromium window events | `WS_EX_NOACTIVATE` + `MA_NOACTIVATE` |
 | **Fullscreen games** | Overlay hooks | Auto-hides (`SW_HIDE`) on `QUNS_RUNNING_D3D_FULL_SCREEN` / borderless |
