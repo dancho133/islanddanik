@@ -146,7 +146,9 @@ impl AudioMonitor {
                 }
                 .into();
 
-                let bind_endpoint = |enum_opt: &Option<IMMDeviceEnumerator>| -> Option<IAudioEndpointVolume> {
+                let bind_endpoint = |enum_opt: &Option<IMMDeviceEnumerator>,
+                                     emit_hud: bool|
+                 -> Option<IAudioEndpointVolume> {
                     let enumerator = enum_opt.as_ref()?;
                     let device = enumerator.GetDefaultAudioEndpoint(eRender, eConsole).ok()?;
                     let vol: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None).ok()?;
@@ -160,11 +162,13 @@ impl AudioMonitor {
                         g.available = true;
                     }
                     pending_rebind.store(false, Ordering::Relaxed);
-                    post_sensor_wake(hwnd_raw, SENSOR_AUDIO);
+                    if emit_hud {
+                        post_sensor_wake(hwnd_raw, SENSOR_AUDIO);
+                    }
                     Some(vol)
                 };
 
-                let mut endpoint = bind_endpoint(&enumerator);
+                let mut endpoint = bind_endpoint(&enumerator, false);
 
                 while let Ok(cmd) = rx.recv() {
                     match cmd {
@@ -172,7 +176,7 @@ impl AudioMonitor {
                             if let Some(prev) = endpoint.take() {
                                 let _ = prev.UnregisterControlChangeNotify(&vol_cb);
                             }
-                            endpoint = bind_endpoint(&enumerator);
+                            endpoint = bind_endpoint(&enumerator, true);
                         }
                         AudioCommand::SetVolumeScalar(scalar) => {
                             if let Some(ep) = endpoint.as_ref() {

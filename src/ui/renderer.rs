@@ -8,38 +8,29 @@ use crate::ui::fonts::{AlignX, FontRole, FontSystem};
 use crate::ui::icons::{IconId, PathCmd, ShapePrim, parse_svg_path};
 use crate::ui::icons_data::icon_shapes;
 use std::collections::HashMap;
-use windows::Win32::Foundation::HWND;
+use std::mem::size_of;
+use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT, SIZE};
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT,
-    D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED,
+    D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F,
+    D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED,
     D2D1_FIGURE_END_OPEN, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
-    D2D1_CAP_STYLE_ROUND, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_NONE,
-    D2D1_ELLIPSE, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_INTERPOLATION_MODE_LINEAR,
-    D2D1_LINE_JOIN_ROUND, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES, D2D1CreateFactory,
-    ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1Factory, ID2D1Factory1,
+    D2D1_BITMAP_BRUSH_PROPERTIES, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_PROPERTIES,
+    D2D1_BRUSH_PROPERTIES, D2D1_CAP_STYLE_ROUND, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE,
+    D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT,
+    D2D1_LINE_JOIN_ROUND, D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+    D2D1_RENDER_TARGET_USAGE_GDI_COMPATIBLE, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES,
+    D2D1CreateFactory, ID2D1Bitmap, ID2D1DCRenderTarget, ID2D1Factory, ID2D1Factory1,
     ID2D1PathGeometry, ID2D1SolidColorBrush, ID2D1StrokeStyle,
 };
-use windows::Win32::Graphics::Direct3D::{
-    D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_11_0,
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows::Win32::Graphics::Gdi::{
+    AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
+    CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GdiFlush, GetDC,
+    HBITMAP, HDC, HGDIOBJ, ReleaseDC, SelectObject,
 };
-use windows::Win32::Graphics::Direct3D11::{
-    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device,
-};
-use windows::Win32::Graphics::DirectComposition::{
-    DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
-};
-use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
-};
-use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, DXGI_SWAP_CHAIN_DESC1,
-    DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIDevice, IDXGIFactory2,
-    IDXGISurface, IDXGISwapChain1,
-};
-use windows::core::Interface;
+use windows::Win32::UI::WindowsAndMessaging::{ULW_ALPHA, UpdateLayeredWindow};
 use windows_numerics::{Matrix3x2, Vector2};
 
 pub const HOST_W_DIP: f32 = 460.0;
@@ -379,7 +370,6 @@ fn build_svg_geometry(d2d_factory: &ID2D1Factory1, d: &str) -> Option<ID2D1PathG
         let geom = d2d_factory.CreatePathGeometry().ok()?;
         let sink = geom.Open().ok()?;
         let mut figure_open = false;
-        let mut figure_filled = true;
 
         for cmd in cmds {
             match cmd {
@@ -387,11 +377,7 @@ fn build_svg_geometry(d2d_factory: &ID2D1Factory1, d: &str) -> Option<ID2D1PathG
                     if figure_open {
                         let _ = sink.EndFigure(D2D1_FIGURE_END_OPEN);
                     }
-                    figure_filled = true;
-                    sink.BeginFigure(
-                        Vector2 { X: x, Y: y },
-                        D2D1_FIGURE_BEGIN_FILLED,
-                    );
+                    sink.BeginFigure(Vector2 { X: x, Y: y }, D2D1_FIGURE_BEGIN_FILLED);
                     figure_open = true;
                 }
                 PathCmd::LineTo(x, y) => {
@@ -399,7 +385,14 @@ fn build_svg_geometry(d2d_factory: &ID2D1Factory1, d: &str) -> Option<ID2D1PathG
                         sink.AddLine(Vector2 { X: x, Y: y });
                     }
                 }
-                PathCmd::CubicTo { x1, y1, x2, y2, x, y } => {
+                PathCmd::CubicTo {
+                    x1,
+                    y1,
+                    x2,
+                    y2,
+                    x,
+                    y,
+                } => {
                     if figure_open {
                         sink.AddBezier(&D2D1_BEZIER_SEGMENT {
                             point1: Vector2 { X: x1, Y: y1 },
@@ -412,7 +405,6 @@ fn build_svg_geometry(d2d_factory: &ID2D1Factory1, d: &str) -> Option<ID2D1PathG
                     if figure_open {
                         let _ = sink.EndFigure(D2D1_FIGURE_END_CLOSED);
                         figure_open = false;
-                        let _ = figure_filled;
                     }
                 }
             }
@@ -425,108 +417,77 @@ fn build_svg_geometry(d2d_factory: &ID2D1Factory1, d: &str) -> Option<ID2D1PathG
     }
 }
 
+unsafe fn alloc_dib(mem_dc: HDC, width_px: u32, height_px: u32) -> Result<(HBITMAP, HGDIOBJ), String> {
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width_px.max(1) as i32,
+            biHeight: -(height_px.max(1) as i32),
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+    let bmp = unsafe { CreateDIBSection(Some(mem_dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) }
+        .map_err(|e| format!("CreateDIBSection failed: {}", e))?;
+    let old = unsafe { SelectObject(mem_dc, HGDIOBJ(bmp.0)) };
+    Ok((bmp, old))
+}
+
+/// CPU-rasterized Direct2D (`ID2D1DCRenderTarget`) + `UpdateLayeredWindow` renderer.
+/// Avoids loading heavy GPU vendor D3D11/DXGI driver DLLs so working-set RAM stays minimal.
 pub struct Renderer {
-    _d3d_device: ID3D11Device,
+    hwnd: HWND,
+    mem_dc: HDC,
+    dib_bmp: HBITMAP,
+    old_obj: HGDIOBJ,
+    width_px: u32,
+    height_px: u32,
     d2d_factory: ID2D1Factory1,
-    _d2d_device: ID2D1Device,
-    dc: ID2D1DeviceContext,
-    swap_chain: IDXGISwapChain1,
-    target_bitmap: Option<ID2D1Bitmap1>,
-    dcomp_device: IDCompositionDevice,
-    _dcomp_target: IDCompositionTarget,
-    _dcomp_visual: IDCompositionVisual,
+    dc: ID2D1DCRenderTarget,
     round_stroke: ID2D1StrokeStyle,
     brush: ID2D1SolidColorBrush,
     fonts: FontSystem,
     icon_cache: HashMap<IconId, Vec<CachedPrimGeom>>,
-    cached_cover: Option<(String, ID2D1Bitmap1)>,
+    cached_cover: Option<(String, ID2D1Bitmap)>,
     dpi: f32,
 }
 
 impl Renderer {
     pub fn new(hwnd: HWND, width_px: u32, height_px: u32, dpi: u32) -> Result<Self, String> {
         unsafe {
-            let mut d3d_dev: Option<ID3D11Device> = None;
-            let levels = [D3D_FEATURE_LEVEL_11_0];
-            let hr_hw = D3D11CreateDevice(
-                None,
-                D3D_DRIVER_TYPE_HARDWARE,
-                Default::default(),
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                Some(&levels),
-                D3D11_SDK_VERSION,
-                Some(&mut d3d_dev),
-                None,
-                None,
-            );
-            if hr_hw.is_err() {
-                D3D11CreateDevice(
-                    None,
-                    D3D_DRIVER_TYPE_WARP,
-                    Default::default(),
-                    D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                    Some(&levels),
-                    D3D11_SDK_VERSION,
-                    Some(&mut d3d_dev),
-                    None,
-                    None,
-                )
-                .map_err(|e| format!("D3D11CreateDevice failed: {}", e))?;
+            let screen_dc = GetDC(None);
+            let mem_dc = CreateCompatibleDC(Some(screen_dc));
+            let _ = ReleaseDC(None, screen_dc);
+            if mem_dc.is_invalid() {
+                return Err("CreateCompatibleDC failed".into());
             }
-            let d3d_device = d3d_dev.ok_or("D3D11 device is None")?;
-            let dxgi_device: IDXGIDevice = d3d_device
-                .cast()
-                .map_err(|e| format!("cast IDXGIDevice failed: {}", e))?;
-            let dxgi_factory: IDXGIFactory2 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))
-                .map_err(|e| format!("CreateDXGIFactory2 failed: {}", e))?;
-
-            let sc_desc = DXGI_SWAP_CHAIN_DESC1 {
-                Width: width_px.max(1),
-                Height: height_px.max(1),
-                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                Stereo: false.into(),
-                SampleDesc: DXGI_SAMPLE_DESC {
-                    Count: 1,
-                    Quality: 0,
-                },
-                BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
-                BufferCount: 2,
-                Scaling: Default::default(),
-                SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
-                AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
-                Flags: 0,
-            };
-            let swap_chain = dxgi_factory
-                .CreateSwapChainForComposition(&dxgi_device, &sc_desc, None)
-                .map_err(|e| format!("CreateSwapChainForComposition failed: {}", e))?;
+            let w_px = width_px.max(1);
+            let h_px = height_px.max(1);
+            let (dib_bmp, old_obj) = alloc_dib(mem_dc, w_px, h_px)?;
 
             let d2d_factory: ID2D1Factory1 =
                 D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)
                     .map_err(|e| format!("D2D1CreateFactory failed: {}", e))?;
-            let d2d_device = d2d_factory
-                .CreateDevice(&dxgi_device)
-                .map_err(|e| format!("ID2D1Factory1::CreateDevice failed: {}", e))?;
-            let dc = d2d_device
-                .CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)
-                .map_err(|e| format!("CreateDeviceContext failed: {}", e))?;
 
-            let dcomp_device: IDCompositionDevice = DCompositionCreateDevice(&dxgi_device)
-                .map_err(|e| format!("DCompositionCreateDevice failed: {}", e))?;
-            let dcomp_target = dcomp_device
-                .CreateTargetForHwnd(hwnd, true)
-                .map_err(|e| format!("CreateTargetForHwnd failed: {}", e))?;
-            let dcomp_visual = dcomp_device
-                .CreateVisual()
-                .map_err(|e| format!("CreateVisual failed: {}", e))?;
-            dcomp_visual
-                .SetContent(&swap_chain)
-                .map_err(|e| format!("Visual::SetContent failed: {}", e))?;
-            dcomp_target
-                .SetRoot(&dcomp_visual)
-                .map_err(|e| format!("Target::SetRoot failed: {}", e))?;
-            dcomp_device
-                .Commit()
-                .map_err(|e| format!("DComposition::Commit failed: {}", e))?;
+            let rt_props = D2D1_RENDER_TARGET_PROPERTIES {
+                r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: dpi.max(48) as f32,
+                dpiY: dpi.max(48) as f32,
+                usage: D2D1_RENDER_TARGET_USAGE_GDI_COMPATIBLE,
+                minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
+            };
+            let dc = d2d_factory
+                .CreateDCRenderTarget(&rt_props)
+                .map_err(|e| format!("CreateDCRenderTarget failed: {}", e))?;
+            dc.SetDpi(dpi.max(48) as f32, dpi.max(48) as f32);
 
             let round_stroke = ID2D1Factory::CreateStrokeStyle(
                 &d2d_factory,
@@ -609,73 +570,38 @@ impl Renderer {
                 icon_cache.insert(id, list);
             }
 
-            let mut renderer = Self {
-                _d3d_device: d3d_device,
+            Ok(Self {
+                hwnd,
+                mem_dc,
+                dib_bmp,
+                old_obj,
+                width_px: w_px,
+                height_px: h_px,
                 d2d_factory,
-                _d2d_device: d2d_device,
                 dc,
-                swap_chain,
-                target_bitmap: None,
-                dcomp_device,
-                _dcomp_target: dcomp_target,
-                _dcomp_visual: dcomp_visual,
                 round_stroke,
                 brush,
                 fonts,
                 icon_cache,
                 cached_cover: None,
                 dpi: dpi.max(48) as f32,
-            };
-            renderer.bind_swapchain_target()?;
-            Ok(renderer)
-        }
-    }
-
-    fn bind_swapchain_target(&mut self) -> Result<(), String> {
-        unsafe {
-            self.dc.SetTarget(None);
-            self.target_bitmap = None;
-            let surface: IDXGISurface = self
-                .swap_chain
-                .GetBuffer(0)
-                .map_err(|e| format!("GetBuffer(0) failed: {}", e))?;
-            let props = D2D1_BITMAP_PROPERTIES1 {
-                pixelFormat: D2D1_PIXEL_FORMAT {
-                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-                },
-                dpiX: self.dpi,
-                dpiY: self.dpi,
-                bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
-                ..Default::default()
-            };
-            let bmp = self
-                .dc
-                .CreateBitmapFromDxgiSurface(&surface, Some(&props))
-                .map_err(|e| format!("CreateBitmapFromDxgiSurface failed: {}", e))?;
-            self.dc.SetDpi(self.dpi, self.dpi);
-            self.dc.SetTarget(&bmp);
-            self.target_bitmap = Some(bmp);
-            Ok(())
+            })
         }
     }
 
     pub fn resize(&mut self, width_px: u32, height_px: u32, dpi: u32) -> Result<(), String> {
         self.dpi = dpi.max(48) as f32;
+        self.width_px = width_px.max(1);
+        self.height_px = height_px.max(1);
         unsafe {
-            self.dc.SetTarget(None);
-            self.target_bitmap = None;
-            self.swap_chain
-                .ResizeBuffers(
-                    2,
-                    width_px.max(1),
-                    height_px.max(1),
-                    DXGI_FORMAT_B8G8R8A8_UNORM,
-                    Default::default(),
-                )
-                .map_err(|e| format!("ResizeBuffers failed: {}", e))?;
+            let _ = SelectObject(self.mem_dc, self.old_obj);
+            let _ = DeleteObject(self.dib_bmp.into());
+            let (bmp, old) = alloc_dib(self.mem_dc, self.width_px, self.height_px)?;
+            self.dib_bmp = bmp;
+            self.old_obj = old;
+            self.dc.SetDpi(self.dpi, self.dpi);
         }
-        self.bind_swapchain_target()
+        Ok(())
     }
 
     fn set_color(&self, c: D2D1_COLOR_F) {
@@ -839,13 +765,11 @@ impl Renderer {
             radiusY: radius,
         };
         unsafe {
-            // Pure #000000 body + 1px crisp outer hairline rgba(255,255,255,0.09)
             self.set_color(rgba(0, 0, 0, 1.0));
             self.dc.FillRoundedRectangle(&rr, &self.brush);
             self.set_color(rgba(255, 255, 255, 0.09));
             self.dc.DrawRoundedRectangle(&rr, &self.brush, 1.0, None);
 
-            // Top specular highlight ~0.5px rgba(255,255,255,0.16)
             let inset = (radius * 0.55).min(rect.width() * 0.25);
             self.set_color(rgba(255, 255, 255, 0.16));
             self.dc.DrawLine(
@@ -864,7 +788,7 @@ impl Renderer {
         }
     }
 
-    fn ensure_cover_bitmap(&mut self, key: &str, art: &CoverArt) -> Option<&ID2D1Bitmap1> {
+    fn ensure_cover_bitmap(&mut self, key: &str, art: &CoverArt) -> Option<&ID2D1Bitmap> {
         if self
             .cached_cover
             .as_ref()
@@ -873,14 +797,13 @@ impl Renderer {
             return self.cached_cover.as_ref().map(|(_, b)| b);
         }
         unsafe {
-            let props = D2D1_BITMAP_PROPERTIES1 {
+            let props = D2D1_BITMAP_PROPERTIES {
                 pixelFormat: D2D1_PIXEL_FORMAT {
                     format: DXGI_FORMAT_B8G8R8A8_UNORM,
                     alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
                 },
                 dpiX: 96.0,
                 dpiY: 96.0,
-                ..Default::default()
             };
             let bmp = self
                 .dc
@@ -896,6 +819,47 @@ impl Renderer {
                 .ok()?;
             self.cached_cover = Some((key.to_string(), bmp));
             self.cached_cover.as_ref().map(|(_, b)| b)
+        }
+    }
+
+    fn draw_rounded_cover(&self, bmp: &ID2D1Bitmap, rect: DipRect, radius: f32, alpha: f32) {
+        unsafe {
+            let sz = bmp.GetSize();
+            if sz.width <= 0.0 || sz.height <= 0.0 {
+                return;
+            }
+            // Center-crop aspect-fill into the rounded squircle slot
+            let scale = (rect.width() / sz.width).max(rect.height() / sz.height);
+            let draw_w = sz.width * scale;
+            let draw_h = sz.height * scale;
+            let tx = rect.left + (rect.width() - draw_w) * 0.5;
+            let ty = rect.top + (rect.height() - draw_h) * 0.5;
+            let bmp_props = D2D1_BITMAP_BRUSH_PROPERTIES {
+                extendModeX: D2D1_EXTEND_MODE_CLAMP,
+                extendModeY: D2D1_EXTEND_MODE_CLAMP,
+                interpolationMode: D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+            };
+            let brush_props = D2D1_BRUSH_PROPERTIES {
+                opacity: alpha,
+                transform: Matrix3x2 {
+                    M11: scale,
+                    M12: 0.0,
+                    M21: 0.0,
+                    M22: scale,
+                    M31: tx,
+                    M32: ty,
+                },
+            };
+            if let Ok(bbrush) = self.dc.CreateBitmapBrush(bmp, Some(&bmp_props), Some(&brush_props)) {
+                self.dc.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: rect.to_d2d(),
+                        radiusX: radius,
+                        radiusY: radius,
+                    },
+                    &bbrush,
+                );
+            }
         }
     }
 
@@ -986,7 +950,7 @@ impl Renderer {
         }
     }
 
-    pub fn render(&mut self, frame: &RenderFrameData<'_>) -> Result<(), String> {
+    pub fn render(&mut self, frame: &RenderFrameData<'_>, dst_x_px: i32, dst_y_px: i32) -> Result<(), String> {
         let cover_bmp_opt = if let (key, Some(art)) = (&frame.media.cover_key, &frame.media.cover) {
             self.ensure_cover_bitmap(key, art).cloned()
         } else {
@@ -994,6 +958,16 @@ impl Renderer {
         };
 
         unsafe {
+            let bind_rect = RECT {
+                left: 0,
+                top: 0,
+                right: self.width_px as i32,
+                bottom: self.height_px as i32,
+            };
+            self.dc
+                .BindDC(self.mem_dc, &bind_rect)
+                .map_err(|e| format!("BindDC failed: {}", e))?;
+
             self.dc.BeginDraw();
             self.dc.Clear(Some(&rgba(0, 0, 0, 0.0)));
 
@@ -1005,7 +979,6 @@ impl Renderer {
                 IslandVisualState::Hidden => {}
                 IslandVisualState::Idle if frame.expand_t < 0.05 => {
                     if let Some(pill) = frame.layout.rects.first() {
-                        // Subtle emerald status dot + crisp Apple-style HH:MM clock
                         self.set_color(rgba(52, 199, 89, 0.92));
                         self.dc.FillEllipse(
                             &D2D1_ELLIPSE {
@@ -1037,18 +1010,11 @@ impl Renderer {
                 IslandVisualState::Compact if frame.expand_t < 0.05 => {
                     if let Some(pill) = frame.layout.rects.first() {
                         if !frame.media.title.is_empty() || frame.media.is_playing {
-                            let art_box = DipRect::from_xywh(pill.left + 7.0, pill.top + 7.0, 22.0, 22.0);
+                            let art_box = DipRect::from_xywh(pill.left + 10.0, pill.top + 7.0, 22.0, 22.0);
                             if let Some(ref bmp) = cover_bmp_opt {
-                                self.dc.DrawBitmap(
-                                    bmp,
-                                    Some(&art_box.to_d2d()),
-                                    1.0,
-                                    D2D1_INTERPOLATION_MODE_LINEAR,
-                                    None,
-                                    None,
-                                );
+                                self.draw_rounded_cover(bmp, art_box, 6.0, 1.0);
                             } else {
-                                self.draw_sf_icon(IconId::Waveform, pill.left + 9.0, pill.top + 9.0, 18.0, 255, 255, 255, 0.9);
+                                self.draw_sf_icon(IconId::Waveform, pill.left + 11.0, pill.top + 9.0, 18.0, 255, 255, 255, 0.9);
                             }
                             let label = if frame.media.title.is_empty() {
                                 "Playing"
@@ -1057,7 +1023,7 @@ impl Renderer {
                             };
                             self.draw_text(
                                 label,
-                                DipRect::from_xywh(pill.left + 35.0, pill.top, pill.width() - 66.0, pill.height()),
+                                DipRect::from_xywh(pill.left + 38.0, pill.top, pill.width() - 69.0, pill.height()),
                                 12.5,
                                 FontRole::Medium,
                                 AlignX::Leading,
@@ -1093,16 +1059,9 @@ impl Renderer {
                 }
                 IslandVisualState::Split if frame.expand_t < 0.05 => {
                     if let Some(main_pill) = frame.layout.rects.first() {
+                        let art_box = DipRect::from_xywh(main_pill.left + 10.0, main_pill.top + 7.0, 22.0, 22.0);
                         if let Some(ref bmp) = cover_bmp_opt {
-                            let art_box = DipRect::from_xywh(main_pill.left + 7.0, main_pill.top + 7.0, 22.0, 22.0);
-                            self.dc.DrawBitmap(
-                                bmp,
-                                Some(&art_box.to_d2d()),
-                                1.0,
-                                D2D1_INTERPOLATION_MODE_LINEAR,
-                                None,
-                                None,
-                            );
+                            self.draw_rounded_cover(bmp, art_box, 6.0, 1.0);
                         } else {
                             self.draw_sf_icon(IconId::Waveform, main_pill.left + 9.0, main_pill.top + 9.0, 18.0, 255, 255, 255, 0.9);
                         }
@@ -1175,7 +1134,6 @@ impl Renderer {
                     }
                 }
                 _ => {
-                    // Expanded squircle or mid-expand transition (fade interior gently as expand_t > 0.45)
                     let content_alpha = ((frame.expand_t - 0.4) / 0.6).clamp(0.0, 1.0);
                     if content_alpha > 0.02
                         && let Some(pill) = frame.layout.rects.first()
@@ -1186,9 +1144,40 @@ impl Renderer {
                 }
             }
 
-            let _ = self.dc.EndDraw(None, None);
-            let _ = self.swap_chain.Present(1, Default::default());
-            let _ = self.dcomp_device.Commit();
+            if let Err(err) = self.dc.EndDraw(None, None) {
+                return Err(format!("EndDraw failed: {}", err));
+            }
+            let _ = GdiFlush();
+
+            let screen_dc = GetDC(None);
+            let pt_dst = POINT {
+                x: dst_x_px,
+                y: dst_y_px,
+            };
+            let pt_src = POINT { x: 0, y: 0 };
+            let sz = SIZE {
+                cx: self.width_px as i32,
+                cy: self.height_px as i32,
+            };
+            let blend = BLENDFUNCTION {
+                BlendOp: AC_SRC_OVER as u8,
+                BlendFlags: 0,
+                SourceConstantAlpha: 255,
+                AlphaFormat: AC_SRC_ALPHA as u8,
+            };
+            let ulw_res = UpdateLayeredWindow(
+                self.hwnd,
+                Some(screen_dc),
+                Some(&pt_dst),
+                Some(&sz),
+                Some(self.mem_dc),
+                Some(&pt_src),
+                COLORREF(0),
+                Some(&blend),
+                ULW_ALPHA,
+            );
+            let _ = ReleaseDC(None, screen_dc);
+            ulw_res.map_err(|e| format!("UpdateLayeredWindow failed: {}", e))?;
         }
         Ok(())
     }
@@ -1197,12 +1186,11 @@ impl Renderer {
         &self,
         pill: DipRect,
         frame: &RenderFrameData<'_>,
-        cover_bmp: Option<&ID2D1Bitmap1>,
+        cover_bmp: Option<&ID2D1Bitmap>,
         alpha: f32,
     ) {
         let regions = expanded_hit_regions(HOST_W_DIP, frame.active_tab, frame.shelf.len());
 
-        // Top tabs + hide/collapse chrome
         for r in &regions {
             let hovered = frame.hover_target == Some(r.target);
             match r.target {
@@ -1270,7 +1258,6 @@ impl Renderer {
 
         match frame.active_tab {
             IslandTab::NowPlaying => {
-                // Album artwork tile (64x64 DIP)
                 let art_rect = DipRect::from_xywh(x0 + 18.0, y0 + 48.0, 64.0, 64.0);
                 unsafe {
                     self.set_color(rgba(255, 255, 255, 0.08 * alpha));
@@ -1279,14 +1266,7 @@ impl Renderer {
                         &self.brush,
                     );
                     if let Some(bmp) = cover_bmp {
-                        self.dc.DrawBitmap(
-                            bmp,
-                            Some(&art_rect.to_d2d()),
-                            alpha,
-                            D2D1_INTERPOLATION_MODE_LINEAR,
-                            None,
-                            None,
-                        );
+                        self.draw_rounded_cover(bmp, art_rect, 14.0, alpha);
                     } else {
                         self.draw_sf_icon(IconId::Waveform, art_rect.left + 16.0, art_rect.top + 16.0, 32.0, 255, 255, 255, 0.65 * alpha);
                     }
@@ -1321,7 +1301,6 @@ impl Renderer {
                     rgba(255, 255, 255, 0.62 * alpha),
                 );
 
-                // Seek progress bar
                 let seek_x = x0 + 94.0;
                 let seek_w = 272.0;
                 let seek_y = y0 + 99.0;
@@ -1387,7 +1366,6 @@ impl Renderer {
                     },
                 );
 
-                // Transport + volume capsule
                 let prev_hover = frame.hover_target == Some(HitTarget::PrevTrack);
                 let play_hover = frame.hover_target == Some(HitTarget::PlayPause);
                 let next_hover = frame.hover_target == Some(HitTarget::NextTrack);
@@ -1422,7 +1400,6 @@ impl Renderer {
                 }
                 self.draw_sf_icon(IconId::Next, x0 + 109.0, y0 + 140.0, 20.0, 255, 255, 255, 0.9 * alpha);
 
-                // Quick volume slider on right
                 self.draw_sf_icon(
                     if frame.audio.muted || frame.audio.volume_pct == 0 { IconId::VolumeMute } else { IconId::Volume3 },
                     x0 + 163.0,
@@ -1685,6 +1662,16 @@ impl Renderer {
                     }
                 }
             }
+        }
+    }
+}
+
+impl Drop for Renderer {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = SelectObject(self.mem_dc, self.old_obj);
+            let _ = DeleteObject(self.dib_bmp.into());
+            let _ = DeleteDC(self.mem_dc);
         }
     }
 }

@@ -21,9 +21,6 @@ use crate::ui::renderer::{
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicI32, AtomicIsize, Ordering};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{
-    CombineRgn, CreateRoundRectRgn, DeleteObject, HRGN, RGN_OR, SetWindowRgn,
-};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
 use windows::Win32::System::SystemInformation::{GetLocalTime, GetTickCount64};
@@ -40,8 +37,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SWP_NOACTIVATE, SWP_NOZORDER, SetTimer, SetWindowPos, SetWindowsHookExW, ShowWindow,
     TranslateMessage, UnhookWindowsHookEx, WH_MOUSE_LL, WM_APP, WM_DESTROY, WM_DISPLAYCHANGE,
     WM_DPICHANGED, WM_DROPFILES, WM_HOTKEY, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
-    WM_MOUSEMOVE, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WM_MOUSEMOVE, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::w;
 
@@ -135,7 +132,6 @@ struct AppController {
     pressed_shelf_drag: Option<(usize, f32, f32)>,
     drag_seek: bool,
     drag_volume: bool,
-    last_rgn: Vec<[i32; 5]>,
     outside_hook: Option<HHOOK>,
     timer_ms: u32,
     battery_poll_tick_ms: u64,
@@ -149,31 +145,6 @@ impl AppController {
         out.focus_minutes = (self.focus.duration_secs / 60).clamp(1, 180);
         out.monitor_device = Some(self.active_monitor.device_name.clone());
         let _ = save_config(&self.cfg_path, &out);
-    }
-
-    fn apply_window_region(&mut self, coords: &[[i32; 5]]) {
-        if self.last_rgn == coords {
-            return;
-        }
-        self.last_rgn = coords.to_vec();
-        unsafe {
-            if coords.is_empty() {
-                let empty = CreateRoundRectRgn(0, 0, 1, 1, 1, 1);
-                let _ = SetWindowRgn(self.hwnd, Some(empty), false);
-                return;
-            }
-            let r0 = coords[0];
-            let acc: HRGN = CreateRoundRectRgn(r0[0], r0[1], r0[2] + 1, r0[3] + 1, r0[4], r0[4]);
-            for &rc in &coords[1..] {
-                let extra = CreateRoundRectRgn(rc[0], rc[1], rc[2] + 1, rc[3] + 1, rc[4], rc[4]);
-                let _ = CombineRgn(Some(acc), Some(acc), Some(extra), RGN_OR);
-                let _ = DeleteObject(extra.into());
-            }
-            // Window owns `acc` after SetWindowRgn succeeds
-            if SetWindowRgn(self.hwnd, Some(acc), false) == 0 {
-                let _ = DeleteObject(acc.into());
-            }
-        }
     }
 
     fn sync_outside_click_hook(&mut self) {
@@ -255,7 +226,6 @@ impl AppController {
                     bounds[3] as u32,
                     self.active_monitor.dpi,
                 );
-                self.last_rgn.clear();
             }
         }
     }
@@ -309,8 +279,8 @@ impl AppController {
             self.arbiter.split_spring.value,
             HOST_W_DIP,
         );
-        let rgn_coords = build_rgn_coords(&layout, self.active_monitor.scale());
-        self.apply_window_region(&rgn_coords);
+        // UpdateLayeredWindow (ULW_ALPHA) handles per-pixel alpha transparency click-through
+        // natively in USER32/DWM; mixing SetWindowRgn on layered HWNDs breaks DWM surface updates.
         self.sync_outside_click_hook();
         self.update_timer_cadence(visual, media_snap.is_playing);
 
@@ -331,7 +301,9 @@ impl AppController {
             now_ms,
             hover_target: self.hover_target,
         };
-        let _ = self.renderer.render(&frame);
+        if let Err(err) = self.renderer.render(&frame, self.win_bounds_px[0], self.win_bounds_px[1]) {
+            log_line("ERROR", &format!("render failed (state={:?}): {}", visual, err));
+        }
     }
 
     fn apply_seek_at(&self, x_dip: f32) {
@@ -769,7 +741,7 @@ pub fn run_overlay_app() -> Result<(), String> {
         let bounds = active_monitor.overlay_bounds_px(HOST_W_DIP, HOST_H_DIP, TOP_MARGIN_DIP);
 
         let hwnd = CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP,
+            WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
             cls_name,
             w!("IslandDanik"),
             WS_POPUP,
@@ -832,7 +804,6 @@ pub fn run_overlay_app() -> Result<(), String> {
             pressed_shelf_drag: None,
             drag_seek: false,
             drag_volume: false,
-            last_rgn: Vec::new(),
             outside_hook: None,
             timer_ms: 0,
             battery_poll_tick_ms: 0,

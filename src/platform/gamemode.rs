@@ -4,9 +4,7 @@ use std::sync::atomic::{AtomicIsize, Ordering};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
-use windows::Win32::UI::Shell::{
-    QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState,
-};
+use windows::Win32::UI::Shell::{QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState};
 use windows::Win32::UI::WindowsAndMessaging::{
     EVENT_SYSTEM_FOREGROUND, GetClassNameW, GetForegroundWindow, GetWindowRect, IsIconic,
     IsWindowVisible, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
@@ -36,7 +34,7 @@ pub fn should_ignore_shell_class(class_name: &str) -> bool {
 pub fn is_fullscreen_active(target: &MonitorInfo, self_hwnd: HWND) -> bool {
     unsafe {
         if let Ok(quns) = SHQueryUserNotificationState()
-            && (quns == QUNS_RUNNING_D3D_FULL_SCREEN || quns == QUNS_BUSY)
+            && quns == QUNS_RUNNING_D3D_FULL_SCREEN
         {
             return true;
         }
