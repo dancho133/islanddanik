@@ -30,8 +30,8 @@ const ICON_VOLUME3: &[ShapePrim] = &[
 ];
 
 const ICON_VOLUMEMUTE: &[ShapePrim] = &[
-    ShapePrim::Path { d: "M10.4 5.75 6.35 9.1H3.6c-.88 0-1.6.72-1.6 1.6v2.6c0 .88.72 1.6 1.6 1.6h2.75l4.05 3.35c.78.64 1.95.08 1.95-.93V6.68c0-1.01-1.17-1.57-1.95-.93Z", fill_opacity: Some(0.4500_f32), stroke_opacity: None, stroke_width: 0.0000_f32, round: false },
-    ShapePrim::Path { d: "m15.75 9.25 5.5 5.5M21.25 9.25l-5.5 5.5", fill_opacity: None, stroke_opacity: Some(1.0000_f32), stroke_width: 2.0000_f32, round: true },
+    ShapePrim::Path { d: "M9.8 5.6 5.8 9.0H3.2c-.88 0-1.6.72-1.6 1.6v2.8c0 .88.72 1.6 1.6 1.6h2.6l4.0 3.4c.78.64 1.95.08 1.95-.93V6.53c0-1.01-1.17-1.57-1.95-.93Z", fill_opacity: Some(0.6800_f32), stroke_opacity: None, stroke_width: 0.0000_f32, round: false },
+    ShapePrim::Path { d: "M15.4 9.1 21.0 14.9M21.0 9.1 15.4 14.9", fill_opacity: None, stroke_opacity: Some(0.9800_f32), stroke_width: 2.1500_f32, round: true },
 ];
 
 const ICON_AIRPODS: &[ShapePrim] = &[
@@ -52,14 +52,12 @@ const ICON_MOUSE: &[ShapePrim] = &[
 ];
 
 const ICON_KEYBOARD: &[ShapePrim] = &[
-    ShapePrim::Rect { x: 2.0000_f32, y: 5.5000_f32, w: 20.0000_f32, h: 13.0000_f32, rx: 3.2000_f32, fill_opacity: Some(0.2600_f32), stroke_opacity: None, stroke_width: 0.0000_f32 },
-    ShapePrim::Rect { x: 5.0000_f32, y: 8.5000_f32, w: 2.2000_f32, h: 2.2000_f32, rx: 0.7000_f32, fill_opacity: Some(1.0000_f32), stroke_opacity: None, stroke_width: 0.0000_f32 },
-    ShapePrim::Rect { x: 8.8000_f32, y: 8.5000_f32, w: 2.2000_f32, h: 2.2000_f32, rx: 0.7000_f32, fill_opacity: Some(1.0000_f32), stroke_opacity: None, stroke_width: 0.0000_f32 },
-    ShapePrim::Rect { x: 12.6000_f32, y: 8.5000_f32, w: 2.2000_f32, h: 2.2000_f32, rx: 0.7000_f32, fill_opacity: Some(1.0000_f32), stroke_opacity: None, stroke_width: 0.0000_f32 },
-    ShapePrim::Rect { x: 16.4000_f32, y: 8.5000_f32, w: 2.6000_f32, h: 2.2000_f32, rx: 0.7000_f32, fill_opacity: Some(1.0000_f32), stroke_opacity: None, stroke_width: 0.0000_f32 },
-    ShapePrim::Rect { x: 5.0000_f32, y: 12.2000_f32, w: 2.2000_f32, h: 2.2000_f32, rx: 0.7000_f32, fill_opacity: Some(0.7000_f32), stroke_opacity: None, stroke_width: 0.0000_f32 },
-    ShapePrim::Rect { x: 16.8000_f32, y: 12.2000_f32, w: 2.2000_f32, h: 2.2000_f32, rx: 0.7000_f32, fill_opacity: Some(0.7000_f32), stroke_opacity: None, stroke_width: 0.0000_f32 },
-    ShapePrim::Rect { x: 8.3000_f32, y: 13.2000_f32, w: 7.4000_f32, h: 2.1000_f32, rx: 1.0500_f32, fill_opacity: Some(1.0000_f32), stroke_opacity: None, stroke_width: 0.0000_f32 },
+    ShapePrim::Rect { x: 2.2_f32, y: 5.5_f32, w: 19.6_f32, h: 13.0_f32, rx: 3.0_f32, fill_opacity: Some(0.3800_f32), stroke_opacity: Some(0.9200_f32), stroke_width: 1.6000_f32 },
+    ShapePrim::Rect { x: 5.2_f32, y: 8.7_f32, w: 2.2_f32, h: 2.0_f32, rx: 0.7_f32, fill_opacity: Some(0.9500_f32), stroke_opacity: None, stroke_width: 0.0_f32 },
+    ShapePrim::Rect { x: 8.9_f32, y: 8.7_f32, w: 2.2_f32, h: 2.0_f32, rx: 0.7_f32, fill_opacity: Some(0.9500_f32), stroke_opacity: None, stroke_width: 0.0_f32 },
+    ShapePrim::Rect { x: 12.6_f32, y: 8.7_f32, w: 2.2_f32, h: 2.0_f32, rx: 0.7_f32, fill_opacity: Some(0.9500_f32), stroke_opacity: None, stroke_width: 0.0_f32 },
+    ShapePrim::Rect { x: 16.3_f32, y: 8.7_f32, w: 2.5_f32, h: 2.0_f32, rx: 0.7_f32, fill_opacity: Some(0.9500_f32), stroke_opacity: None, stroke_width: 0.0_f32 },
+    ShapePrim::Rect { x: 7.0_f32, y: 13.2_f32, w: 10.0_f32, h: 2.1_f32, rx: 1.0_f32, fill_opacity: Some(0.9800_f32), stroke_opacity: None, stroke_width: 0.0_f32 },
 ];
 
 const ICON_GAMEPAD: &[ShapePrim] = &[
@@ -87,8 +85,8 @@ const ICON_SLIDERS: &[ShapePrim] = &[
 ];
 
 const ICON_SHELF: &[ShapePrim] = &[
-    ShapePrim::Path { d: "M3.25 13.5h4.4c.5 0 .93.31 1.1.78a3.45 3.45 0 0 0 6.5 0c.17-.47.6-.78 1.1-.78h4.4v3.4A3.1 3.1 0 0 1 17.65 20H6.35a3.1 3.1 0 0 1-3.1-3.1v-3.4Z", fill_opacity: Some(0.3400_f32), stroke_opacity: None, stroke_width: 0.0000_f32, round: false },
-    ShapePrim::Path { d: "M12 4.25v9.25m0 0-3.35-3.35M12 13.5l3.35-3.35", fill_opacity: None, stroke_opacity: Some(1.0000_f32), stroke_width: 2.0000_f32, round: true },
+    ShapePrim::Path { d: "M3.25 13.5h4.4c.5 0 .93.31 1.1.78a3.45 3.45 0 0 0 6.5 0c.17-.47.6-.78 1.1-.78h4.4v3.4A3.1 3.1 0 0 1 17.65 20H6.35a3.1 3.1 0 0 1-3.1-3.1v-3.4Z", fill_opacity: Some(0.4600_f32), stroke_opacity: Some(0.8200_f32), stroke_width: 1.2500_f32, round: true },
+    ShapePrim::Path { d: "M12 4.0v9.5m0 0-3.35-3.35M12 13.5l3.35-3.35", fill_opacity: None, stroke_opacity: Some(1.0000_f32), stroke_width: 2.1000_f32, round: true },
 ];
 
 const ICON_PIN: &[ShapePrim] = &[
@@ -104,17 +102,109 @@ const ICON_WAVEFORM: &[ShapePrim] = &[
     ShapePrim::Rect { x: 19.0000_f32, y: 10.0000_f32, w: 2.4000_f32, h: 4.0000_f32, rx: 1.2000_f32, fill_opacity: Some(0.4500_f32), stroke_opacity: None, stroke_width: 0.0000_f32 },
 ];
 
+const ICON_SPEAKERBASE: &[ShapePrim] = &[
+    ShapePrim::Path { d: "M9.8 5.6 5.8 9.0H3.2c-.88 0-1.6.72-1.6 1.6v2.8c0 .88.72 1.6 1.6 1.6h2.6l4.0 3.4c.78.64 1.95.08 1.95-.93V6.53c0-1.01-1.17-1.57-1.95-.93Z", fill_opacity: Some(1.0000_f32), stroke_opacity: None, stroke_width: 0.0000_f32, round: false },
+];
+
+const ICON_SPEAKERWAVE1: &[ShapePrim] = &[
+    ShapePrim::Path { d: "M14.3 9.15a4.1 4.1 0 0 1 0 5.7", fill_opacity: None, stroke_opacity: Some(1.0000_f32), stroke_width: 2.2000_f32, round: true },
+];
+
+const ICON_SPEAKERWAVE2: &[ShapePrim] = &[
+    ShapePrim::Path { d: "M16.95 6.85a7.1 7.1 0 0 1 0 10.3", fill_opacity: None, stroke_opacity: Some(1.0000_f32), stroke_width: 2.2000_f32, round: true },
+];
+
+const ICON_SPEAKERWAVE3: &[ShapePrim] = &[
+    ShapePrim::Path { d: "M19.55 4.55a10.2 10.2 0 0 1 0 14.9", fill_opacity: None, stroke_opacity: Some(1.0000_f32), stroke_width: 2.2000_f32, round: true },
+];
+
 const ICON_TIMER: &[ShapePrim] = &[
-    ShapePrim::Circle { cx: 12.0_f32, cy: 13.0_f32, r: 7.75_f32, fill_opacity: Some(0.24_f32), stroke_opacity: Some(0.92_f32), stroke_width: 1.8_f32 },
-    ShapePrim::Path { d: "M9.5 3.25h5M12 13V8.75M12 13l2.8 1.8", fill_opacity: None, stroke_opacity: Some(1.0_f32), stroke_width: 1.9_f32, round: true },
+    ShapePrim::Circle { cx: 12.0_f32, cy: 13.0_f32, r: 7.75_f32, fill_opacity: Some(0.32_f32), stroke_opacity: Some(0.96_f32), stroke_width: 1.9_f32 },
+    ShapePrim::Path { d: "M9.5 3.25h5M12 13V8.75M12 13l2.8 1.8", fill_opacity: None, stroke_opacity: Some(1.0_f32), stroke_width: 2.05_f32, round: true },
+];
+
+const ICON_STOPWATCH: &[ShapePrim] = &[
+    ShapePrim::Circle { cx: 12.0_f32, cy: 13.2_f32, r: 7.5_f32, fill_opacity: Some(0.32_f32), stroke_opacity: Some(0.96_f32), stroke_width: 1.9_f32 },
+    ShapePrim::Path { d: "M9.5 3.0h5M12 3.0v2.4M17.6 7.4l1.5-1.5M12 13.2l2.9-2.9", fill_opacity: None, stroke_opacity: Some(1.0_f32), stroke_width: 1.95_f32, round: true },
 ];
 
 const ICON_CHEVRONUP: &[ShapePrim] = &[
-    ShapePrim::Path { d: "M6.5 14.5 12 9l5.5 5.5", fill_opacity: None, stroke_opacity: Some(0.92_f32), stroke_width: 2.1_f32, round: true },
+    ShapePrim::Path { d: "M6.5 14.5 12 9l5.5 5.5", fill_opacity: None, stroke_opacity: Some(0.96_f32), stroke_width: 2.25_f32, round: true },
 ];
 
 const ICON_CLOSE: &[ShapePrim] = &[
-    ShapePrim::Path { d: "M6.75 6.75 17.25 17.25M17.25 6.75 6.75 17.25", fill_opacity: None, stroke_opacity: Some(0.92_f32), stroke_width: 2.1_f32, round: true },
+    ShapePrim::Path { d: "M6.75 6.75 17.25 17.25M17.25 6.75 6.75 17.25", fill_opacity: None, stroke_opacity: Some(0.96_f32), stroke_width: 2.2_f32, round: true },
+];
+
+const ICON_HOME: &[ShapePrim] = &[
+    ShapePrim::Circle { cx: 12.0_f32, cy: 12.0_f32, r: 8.6_f32, fill_opacity: Some(0.32_f32), stroke_opacity: Some(0.96_f32), stroke_width: 1.9_f32 },
+    ShapePrim::Path { d: "M12 7.2V12l3.4 2.1", fill_opacity: None, stroke_opacity: Some(1.0_f32), stroke_width: 2.15_f32, round: true },
+    ShapePrim::Circle { cx: 12.0_f32, cy: 12.0_f32, r: 1.15_f32, fill_opacity: Some(1.0_f32), stroke_opacity: None, stroke_width: 0.0_f32 },
+];
+
+const ICON_NOTES: &[ShapePrim] = &[
+    ShapePrim::Rect { x: 4.5_f32, y: 3.5_f32, w: 15.0_f32, h: 17.0_f32, rx: 3.4_f32, fill_opacity: Some(0.34_f32), stroke_opacity: Some(0.95_f32), stroke_width: 1.8_f32 },
+    ShapePrim::Path { d: "M8.2 8.8h7.6M8.2 12.4h7.6M8.2 16.0h4.8", fill_opacity: None, stroke_opacity: Some(1.0_f32), stroke_width: 1.95_f32, round: true },
+];
+
+const ICON_CLIPBOARD: &[ShapePrim] = &[
+    ShapePrim::Rect { x: 5.0_f32, y: 5.2_f32, w: 14.0_f32, h: 15.6_f32, rx: 3.0_f32, fill_opacity: Some(0.34_f32), stroke_opacity: Some(0.95_f32), stroke_width: 1.8_f32 },
+    ShapePrim::Rect { x: 8.5_f32, y: 3.0_f32, w: 7.0_f32, h: 3.6_f32, rx: 1.4_f32, fill_opacity: Some(1.0_f32), stroke_opacity: None, stroke_width: 0.0_f32 },
+    ShapePrim::Path { d: "M8.5 11.5h7M8.5 15.2h5", fill_opacity: None, stroke_opacity: Some(0.95_f32), stroke_width: 1.85_f32, round: true },
+];
+
+const ICON_SCREENSHOT: &[ShapePrim] = &[
+    ShapePrim::Path { d: "M4 8.5V6a2 2 0 0 1 2-2h2.5M15.5 4H18a2 2 0 0 1 2 2v2.5M20 15.5V18a2 2 0 0 1-2 2h-2.5M8.5 20H6a2 2 0 0 1-2-2v-2.5", fill_opacity: None, stroke_opacity: Some(0.96_f32), stroke_width: 2.05_f32, round: true },
+    ShapePrim::Circle { cx: 12.0_f32, cy: 12.0_f32, r: 3.2_f32, fill_opacity: Some(0.45_f32), stroke_opacity: Some(1.0_f32), stroke_width: 1.85_f32 },
+];
+
+const ICON_LOCK: &[ShapePrim] = &[
+    ShapePrim::Path { d: "M8.2 10.2V7.8a3.8 3.8 0 0 1 7.6 0v2.4", fill_opacity: None, stroke_opacity: Some(0.90_f32), stroke_width: 2.15_f32, round: true },
+    ShapePrim::Rect { x: 5.5_f32, y: 10.2_f32, w: 13.0_f32, h: 10.0_f32, rx: 3.0_f32, fill_opacity: Some(0.95_f32), stroke_opacity: None, stroke_width: 0.0_f32 },
+];
+
+const ICON_UNLOCK: &[ShapePrim] = &[
+    ShapePrim::Path { d: "M8.2 10.2V7.6a3.8 3.8 0 0 1 7.3-1.4", fill_opacity: None, stroke_opacity: Some(0.85_f32), stroke_width: 2.15_f32, round: true },
+    ShapePrim::Rect { x: 5.5_f32, y: 10.2_f32, w: 13.0_f32, h: 10.0_f32, rx: 3.0_f32, fill_opacity: Some(0.55_f32), stroke_opacity: Some(0.95_f32), stroke_width: 1.65_f32 },
+];
+
+const ICON_GEMINI: &[ShapePrim] = &[
+    ShapePrim::Path { d: "M12 2.4 C12.8 8.3 15.7 11.2 21.6 12 C15.7 12.8 12.8 15.7 12 21.6 C11.2 15.7 8.3 12.8 2.4 12 C8.3 11.2 11.2 8.3 12 2.4 Z", fill_opacity: Some(0.98_f32), stroke_opacity: None, stroke_width: 0.0_f32, round: false },
+    ShapePrim::Circle { cx: 18.2_f32, cy: 5.8_f32, r: 1.4_f32, fill_opacity: Some(0.65_f32), stroke_opacity: None, stroke_width: 0.0_f32 },
+];
+
+const ICON_CHATGPT: &[ShapePrim] = &[
+    ShapePrim::Path { d: "M9.50 10.50 L9.50 5.40 Q12.20 3.40 15.00 5.40 L15.00 10.50", fill_opacity: None, stroke_opacity: Some(0.9500_f32), stroke_width: 1.5500_f32, round: true },
+    ShapePrim::Path { d: "M12.05 9.08 L16.47 6.53 Q19.55 7.87 19.22 11.30 L14.80 13.85", fill_opacity: None, stroke_opacity: Some(0.9500_f32), stroke_width: 1.5500_f32, round: true },
+    ShapePrim::Path { d: "M14.55 10.58 L18.97 13.13 Q19.35 16.47 16.22 17.90 L11.80 15.35", fill_opacity: None, stroke_opacity: Some(0.9500_f32), stroke_width: 1.5500_f32, round: true },
+    ShapePrim::Path { d: "M14.50 13.50 L14.50 18.60 Q11.80 20.60 9.00 18.60 L9.00 13.50", fill_opacity: None, stroke_opacity: Some(0.9500_f32), stroke_width: 1.5500_f32, round: true },
+    ShapePrim::Path { d: "M11.95 14.92 L7.53 17.47 Q4.45 16.13 4.78 12.70 L9.20 10.15", fill_opacity: None, stroke_opacity: Some(0.9500_f32), stroke_width: 1.5500_f32, round: true },
+    ShapePrim::Path { d: "M9.45 13.42 L5.03 10.87 Q4.65 7.53 7.78 6.10 L12.20 8.65", fill_opacity: None, stroke_opacity: Some(0.9500_f32), stroke_width: 1.5500_f32, round: true },
+];
+
+const ICON_APPS: &[ShapePrim] = &[
+    ShapePrim::Rect { x: 3.8_f32, y: 3.8_f32, w: 7.2_f32, h: 7.2_f32, rx: 2.2_f32, fill_opacity: Some(1.0_f32), stroke_opacity: None, stroke_width: 0.0_f32 },
+    ShapePrim::Rect { x: 13.0_f32, y: 3.8_f32, w: 7.2_f32, h: 7.2_f32, rx: 2.2_f32, fill_opacity: Some(0.55_f32), stroke_opacity: None, stroke_width: 0.0_f32 },
+    ShapePrim::Rect { x: 3.8_f32, y: 13.0_f32, w: 7.2_f32, h: 7.2_f32, rx: 2.2_f32, fill_opacity: Some(0.55_f32), stroke_opacity: None, stroke_width: 0.0_f32 },
+    ShapePrim::Rect { x: 13.0_f32, y: 13.0_f32, w: 7.2_f32, h: 7.2_f32, rx: 2.2_f32, fill_opacity: Some(1.0_f32), stroke_opacity: None, stroke_width: 0.0_f32 },
+];
+
+const ICON_PLUS: &[ShapePrim] = &[
+    ShapePrim::Path { d: "M12 5.5v13M5.5 12h13", fill_opacity: None, stroke_opacity: Some(1.0_f32), stroke_width: 2.2_f32, round: true },
+];
+
+const ICON_CHECK: &[ShapePrim] = &[
+    ShapePrim::Path { d: "M5.5 12.5 10 17l8.5-9.5", fill_opacity: None, stroke_opacity: Some(1.0_f32), stroke_width: 2.25_f32, round: true },
+];
+
+const ICON_DISMISS: &[ShapePrim] = &[
+    ShapePrim::Circle { cx: 12.0_f32, cy: 12.0_f32, r: 9.0_f32, fill_opacity: Some(0.24_f32), stroke_opacity: None, stroke_width: 0.0_f32 },
+    ShapePrim::Path { d: "M8.8 8.8 15.2 15.2M15.2 8.8 8.8 15.2", fill_opacity: None, stroke_opacity: Some(0.95_f32), stroke_width: 2.0_f32, round: true },
+];
+
+const ICON_BELL: &[ShapePrim] = &[
+    ShapePrim::Path { d: "M12 3.2a5.2 5.2 0 0 0-5.2 5.2v3.3c0 .9-.35 1.75-.95 2.4L4.7 15.3c-.45.5-.1 1.3.58 1.3h13.44c.68 0 1.03-.8.58-1.3l-1.15-1.2c-.6-.65-.95-1.5-.95-2.4V8.4A5.2 5.2 0 0 0 12 3.2Z", fill_opacity: Some(0.36_f32), stroke_opacity: Some(0.96_f32), stroke_width: 1.75_f32, round: true },
+    ShapePrim::Path { d: "M9.8 18.2a2.4 2.4 0 0 0 4.4 0", fill_opacity: None, stroke_opacity: Some(0.98_f32), stroke_width: 2.0_f32, round: true },
 ];
 
 pub fn icon_shapes(id: IconId) -> &'static [ShapePrim] {
@@ -135,8 +225,26 @@ pub fn icon_shapes(id: IconId) -> &'static [ShapePrim] {
         IconId::Shelf => ICON_SHELF,
         IconId::Pin => ICON_PIN,
         IconId::Waveform => ICON_WAVEFORM,
+        IconId::SpeakerBase => ICON_SPEAKERBASE,
+        IconId::SpeakerWave1 => ICON_SPEAKERWAVE1,
+        IconId::SpeakerWave2 => ICON_SPEAKERWAVE2,
+        IconId::SpeakerWave3 => ICON_SPEAKERWAVE3,
         IconId::Timer => ICON_TIMER,
+        IconId::Stopwatch => ICON_STOPWATCH,
         IconId::ChevronUp => ICON_CHEVRONUP,
         IconId::Close => ICON_CLOSE,
+        IconId::Home => ICON_HOME,
+        IconId::Notes => ICON_NOTES,
+        IconId::Clipboard => ICON_CLIPBOARD,
+        IconId::Screenshot => ICON_SCREENSHOT,
+        IconId::Lock => ICON_LOCK,
+        IconId::Unlock => ICON_UNLOCK,
+        IconId::Gemini => ICON_GEMINI,
+        IconId::ChatGpt => ICON_CHATGPT,
+        IconId::Apps => ICON_APPS,
+        IconId::Plus => ICON_PLUS,
+        IconId::Check => ICON_CHECK,
+        IconId::Dismiss => ICON_DISMISS,
+        IconId::Bell => ICON_BELL,
     }
 }

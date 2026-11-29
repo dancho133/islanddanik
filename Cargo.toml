@@ -1,22 +1,23 @@
 [package]
-name = "islanddanik"
-version = "1.0.0"
+name = "light-island"
+version = "2.0.0"
 edition = "2024"
 rust-version = "1.88"
-description = "Lightweight pure-Rust Dynamic Island overlay for Windows 11"
+description = "Featherweight pure-Rust Dynamic Island & productivity overlay for Windows 11"
 license = "MIT"
 
 [lib]
-name = "islanddanik"
+name = "light_island"
 path = "src/lib.rs"
 
 [[bin]]
-name = "islanddanik"
+name = "LightIsland"
 path = "src/main.rs"
 
 [dependencies]
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+tiny-skia = "0.12.0"
 windows-core = "0.62"
 windows-numerics = "0.3"
 
@@ -40,10 +41,15 @@ features = [
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Devices_Properties",
     "Win32_Security",
+    "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
+    "Win32_System_DataExchange",
+    "Win32_System_IO",
     "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
     "Win32_System_Ole",
+    "Win32_System_Performance",
     "Win32_System_Registry",
     "Win32_System_SystemInformation",
     "Win32_System_SystemServices",

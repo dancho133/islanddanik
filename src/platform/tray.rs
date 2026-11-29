@@ -18,12 +18,16 @@ pub const CMD_TOGGLE_EXPAND: u32 = 1002;
 pub const CMD_TOGGLE_CLOCK: u32 = 1003;
 pub const CMD_TOGGLE_AUTOSTART: u32 = 1004;
 pub const CMD_EXIT: u32 = 1005;
+pub const CMD_SCREENSHOT: u32 = 1006;
+pub const CMD_TOGGLE_LOCK: u32 = 1007;
+pub const CMD_RESET_POS: u32 = 1008;
+pub const CMD_TOGGLE_GAMEMODE: u32 = 1009;
 pub const CMD_MONITOR_BASE: u32 = 1100;
 
 pub fn build_tray_tooltip(user_hidden: bool, monitor: Option<&MonitorInfo>) -> String {
     let state = if user_hidden { "Hidden" } else { "Active" };
     let mon = monitor.map(|m| m.device_name.as_str()).unwrap_or("Primary");
-    format!("IslandDanik — {} ({})", state, mon)
+    format!("Light Island — {} ({})", state, mon)
 }
 
 fn fill_tip(buf: &mut [u16; 128], text: &str) {
@@ -112,6 +116,8 @@ pub fn show_context_menu(
     user_hidden: bool,
     expanded: bool,
     idle_show_clock: bool,
+    drag_locked: bool,
+    auto_hide_fullscreen: bool,
     autostart_enabled: bool,
     monitors: &[MonitorInfo],
     active_device: &str,
@@ -126,18 +132,37 @@ pub fn show_context_menu(
         } else {
             "Hide Island (Ctrl+Alt+H)"
         });
-        let exp_lbl = HSTRING::from(if expanded { "Collapse" } else { "Expand" });
+        let exp_lbl = HSTRING::from(if expanded { "Collapse" } else { "Expand Home" });
+        let shot_lbl = HSTRING::from("Area Screenshot (Ctrl+Alt+X)");
         let clock_lbl = HSTRING::from("Show Clock When Idle");
+        let lock_lbl = HSTRING::from("Lock Island Position");
+        let reset_lbl = HSTRING::from("Reset to Top Center");
+        let game_lbl = HSTRING::from("Auto-Hide in Fullscreen");
         let start_lbl = HSTRING::from("Start with Windows");
-        let exit_lbl = HSTRING::from("Exit IslandDanik");
+        let exit_lbl = HSTRING::from("Exit Light Island");
 
         let _ = AppendMenuW(menu, MF_STRING, CMD_TOGGLE_HIDE as usize, &show_lbl);
         let _ = AppendMenuW(menu, MF_STRING, CMD_TOGGLE_EXPAND as usize, &exp_lbl);
+        let _ = AppendMenuW(menu, MF_STRING, CMD_SCREENSHOT as usize, &shot_lbl);
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(
             menu,
             MF_STRING | if idle_show_clock { MF_CHECKED } else { MF_UNCHECKED },
             CMD_TOGGLE_CLOCK as usize,
             &clock_lbl,
+        );
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING | if drag_locked { MF_CHECKED } else { MF_UNCHECKED },
+            CMD_TOGGLE_LOCK as usize,
+            &lock_lbl,
+        );
+        let _ = AppendMenuW(menu, MF_STRING, CMD_RESET_POS as usize, &reset_lbl);
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING | if auto_hide_fullscreen { MF_CHECKED } else { MF_UNCHECKED },
+            CMD_TOGGLE_GAMEMODE as usize,
+            &game_lbl,
         );
 
         let sub = CreatePopupMenu().ok();
@@ -200,7 +225,7 @@ mod tests {
 
     #[test]
     fn tray_tooltip_describes_visibility_cleanly() {
-        assert!(build_tray_tooltip(false, None).contains("IslandDanik"));
+        assert!(build_tray_tooltip(false, None).contains("Light Island"));
         assert!(build_tray_tooltip(true, None).contains("Hidden"));
     }
 }

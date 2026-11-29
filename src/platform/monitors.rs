@@ -1,3 +1,4 @@
+use crate::config::DockPosition;
 use std::mem::size_of;
 use std::sync::Once;
 use windows::core::BOOL;
@@ -58,6 +59,118 @@ impl MonitorInfo {
         let y_px = self.rect_px[1] + top_px;
         [x_px, y_px, w_px, h_px]
     }
+
+    pub fn host_bounds_for_dock(
+        &self,
+        dock: DockPosition,
+        host_w_dip: f32,
+        host_h_dip: f32,
+    ) -> [i32; 4] {
+        let s = self.scale();
+        let mon_l = self.rect_px[0];
+        let mon_t = self.rect_px[1];
+        let mon_r = self.rect_px[2];
+        let mon_b = self.rect_px[3];
+        let mon_w = self.width_px().max(1);
+        let mon_h = self.height_px().max(1);
+        let w_px = (host_w_dip * s).round().max(1.0).min(mon_w as f32) as i32;
+        let h_px = (host_h_dip * s).round().max(1.0).min(mon_h as f32) as i32;
+
+        let work_l = self.work_px[0].max(mon_l);
+        let work_t = self.work_px[1].max(mon_t);
+        let work_r = self.work_px[2].min(mon_r);
+        let work_b = self.work_px[3].min(mon_b);
+        let work_w = (work_r - work_l).max(w_px);
+        let work_h = (work_b - work_t).max(h_px);
+
+        let (x_px, y_px) = match dock {
+            DockPosition::TopCenter => (
+                mon_l + (mon_w - w_px) / 2,
+                mon_t,
+            ),
+            DockPosition::Bottom => (
+                work_l + (work_w - w_px) / 2,
+                work_b - h_px,
+            ),
+            DockPosition::Left => (
+                work_l,
+                work_t + (work_h - h_px) / 2,
+            ),
+            DockPosition::Right => (
+                work_r - w_px,
+                work_t + (work_h - h_px) / 2,
+            ),
+            DockPosition::Custom { x_frac, y_frac } => {
+                let xf = x_frac.clamp(0.0, 1.0);
+                let yf = y_frac.clamp(0.0, 1.0);
+                let cx = mon_l + (xf * (mon_w as f32)).round() as i32;
+                let cy = mon_t + (yf * (mon_h as f32)).round() as i32;
+                let x = if xf < 0.25 {
+                    cx - (84.0 * s).round() as i32
+                } else if xf > 0.75 {
+                    cx + (84.0 * s).round() as i32 - w_px
+                } else {
+                    cx - w_px / 2
+                };
+                let y = if yf > 0.55 {
+                    cy + (28.0 * s).round() as i32 - h_px
+                } else {
+                    cy - (26.0 * s).round() as i32
+                };
+                (x, y)
+            }
+        };
+
+        let clamped_x = x_px.clamp(mon_l, (mon_r - w_px).max(mon_l));
+        let clamped_y = y_px.clamp(mon_t, (mon_b - h_px).max(mon_t));
+        [clamped_x, clamped_y, w_px, h_px]
+    }
+}
+
+/// Magnetic edge snapping when dropping the dragged pill at `center_px` on `mon`.
+pub fn snap_dock_from_center(center_px: [i32; 2], mon: &MonitorInfo) -> DockPosition {
+    let s = mon.scale();
+    let mon_w = mon.width_px().max(1) as f32;
+    let mon_h = mon.height_px().max(1) as f32;
+    let cx = center_px[0];
+    let cy = center_px[1];
+
+    let snap_x_edge = (68.0 * s).round() as i32;
+    let snap_top_y = (52.0 * s).round() as i32;
+    let snap_top_cx = (72.0 * s).round() as i32;
+    let snap_bottom_y = (64.0 * s).round() as i32;
+
+    let work_b = mon.work_px[3].min(mon.rect_px[3]);
+    let center_x = mon.rect_px[0] + mon.width_px() / 2;
+
+    if (work_b - cy) <= snap_bottom_y || (mon.rect_px[3] - cy) <= snap_bottom_y {
+        DockPosition::Bottom
+    } else if (cy - mon.rect_px[1]) <= snap_top_y && (cx - center_x).abs() <= snap_top_cx {
+        DockPosition::TopCenter
+    } else if (cx - mon.rect_px[0]) <= snap_x_edge {
+        DockPosition::Left
+    } else if (mon.rect_px[2] - cx) <= snap_x_edge {
+        DockPosition::Right
+    } else {
+        let x_frac = ((cx - mon.rect_px[0]) as f32 / mon_w).clamp(0.05, 0.95);
+        let y_frac = ((cy - mon.rect_px[1]) as f32 / mon_h).clamp(0.03, 0.95);
+        DockPosition::Custom { x_frac, y_frac }
+    }
+}
+
+pub fn select_monitor_at_point<'a>(
+    monitors: &'a [MonitorInfo],
+    pt_px: [i32; 2],
+) -> Option<&'a MonitorInfo> {
+    monitors
+        .iter()
+        .find(|m| {
+            pt_px[0] >= m.rect_px[0]
+                && pt_px[0] < m.rect_px[2]
+                && pt_px[1] >= m.rect_px[1]
+                && pt_px[1] < m.rect_px[3]
+        })
+        .or_else(|| select_monitor(monitors, None))
 }
 
 /// Selects the configured monitor by Win32 device name, falling back to primary then first.
@@ -207,5 +320,37 @@ mod tests {
         assert!(!mons.is_empty(), "expected at least one active monitor");
         assert!(mons.iter().any(|m| m.is_primary));
         assert!(mons.iter().all(|m| m.dpi >= 96 && m.width_px() > 0 && m.height_px() > 0));
+    }
+
+    #[test]
+    fn dock_host_bounds_stay_on_monitor_and_magnetic_snap_detects_edges() {
+        let mon = MonitorInfo {
+            device_name: "\\\\.\\DISPLAY1".into(),
+            rect_px: [0, 0, 1920, 1080],
+            work_px: [0, 0, 1920, 1032],
+            dpi: 120, // 1.25x
+            is_primary: true,
+        };
+        let hw = 492.0_f32;
+        let hh = 292.0_f32;
+        for dock in [
+            DockPosition::TopCenter,
+            DockPosition::Bottom,
+            DockPosition::Left,
+            DockPosition::Right,
+            DockPosition::Custom { x_frac: 0.99, y_frac: 0.99 },
+        ] {
+            let b = mon.host_bounds_for_dock(dock, hw, hh);
+            assert!(b[0] >= mon.rect_px[0], "left clip for {:?}: {:?}", dock, b);
+            assert!(b[1] >= mon.rect_px[1], "top clip for {:?}: {:?}", dock, b);
+            assert!(b[0] + b[2] <= mon.rect_px[2], "right clip for {:?}: {:?}", dock, b);
+            assert!(b[1] + b[3] <= mon.rect_px[3], "bottom clip for {:?}: {:?}", dock, b);
+        }
+
+        assert_eq!(snap_dock_from_center([960, 24], &mon), DockPosition::TopCenter);
+        assert_eq!(snap_dock_from_center([40, 540], &mon), DockPosition::Left);
+        assert_eq!(snap_dock_from_center([1885, 540], &mon), DockPosition::Right);
+        assert_eq!(snap_dock_from_center([960, 1020], &mon), DockPosition::Bottom);
+        assert!(matches!(snap_dock_from_center([500, 400], &mon), DockPosition::Custom { .. }));
     }
 }

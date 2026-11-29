@@ -28,12 +28,12 @@ jobs:
         run: cargo test --locked
 
       - name: Build release binary
-        run: cargo build --release --locked --bin islanddanik
+        run: cargo build --release --locked --bin LightIsland
 
       - name: Verify footprint & system DLL imports
         shell: pwsh
         run: |
-          $exe = Get-Item "target\release\islanddanik.exe"
+          $exe = Get-Item "target\release\LightIsland.exe"
           $mb = [Math]::Round($exe.Length / 1MB, 3)
           Write-Host "Executable size: $($exe.Length) bytes ($mb MB)"
           if ($exe.Length -gt 10485760) {
@@ -50,12 +50,12 @@ jobs:
       - name: Upload release binary artifact
         uses: actions/upload-artifact@v4
         with:
-          name: islanddanik-windows-x64
-          path: target/release/islanddanik.exe
+          name: light-island-windows-x64
+          path: target/release/LightIsland.exe
 
       - name: Create GitHub Release (on tag push)
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: target/release/islanddanik.exe
+          files: target/release/LightIsland.exe
           generate_release_notes: true

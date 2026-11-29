@@ -26,6 +26,8 @@ pub fn should_ignore_shell_class(class_name: &str) -> bool {
             | "WorkerW"
             | "Shell_TrayWnd"
             | "Shell_SecondaryTrayWnd"
+            | "LightIslandOverlay"
+            | "LightIslandScreenshot"
             | "IslandDanikOverlay"
     )
 }

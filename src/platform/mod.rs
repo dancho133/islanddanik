@@ -1,6 +1,8 @@
+pub mod apps;
 pub mod autostart;
 pub mod gamemode;
 pub mod monitors;
+pub mod screenshot;
 pub mod tray;
 pub mod window;
 
@@ -9,11 +11,15 @@ use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
 pub const WM_APP_SENSOR: u32 = WM_APP + 1;
 pub const WM_APP_TRAY: u32 = WM_APP + 2;
+pub const WM_APP_VSYNC: u32 = WM_APP + 3;
+pub const WM_APP_SHELF_DROP: u32 = WM_APP + 4;
+pub const WM_APP_SCREENSHOT_DONE: u32 = WM_APP + 5;
 
 pub const SENSOR_MEDIA: usize = 1;
 pub const SENSOR_AUDIO: usize = 2;
 pub const SENSOR_BATTERY: usize = 3;
 pub const SENSOR_GAMEMODE: usize = 4;
+pub const SENSOR_NOTIFICATION: usize = 5;
 
 /// Posts a lightweight notification from background sensor threads to the UI HWND without blocking.
 pub fn post_sensor_wake(hwnd_raw: isize, sensor_id: usize) {

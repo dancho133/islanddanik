@@ -7,6 +7,10 @@ pub enum IconId {
     Next,
     Volume3,
     VolumeMute,
+    SpeakerBase,
+    SpeakerWave1,
+    SpeakerWave2,
+    SpeakerWave3,
     AirPods,
     Headphones,
     Mouse,
@@ -18,8 +22,22 @@ pub enum IconId {
     Pin,
     Waveform,
     Timer,
+    Stopwatch,
     ChevronUp,
     Close,
+    Home,
+    Notes,
+    Clipboard,
+    Screenshot,
+    Lock,
+    Unlock,
+    Gemini,
+    ChatGpt,
+    Apps,
+    Plus,
+    Check,
+    Dismiss,
+    Bell,
 }
 
 impl IconId {
@@ -30,6 +48,10 @@ impl IconId {
         IconId::Next,
         IconId::Volume3,
         IconId::VolumeMute,
+        IconId::SpeakerBase,
+        IconId::SpeakerWave1,
+        IconId::SpeakerWave2,
+        IconId::SpeakerWave3,
         IconId::AirPods,
         IconId::Headphones,
         IconId::Mouse,
@@ -41,8 +63,22 @@ impl IconId {
         IconId::Pin,
         IconId::Waveform,
         IconId::Timer,
+        IconId::Stopwatch,
         IconId::ChevronUp,
         IconId::Close,
+        IconId::Home,
+        IconId::Notes,
+        IconId::Clipboard,
+        IconId::Screenshot,
+        IconId::Lock,
+        IconId::Unlock,
+        IconId::Gemini,
+        IconId::ChatGpt,
+        IconId::Apps,
+        IconId::Plus,
+        IconId::Check,
+        IconId::Dismiss,
+        IconId::Bell,
     ];
 }
 
@@ -476,7 +512,8 @@ mod tests {
     use crate::ui::icons_data::icon_shapes;
 
     #[test]
-    fn all_19_icons_parse_without_error_or_nan() {
+    fn all_icons_parse_without_error_or_nan() {
+        assert_eq!(IconId::ALL.len(), 37);
         for &id in IconId::ALL {
             let shapes = icon_shapes(id);
             assert!(!shapes.is_empty(), "icon {:?} has no shapes", id);

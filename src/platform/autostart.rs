@@ -7,7 +7,8 @@ use windows::Win32::System::Registry::{
 use windows::core::{PCWSTR, w};
 
 const RUN_SUBKEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
-const VALUE_NAME: PCWSTR = w!("IslandDanik");
+const VALUE_NAME: PCWSTR = w!("LightIsland");
+const LEGACY_VALUE_NAME: PCWSTR = w!("IslandDanik");
 
 struct RegKeyGuard(HKEY);
 
@@ -56,12 +57,14 @@ pub fn set_autostart_enabled(enabled: bool) -> Result<(), String> {
             wide.push(0);
             let bytes = std::slice::from_raw_parts(wide.as_ptr() as *const u8, wide.len() * 2);
             let wr = RegSetValueExW(key.0, VALUE_NAME, Some(0), REG_SZ, Some(bytes));
+            let _ = RegDeleteValueW(key.0, LEGACY_VALUE_NAME);
             if wr == ERROR_SUCCESS {
                 Ok(())
             } else {
                 Err(format!("RegSetValueExW failed: {:?}", wr))
             }
         } else {
+            let _ = RegDeleteValueW(key.0, LEGACY_VALUE_NAME);
             let dr = RegDeleteValueW(key.0, VALUE_NAME);
             if dr == ERROR_SUCCESS || dr.0 == 2 {
                 Ok(())

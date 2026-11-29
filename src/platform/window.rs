@@ -1,54 +1,89 @@
-use crate::config::{AppConfig, app_data_dir, load_config, save_config};
+use crate::config::{
+    AppConfig, DockPosition, QuickAppKind, app_data_dir, legacy_app_data_dir,
+    load_config_with_migration, save_config,
+};
 use crate::logging::log_line;
+use crate::platform::apps::launch_quick_app;
 use crate::platform::autostart::{is_autostart_enabled, set_autostart_enabled};
 use crate::platform::gamemode::{ForegroundHook, is_fullscreen_active};
-use crate::platform::monitors::{MonitorInfo, enable_per_monitor_dpi_v2, enumerate_monitors, select_monitor};
-use crate::platform::tray::{
-    CMD_EXIT, CMD_MONITOR_BASE, CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_CLOCK, CMD_TOGGLE_EXPAND,
-    CMD_TOGGLE_HIDE, TrayIcon, build_tray_tooltip, load_app_icon, show_context_menu,
+use crate::platform::monitors::{
+    MonitorInfo, enable_per_monitor_dpi_v2, enumerate_monitors, select_monitor,
+    select_monitor_at_point, snap_dock_from_center,
 };
-use crate::platform::{SENSOR_AUDIO, SENSOR_BATTERY, SENSOR_GAMEMODE, SENSOR_MEDIA, WM_APP_SENSOR, WM_APP_TRAY};
-use crate::sensors::audio::AudioMonitor;
+use crate::platform::screenshot::{begin_area_screenshot, take_last_screenshot_result};
+use crate::platform::tray::{
+    CMD_EXIT, CMD_MONITOR_BASE, CMD_RESET_POS, CMD_SCREENSHOT, CMD_TOGGLE_AUTOSTART,
+    CMD_TOGGLE_CLOCK, CMD_TOGGLE_EXPAND, CMD_TOGGLE_GAMEMODE, CMD_TOGGLE_HIDE, CMD_TOGGLE_LOCK,
+    TrayIcon, build_tray_tooltip, load_app_icon, show_context_menu,
+};
+use crate::platform::{
+    SENSOR_AUDIO, SENSOR_BATTERY, SENSOR_GAMEMODE, SENSOR_MEDIA, SENSOR_NOTIFICATION,
+    WM_APP_SCREENSHOT_DONE, WM_APP_SENSOR, WM_APP_SHELF_DROP, WM_APP_TRAY,
+};
+use crate::sensors::audio::{AppAudioSession, AudioMonitor};
 use crate::sensors::battery::BatteryMonitor;
 use crate::sensors::media::{MediaCommand, MediaMonitor};
+use crate::sensors::notifications::{NotificationMonitor, ToastNotification};
 use crate::services::arbiter::{ActivitySnapshot, Arbiter, IslandTab, IslandVisualState};
+use crate::services::clipboard::{
+    ClipboardHistory, read_clipboard_text_if_allowed, write_clipboard_text,
+};
+use crate::services::notes::{NotesStore, load_notes, notes_file_path, save_notes};
 use crate::services::shelf::{FileShelf, begin_shelf_drag_out, open_shelf_item};
-use crate::services::timer::FocusTimer;
+use crate::services::timer::{FocusPhase, FocusTimer, TimerMode};
 use crate::ui::renderer::{
     HOST_H_DIP, HOST_W_DIP, HitTarget, PillLayout, RenderFrameData, Renderer, SEEK_W_DIP,
-    SEEK_X_DIP, TOP_MARGIN_DIP, VOL_W_DIP, VOL_X_DIP, compute_pill_layout, hit_test,
+    SEEK_X_DIP, compute_docked_layout, compute_target_rect, hit_test,
 };
 use std::cell::RefCell;
+use std::mem::size_of;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicI32, AtomicIsize, AtomicU32, Ordering};
-use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT,
+    WAIT_OBJECT_0, WPARAM,
+};
+use windows::Win32::Graphics::Gdi::{DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW};
+use windows::Win32::System::DataExchange::{
+    AddClipboardFormatListener, RemoveClipboardFormatListener,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
+use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::Win32::System::SystemInformation::{GetLocalTime, GetTickCount64};
-use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::System::Threading::{
+    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateMutexW, CreateWaitableTimerExW, SetWaitableTimer,
+    TIMER_ALL_ACCESS,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    MOD_ALT, MOD_CONTROL, RegisterHotKey, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
-    UnregisterHotKey,
+    GetKeyState, MOD_ALT, MOD_CONTROL, RegisterHotKey, ReleaseCapture, SetCapture, SetFocus,
+    TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, UnregisterHotKey, VK_BACK, VK_CONTROL, VK_ESCAPE,
+    VK_RETURN,
 };
 use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CS_HREDRAW, CS_VREDRAW, CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow,
-    DispatchMessageW, GWLP_USERDATA, GetMessageW, GetWindowLongPtrW, GetWindowRect, HHOOK,
-    HWND_TOPMOST, IDC_ARROW, KillTimer, LoadCursorW, MA_NOACTIVATE, MSG, MSLLHOOKSTRUCT,
-    PM_NOREMOVE, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassExW,
-    RegisterWindowMessageW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOZORDER, SetTimer,
-    SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW, ShowWindow, TranslateMessage,
-    UnhookWindowsHookEx, WH_MOUSE_LL, WM_APP, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
-    WM_DROPFILES, WM_HOTKEY, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
-    WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, CallNextHookEx, CreateWindowExW, DefWindowProcW,
+    DestroyWindow, DispatchMessageW, GWL_EXSTYLE, GWLP_USERDATA, GetCursorPos, GetForegroundWindow,
+    GetWindowLongPtrW, GetWindowLongW, GetWindowRect, HHOOK, HWND_TOPMOST, IDC_ARROW, KillTimer,
+    LoadCursorW, MA_NOACTIVATE, MSG, MSLLHOOKSTRUCT, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx,
+    PM_NOREMOVE, PM_REMOVE, PeekMessageW, PostMessageW, PostQuitMessage, QS_ALLINPUT,
+    RegisterClassExW, RegisterWindowMessageW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetTimer,
+    SetWindowLongPtrW, SetWindowLongW, SetWindowPos, SetWindowsHookExW, ShowWindow,
+    TranslateMessage, UnhookWindowsHookEx, WA_INACTIVE, WH_MOUSE_LL, WM_ACTIVATE, WM_APP,
+    WM_CHAR, WM_CLIPBOARDUPDATE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DROPFILES,
+    WM_HOTKEY, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
-use windows::core::w;
+use windows::core::{HSTRING, w};
 
-const TIMER_FRAME: usize = 1;
+const TIMER_SLOW: usize = 1;
 const HOTKEY_TOGGLE_HIDE: i32 = 1;
+const HOTKEY_SCREENSHOT: i32 = 2;
 const WM_APP_CLICK_OUTSIDE: u32 = WM_APP + 10;
 const WM_MOUSELEAVE: u32 = 0x02A3;
+const DEFAULT_FRAME_HZ: u32 = 144;
 
 static CLICK_OUTSIDE_HWND: AtomicIsize = AtomicIsize::new(0);
 static CLICK_HOOK_RECT_L: AtomicI32 = AtomicI32::new(0);
@@ -101,15 +136,137 @@ pub fn build_rgn_coords(layout: &PillLayout, scale: f32) -> Vec<[i32; 5]> {
         .collect()
 }
 
-fn format_local_hh_mm() -> String {
+pub fn refresh_hz_to_period_100ns(hz: u32) -> i64 {
+    let effective = if (24..=500).contains(&hz) {
+        hz
+    } else {
+        DEFAULT_FRAME_HZ
+    };
+    (10_000_000.0_f64 / (effective as f64)).round() as i64
+}
+
+fn query_monitor_refresh_hz(device_name: &str) -> u32 {
+    let mut dm = DEVMODEW {
+        dmSize: size_of::<DEVMODEW>() as u16,
+        ..Default::default()
+    };
+    let hname = HSTRING::from(device_name);
+    let ok = unsafe { EnumDisplaySettingsW(&hname, ENUM_CURRENT_SETTINGS, &mut dm) }.as_bool();
+    if ok && (24..=500).contains(&dm.dmDisplayFrequency) {
+        dm.dmDisplayFrequency
+    } else {
+        DEFAULT_FRAME_HZ
+    }
+}
+
+struct QpcClock {
+    freq: f64,
+    start_qpc: i64,
+    start_tick_ms: u64,
+    prev_elapsed_secs: f64,
+}
+
+impl QpcClock {
+    fn new() -> Self {
+        let mut f = 0i64;
+        let mut c = 0i64;
+        unsafe {
+            let _ = QueryPerformanceFrequency(&mut f);
+            let _ = QueryPerformanceCounter(&mut c);
+        }
+        let start_tick_ms = unsafe { GetTickCount64() };
+        Self {
+            freq: (f.max(1) as f64),
+            start_qpc: c,
+            start_tick_ms,
+            prev_elapsed_secs: 0.0,
+        }
+    }
+
+    fn sample(&mut self) -> (u64, f32) {
+        let mut c = 0i64;
+        unsafe {
+            let _ = QueryPerformanceCounter(&mut c);
+        }
+        let elapsed_secs = ((c.saturating_sub(self.start_qpc)) as f64 / self.freq).max(0.0);
+        let dt_secs = (elapsed_secs - self.prev_elapsed_secs).clamp(0.0, 0.05) as f32;
+        self.prev_elapsed_secs = elapsed_secs;
+        let now_ms = self
+            .start_tick_ms
+            .saturating_add((elapsed_secs * 1000.0) as u64);
+        (now_ms, dt_secs)
+    }
+
+    fn now_ms(&self) -> u64 {
+        let mut c = 0i64;
+        unsafe {
+            let _ = QueryPerformanceCounter(&mut c);
+        }
+        let elapsed_secs = ((c.saturating_sub(self.start_qpc)) as f64 / self.freq).max(0.0);
+        self.start_tick_ms
+            .saturating_add((elapsed_secs * 1000.0) as u64)
+    }
+}
+
+fn format_local_clock() -> (String, String, String, u16) {
     let st = unsafe { GetLocalTime() };
-    format!("{:02}:{:02}", st.wHour, st.wMinute)
+    let hh_mm = format!("{:02}:{:02}", st.wHour, st.wMinute);
+    let ss = format!("{:02}", st.wSecond);
+    let dow = match st.wDayOfWeek {
+        0 => "Sun",
+        1 => "Mon",
+        2 => "Tue",
+        3 => "Wed",
+        4 => "Thu",
+        5 => "Fri",
+        _ => "Sat",
+    };
+    let mon = match st.wMonth {
+        1 => "Jan",
+        2 => "Feb",
+        3 => "Mar",
+        4 => "Apr",
+        5 => "May",
+        6 => "Jun",
+        7 => "Jul",
+        8 => "Aug",
+        9 => "Sep",
+        10 => "Oct",
+        11 => "Nov",
+        _ => "Dec",
+    };
+    let date_label = format!("{dow}, {mon} {}", st.wDay);
+    (hh_mm, ss, date_label, st.wSecond)
 }
 
 fn pointer_dip(lparam: LPARAM, scale: f32) -> (f32, f32) {
     let x_px = (lparam.0 & 0xFFFF) as i16 as f32;
     let y_px = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
     (x_px / scale.max(0.5), y_px / scale.max(0.5))
+}
+
+pub fn volume_scalar_from_hit(
+    x_dip: f32,
+    visual: IslandVisualState,
+    layout: &PillLayout,
+    mixer_open: bool,
+    vol_expand_t: f32,
+) -> Option<f32> {
+    let pill = layout.rects.first()?;
+    if visual == IslandVisualState::VolumeHud {
+        let bar_x = pill.left + 44.0;
+        let bar_w = (pill.width() - 92.0).max(40.0);
+        return Some(((x_dip - bar_x) / bar_w).clamp(0.0, 1.0));
+    }
+    if visual == IslandVisualState::Expanded && !mixer_open && vol_expand_t > 0.15 {
+        let ve = vol_expand_t.clamp(0.0, 1.0);
+        let cap_w = 42.0 + (138.0 - 42.0) * ve;
+        let cap_x = pill.left + 450.0 - cap_w;
+        let track_w = (cap_w - 48.0).max(16.0);
+        let track_x = cap_x + 38.0;
+        return Some(((x_dip - track_x) / track_w).clamp(0.0, 1.0));
+    }
+    None
 }
 
 struct HandleGuard(Option<HANDLE>);
@@ -136,16 +293,27 @@ impl Drop for OleGuard {
     }
 }
 
+struct ClipboardListenerGuard(Option<HWND>);
+impl Drop for ClipboardListenerGuard {
+    fn drop(&mut self) {
+        if let Some(hwnd) = self.0.take() {
+            unsafe {
+                let _ = RemoveClipboardFormatListener(hwnd);
+            }
+        }
+    }
+}
+
 struct WindowGuard {
     hwnd: Option<HWND>,
-    hotkey_id: Option<i32>,
+    hotkey_ids: [Option<i32>; 2],
 }
 impl Drop for WindowGuard {
     fn drop(&mut self) {
         if let Some(hwnd) = self.hwnd.take() {
-            if let Some(hk) = self.hotkey_id.take() {
+            for hk in self.hotkey_ids.iter().flatten() {
                 unsafe {
-                    let _ = UnregisterHotKey(Some(hwnd), hk);
+                    let _ = UnregisterHotKey(Some(hwnd), *hk);
                 }
             }
             unsafe {
@@ -159,6 +327,8 @@ struct MenuSnapshot {
     user_hidden: bool,
     expanded: bool,
     idle_show_clock: bool,
+    drag_locked: bool,
+    auto_hide_fullscreen: bool,
     monitors: Vec<MonitorInfo>,
     active_device: String,
 }
@@ -168,32 +338,66 @@ enum DeferredModal {
     DragShelf(PathBuf),
 }
 
+struct PillDragState {
+    start_cursor_px: [i32; 2],
+    grab_from_host_px: [i32; 2],
+    pill_local_center_px: [i32; 2],
+    frozen_dock: DockPosition,
+    active_dragging: bool,
+}
+
 struct AppController {
     hwnd: HWND,
     cfg: AppConfig,
     cfg_path: PathBuf,
+    notes: NotesStore,
+    notes_path: PathBuf,
+    clipboard: ClipboardHistory,
     monitors: Vec<MonitorInfo>,
     active_monitor: MonitorInfo,
     win_bounds_px: [i32; 4],
+    frame_period_100ns: i64,
     arbiter: Arbiter,
     focus: FocusTimer,
     shelf: FileShelf,
     media: MediaMonitor,
     audio: AudioMonitor,
     battery: BatteryMonitor,
+    notifications: NotificationMonitor,
+    latest_notif: Option<ToastNotification>,
+    cached_app_sessions: Vec<AppAudioSession>,
+    mixer_open: bool,
+    autostart_enabled: bool,
     tray: TrayIcon,
     _fg_hook: ForegroundHook,
     renderer: Renderer,
-    last_tick_ms: u64,
+    clock: QpcClock,
     hover_tracking: bool,
     hover_target: Option<HitTarget>,
     pressed_shelf_drag: Option<(usize, f32, f32)>,
+    pill_drag: Option<PillDragState>,
+    drag_snap_preview: Option<DockPosition>,
     drag_seek: bool,
     drag_volume: bool,
+    drag_app_vol_idx: Option<usize>,
+    note_draft: String,
+    note_input_focused: bool,
+    prev_foreground_hwnd: Option<HWND>,
+    toast: Option<(String, u64)>,
     outside_hook: Option<HHOOK>,
-    timer_ms: u32,
+    slow_timer_active: bool,
     battery_poll_tick_ms: u64,
+    mixer_poll_tick_ms: u64,
     window_shown: bool,
+    hidden_for_screenshot: bool,
+    dirty: bool,
+    last_drawn_sec: u16,
+    last_drawn_hh_mm: String,
+    cached_hh_mm: String,
+    cached_ss: String,
+    cached_date_label: String,
+    last_cursor_halfsec: u64,
+    last_collapsed_click_expand_ms: u64,
 }
 
 impl Drop for AppController {
@@ -201,6 +405,11 @@ impl Drop for AppController {
         if let Some(hhk) = self.outside_hook.take() {
             unsafe {
                 let _ = UnhookWindowsHookEx(hhk);
+            }
+        }
+        if self.slow_timer_active {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_SLOW);
             }
         }
         CLICK_OUTSIDE_HWND.store(0, Ordering::Relaxed);
@@ -217,11 +426,25 @@ impl AppController {
         }
     }
 
+    fn save_notes_disk(&self) {
+        if let Err(err) = save_notes(&self.notes_path, &self.notes) {
+            log_line("WARN", &err);
+        }
+    }
+
+    fn show_toast(&mut self, msg: impl Into<String>, now_ms: u64) {
+        self.toast = Some((msg.into(), now_ms.saturating_add(1_800)));
+        self.dirty = true;
+    }
+
     fn toggle_user_hidden(&mut self) {
         self.arbiter.user_hidden = !self.arbiter.user_hidden;
         if self.arbiter.user_hidden {
+            self.blur_note_input(true);
+            self.arbiter.pinned = false;
             self.arbiter.collapse();
         }
+        self.dirty = true;
         self.save_cfg();
         self.tray.update_tooltip(&build_tray_tooltip(
             self.arbiter.user_hidden,
@@ -229,16 +452,124 @@ impl AppController {
         ));
     }
 
-    fn activity_snapshot(&self) -> (crate::sensors::media::MediaSnapshot, crate::sensors::audio::AudioSnapshot, ActivitySnapshot) {
+    fn focus_note_input(&mut self) {
+        if self.note_input_focused {
+            return;
+        }
+        unsafe {
+            let fg = GetForegroundWindow();
+            if !fg.0.is_null() && fg != self.hwnd {
+                self.prev_foreground_hwnd = Some(fg);
+            }
+            let ex = GetWindowLongW(self.hwnd, GWL_EXSTYLE);
+            let _ = SetWindowLongW(self.hwnd, GWL_EXSTYLE, ex & !(WS_EX_NOACTIVATE.0 as i32));
+            let _ = SetWindowPos(
+                self.hwnd,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
+            );
+            let _ = SetForegroundWindow(self.hwnd);
+            let _ = SetFocus(Some(self.hwnd));
+        }
+        self.note_input_focused = true;
+        self.dirty = true;
+    }
+
+    fn blur_note_input(&mut self, restore_foreground: bool) {
+        if !self.note_input_focused {
+            return;
+        }
+        self.note_input_focused = false;
+        unsafe {
+            let ex = GetWindowLongW(self.hwnd, GWL_EXSTYLE);
+            let _ = SetWindowLongW(self.hwnd, GWL_EXSTYLE, ex | (WS_EX_NOACTIVATE.0 as i32));
+            let _ = SetWindowPos(
+                self.hwnd,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER | SWP_FRAMECHANGED,
+            );
+            if restore_foreground
+                && let Some(prev) = self.prev_foreground_hwnd.take()
+                && !prev.0.is_null()
+                && prev != self.hwnd
+            {
+                let _ = SetForegroundWindow(prev);
+            } else {
+                self.prev_foreground_hwnd = None;
+            }
+        }
+        self.dirty = true;
+    }
+
+    fn submit_note_draft(&mut self, now_ms: u64) {
+        let text = self.note_draft.trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        if self.notes.add(&text, now_ms).is_some() {
+            self.note_draft.clear();
+            self.save_notes_disk();
+            self.show_toast("Task Added", now_ms);
+        }
+    }
+
+    fn trigger_screenshot(&mut self) {
+        self.blur_note_input(false);
+        self.arbiter.pinned = false;
+        self.arbiter.collapse();
+        self.hidden_for_screenshot = true;
+        if self.window_shown {
+            self.window_shown = false;
+            unsafe {
+                let _ = ShowWindow(self.hwnd, SW_HIDE);
+            }
+        }
+        let shots_dir = app_data_dir().join("screenshots");
+        if !begin_area_screenshot(self.hwnd.0 as isize, shots_dir) {
+            self.hidden_for_screenshot = false;
+            self.dirty = true;
+        }
+    }
+
+    fn activity_snapshot(
+        &self,
+    ) -> (
+        crate::sensors::media::MediaSnapshot,
+        crate::sensors::audio::AudioSnapshot,
+        ActivitySnapshot,
+    ) {
         let media_snap = self.media.snapshot();
         let audio_snap = self.audio.snapshot();
         let act = ActivitySnapshot {
             media_active: !media_snap.title.is_empty() || media_snap.is_playing,
             media_playing: media_snap.is_playing,
+            media_key: media_snap.cover_key.clone(),
             focus_phase: Some(self.focus.phase),
             shelf_count: self.shelf.items().len(),
+            volume_pct: audio_snap.volume_pct,
+            muted: audio_snap.muted,
         };
         (media_snap, audio_snap, act)
+    }
+
+    fn current_visual_and_layout(&self, now_ms: u64, snap: &ActivitySnapshot) -> (IslandVisualState, PillLayout) {
+        let visual = self.arbiter.effective_state(now_ms, snap);
+        let dock = self
+            .pill_drag
+            .as_ref()
+            .filter(|d| d.active_dragging)
+            .map(|d| d.frozen_dock)
+            .unwrap_or(self.cfg.dock_position);
+        let layout = compute_docked_layout(&self.arbiter, visual, dock, HOST_W_DIP, HOST_H_DIP);
+        (visual, layout)
     }
 
     fn sync_outside_click_hook(&mut self) {
@@ -248,17 +579,28 @@ impl AppController {
             let mut wr = RECT::default();
             if unsafe { GetWindowRect(self.hwnd, &mut wr) }.is_ok() {
                 let scale = self.active_monitor.scale();
-                let exp_layout = compute_pill_layout(IslandVisualState::Expanded, 1.0, 0.0, HOST_W_DIP);
-                if let Some(p) = exp_layout.rects.first() {
-                    CLICK_HOOK_RECT_L.store(wr.left + (p.left * scale).round() as i32, Ordering::Relaxed);
-                    CLICK_HOOK_RECT_T.store(wr.top + (p.top * scale).round() as i32, Ordering::Relaxed);
-                    CLICK_HOOK_RECT_R.store(wr.left + (p.right * scale).round() as i32, Ordering::Relaxed);
-                    CLICK_HOOK_RECT_B.store(wr.top + (p.bottom * scale).round() as i32, Ordering::Relaxed);
-                }
+                let dock = self
+                    .pill_drag
+                    .as_ref()
+                    .filter(|d| d.active_dragging)
+                    .map(|d| d.frozen_dock)
+                    .unwrap_or(self.cfg.dock_position);
+                let (p, _) = compute_target_rect(
+                    IslandVisualState::Expanded,
+                    dock,
+                    HOST_W_DIP,
+                    HOST_H_DIP,
+                );
+                CLICK_HOOK_RECT_L.store(wr.left + (p.left * scale).round() as i32, Ordering::Relaxed);
+                CLICK_HOOK_RECT_T.store(wr.top + (p.top * scale).round() as i32, Ordering::Relaxed);
+                CLICK_HOOK_RECT_R.store(wr.left + (p.right * scale).round() as i32, Ordering::Relaxed);
+                CLICK_HOOK_RECT_B.store(wr.top + (p.bottom * scale).round() as i32, Ordering::Relaxed);
             }
             if self.outside_hook.is_none() {
                 CLICK_OUTSIDE_HWND.store(self.hwnd.0 as isize, Ordering::Relaxed);
-                if let Ok(hhk) = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(low_level_mouse_proc), None, 0) } {
+                if let Ok(hhk) =
+                    unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(low_level_mouse_proc), None, 0) }
+                {
                     self.outside_hook = Some(hhk);
                 }
             }
@@ -270,83 +612,234 @@ impl AppController {
         }
     }
 
-    fn update_timer_cadence(&mut self, visual: IslandVisualState, media_playing: bool) {
-        let desired_ms = if visual == IslandVisualState::Hidden {
-            0
-        } else if self.arbiter.is_animating()
-            || self.arbiter.hover_since_ms.is_some()
-            || media_playing
-            || matches!(visual, IslandVisualState::VolumeHud)
-        {
-            16
-        } else {
-            500
-        };
-        if desired_ms == self.timer_ms {
+    fn sync_slow_timer(&mut self, visual: IslandVisualState) {
+        let need_slow = visual != IslandVisualState::Hidden && !self.hidden_for_screenshot;
+        if need_slow == self.slow_timer_active {
             return;
         }
         unsafe {
-            if self.timer_ms != 0 {
-                let _ = KillTimer(Some(self.hwnd), TIMER_FRAME);
-            }
-            if desired_ms != 0 {
-                let _ = SetTimer(Some(self.hwnd), TIMER_FRAME, desired_ms, None);
+            if need_slow {
+                let _ = SetTimer(Some(self.hwnd), TIMER_SLOW, 450, None);
+            } else {
+                let _ = KillTimer(Some(self.hwnd), TIMER_SLOW);
             }
         }
-        self.timer_ms = desired_ms;
+        self.slow_timer_active = need_slow;
+    }
+
+    fn needs_high_rate_tick(&self, now_ms: u64) -> bool {
+        if !self.window_shown || self.hidden_for_screenshot {
+            return false;
+        }
+        if self.arbiter.is_animating()
+            || self.arbiter.hover_since_ms.is_some()
+            || self.drag_seek
+            || self.drag_volume
+            || self.drag_app_vol_idx.is_some()
+            || self.pill_drag.as_ref().is_some_and(|d| d.active_dragging)
+        {
+            return true;
+        }
+        let (_, _, snap) = self.activity_snapshot();
+        let visual = self.arbiter.effective_state(now_ms, &snap);
+        if matches!(
+            visual,
+            IslandVisualState::VolumeHud | IslandVisualState::Notification
+        ) {
+            return true;
+        }
+        if snap.media_playing
+            && (matches!(visual, IslandVisualState::Compact | IslandVisualState::Split)
+                || (visual == IslandVisualState::Expanded
+                    && matches!(
+                        self.arbiter.active_tab,
+                        IslandTab::Home | IslandTab::NowPlaying
+                    )))
+        {
+            return true;
+        }
+        false
+    }
+
+    fn reposition_host_to_dock(&mut self, preserve_screen_continuity: bool) {
+        let now_ms = self.clock.now_ms();
+        let (_, _, snap) = self.activity_snapshot();
+        let visual = self.arbiter.effective_state(now_ms, &snap);
+        let old_bounds = self.win_bounds_px;
+        let old_scale = self.active_monitor.scale();
+        let old_screen_x = old_bounds[0] as f32 + self.arbiter.geom_x.value * old_scale;
+        let old_screen_y = old_bounds[1] as f32 + self.arbiter.geom_y.value * old_scale;
+
+        let new_bounds = self.active_monitor.host_bounds_for_dock(
+            self.cfg.dock_position,
+            HOST_W_DIP,
+            HOST_H_DIP,
+        );
+        let new_scale = self.active_monitor.scale();
+        let size_or_dpi_changed = new_bounds[2] != old_bounds[2]
+            || new_bounds[3] != old_bounds[3]
+            || (new_scale - old_scale).abs() > 0.01;
+
+        if new_bounds != self.win_bounds_px || size_or_dpi_changed {
+            self.win_bounds_px = new_bounds;
+            unsafe {
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    Some(HWND_TOPMOST),
+                    new_bounds[0],
+                    new_bounds[1],
+                    new_bounds[2],
+                    new_bounds[3],
+                    SWP_NOACTIVATE | SWP_NOZORDER,
+                );
+            }
+            if size_or_dpi_changed
+                && let Err(err) =
+                    self.renderer
+                        .resize(new_bounds[2] as u32, new_bounds[3] as u32, self.active_monitor.dpi)
+            {
+                log_line("WARN", &err);
+            }
+        }
+
+        let (target_rect, target_r) = compute_target_rect(
+            visual,
+            self.cfg.dock_position,
+            HOST_W_DIP,
+            HOST_H_DIP,
+        );
+        if preserve_screen_continuity {
+            let max_x = (HOST_W_DIP - target_rect.width()).max(0.0);
+            let max_y = (HOST_H_DIP - target_rect.height()).max(0.0);
+            self.arbiter.geom_x.value =
+                ((old_screen_x - new_bounds[0] as f32) / new_scale).clamp(0.0, max_x);
+            self.arbiter.geom_y.value =
+                ((old_screen_y - new_bounds[1] as f32) / new_scale).clamp(0.0, max_y);
+            self.arbiter.geom_initialized = true;
+        } else {
+            self.arbiter.geom_initialized = false;
+        }
+        self.arbiter.sync_geom_targets(
+            [
+                target_rect.left,
+                target_rect.top,
+                target_rect.width(),
+                target_rect.height(),
+            ],
+            target_r,
+        );
+        self.frame_period_100ns =
+            refresh_hz_to_period_100ns(query_monitor_refresh_hz(&self.active_monitor.device_name));
+        self.dirty = true;
     }
 
     fn refresh_monitors(&mut self) {
         self.monitors = enumerate_monitors();
-        if let Some(chosen) = select_monitor(&self.monitors, self.cfg.monitor_device.as_deref()) {
-            let new_mon = chosen.clone();
-            let bounds = new_mon.overlay_bounds_px(HOST_W_DIP, HOST_H_DIP, TOP_MARGIN_DIP);
-            if bounds != self.win_bounds_px || new_mon.dpi != self.active_monitor.dpi {
-                self.win_bounds_px = bounds;
-                self.active_monitor = new_mon;
-                unsafe {
-                    let _ = SetWindowPos(
-                        self.hwnd,
-                        Some(HWND_TOPMOST),
-                        bounds[0],
-                        bounds[1],
-                        bounds[2],
-                        bounds[3],
-                        SWP_NOACTIVATE | SWP_NOZORDER,
-                    );
-                }
-                if let Err(err) = self.renderer.resize(bounds[2] as u32, bounds[3] as u32, self.active_monitor.dpi) {
-                    log_line("WARN", &err);
-                }
+        if let Some(chosen) = select_monitor(&self.monitors, self.cfg.monitor_device.as_deref()).cloned()
+        {
+            let prev_dev = self.active_monitor.device_name.clone();
+            let prev_dpi = self.active_monitor.dpi;
+            let prev_bounds = self.win_bounds_px;
+            self.active_monitor = chosen;
+            let bounds = self.active_monitor.host_bounds_for_dock(
+                self.cfg.dock_position,
+                HOST_W_DIP,
+                HOST_H_DIP,
+            );
+            if bounds != prev_bounds
+                || self.active_monitor.dpi != prev_dpi
+                || self.active_monitor.device_name != prev_dev
+            {
+                self.reposition_host_to_dock(false);
             }
         }
     }
 
     fn refresh_gamemode(&mut self) {
-        self.arbiter.game_hidden = is_fullscreen_active(&self.active_monitor, self.hwnd);
+        let next = self.cfg.auto_hide_fullscreen
+            && is_fullscreen_active(&self.active_monitor, self.hwnd);
+        if next != self.arbiter.game_hidden {
+            self.arbiter.game_hidden = next;
+            if next {
+                self.blur_note_input(false);
+            }
+            self.dirty = true;
+        }
     }
 
-    fn render_now(&mut self) {
-        let now_ms = unsafe { GetTickCount64() };
-        let dt_secs = ((now_ms.saturating_sub(self.last_tick_ms)) as f32) * 0.001;
-        self.last_tick_ms = now_ms;
+    fn on_frame_tick(&mut self) {
+        let (now_ms, dt_secs) = self.clock.sample();
 
-        let _ = self.focus.tick(now_ms);
+        if let Some((_, until)) = self.toast
+            && now_ms >= until
+        {
+            self.toast = None;
+            self.dirty = true;
+        }
+
+        if self.focus.tick(now_ms) {
+            self.dirty = true;
+        }
+
         let (media_snap, audio_snap, snap) = self.activity_snapshot();
-        let _ = self.arbiter.tick(now_ms, dt_secs, snap);
-        let visual = self.arbiter.effective_state(now_ms, snap);
+        let active_dock = self
+            .pill_drag
+            .as_ref()
+            .filter(|d| d.active_dragging)
+            .map(|d| d.frozen_dock)
+            .unwrap_or(self.cfg.dock_position);
 
-        let should_show = visual != IslandVisualState::Hidden;
+        let pre_visual = self.arbiter.effective_state(now_ms, &snap);
+        let (pre_rect, pre_r) =
+            compute_target_rect(pre_visual, active_dock, HOST_W_DIP, HOST_H_DIP);
+        self.arbiter.sync_geom_targets(
+            [
+                pre_rect.left,
+                pre_rect.top,
+                pre_rect.width(),
+                pre_rect.height(),
+            ],
+            pre_r,
+        );
+
+        let arb_changed = self.arbiter.tick(now_ms, dt_secs, &snap);
+        let visual = self.arbiter.effective_state(now_ms, &snap);
+        if visual != pre_visual {
+            let (post_rect, post_r) =
+                compute_target_rect(visual, active_dock, HOST_W_DIP, HOST_H_DIP);
+            self.arbiter.sync_geom_targets(
+                [
+                    post_rect.left,
+                    post_rect.top,
+                    post_rect.width(),
+                    post_rect.height(),
+                ],
+                post_r,
+            );
+            self.dirty = true;
+        }
+
+        if visual != IslandVisualState::Expanded && self.note_input_focused {
+            self.blur_note_input(true);
+        }
+
+        let should_show = visual != IslandVisualState::Hidden && !self.hidden_for_screenshot;
         if should_show != self.window_shown {
             self.window_shown = should_show;
             unsafe {
-                let _ = ShowWindow(self.hwnd, if should_show { SW_SHOWNOACTIVATE } else { SW_HIDE });
+                let _ = ShowWindow(
+                    self.hwnd,
+                    if should_show { SW_SHOWNOACTIVATE } else { SW_HIDE },
+                );
             }
+            self.dirty = true;
         }
 
+        self.sync_outside_click_hook();
+        self.sync_slow_timer(visual);
+
         if !should_show {
-            self.sync_outside_click_hook();
-            self.update_timer_cadence(visual, false);
+            self.dirty = false;
             return;
         }
 
@@ -357,40 +850,121 @@ impl AppController {
             self.battery_poll_tick_ms = now_ms;
             self.battery.trigger_refresh();
         }
+        if now_ms.saturating_sub(self.mixer_poll_tick_ms) >= 750
+            && self.arbiter.expanded
+            && self.arbiter.active_tab == IslandTab::NowPlaying
+            && self.mixer_open
+        {
+            self.mixer_poll_tick_ms = now_ms;
+            self.audio.refresh_sessions();
+            self.cached_app_sessions = self.audio.sessions_snapshot();
+        }
 
-        let layout = compute_pill_layout(
-            visual,
-            self.arbiter.expand_spring.value,
-            self.arbiter.split_spring.value,
-            HOST_W_DIP,
-        );
-        self.sync_outside_click_hook();
-        self.update_timer_cadence(visual, media_snap.is_playing);
+        let (hh_mm, ss, date_label, cur_sec) = format_local_clock();
+        if hh_mm != self.last_drawn_hh_mm {
+            self.dirty = true;
+        }
+        let showing_seconds = (visual == IslandVisualState::Idle
+            && self.cfg.idle_show_clock
+            && self.cfg.idle_show_seconds)
+            || (visual == IslandVisualState::Expanded
+                && self.arbiter.active_tab == IslandTab::Home
+                && self.cfg.idle_show_seconds);
+        if showing_seconds && cur_sec != self.last_drawn_sec {
+            self.dirty = true;
+        }
+        let halfsec = now_ms / 500;
+        if self.note_input_focused && halfsec != self.last_cursor_halfsec {
+            self.dirty = true;
+        }
+        if snap.media_playing
+            && (matches!(visual, IslandVisualState::Compact | IslandVisualState::Split)
+                || (visual == IslandVisualState::Expanded
+                    && matches!(
+                        self.arbiter.active_tab,
+                        IslandTab::Home | IslandTab::NowPlaying
+                    )))
+        {
+            self.dirty = true;
+        }
 
+        if !self.dirty && !arb_changed {
+            return;
+        }
+
+        self.cached_hh_mm = hh_mm.clone();
+        self.cached_ss = ss;
+        self.cached_date_label = date_label;
+        self.last_drawn_hh_mm = hh_mm;
+        self.last_drawn_sec = cur_sec;
+        self.last_cursor_halfsec = halfsec;
+
+        let layout = compute_docked_layout(&self.arbiter, visual, active_dock, HOST_W_DIP, HOST_H_DIP);
         let batteries = self.battery.snapshot();
-        let clock = format_local_hh_mm();
+        let notif_ref = if visual == IslandVisualState::Notification {
+            self.latest_notif.as_ref()
+        } else {
+            None
+        };
+        let toast_str = self.toast.as_ref().map(|(s, _)| s.as_str());
         let frame = RenderFrameData {
             visual_state: visual,
             layout: &layout,
             expand_t: self.arbiter.expand_spring.value,
+            vol_expand_t: self.arbiter.vol_expand_spring.value,
+            vol_level_t: self.arbiter.vol_level_spring.value,
+            vol_waves: [
+                self.arbiter.vol_wave_springs[0].value,
+                self.arbiter.vol_wave_springs[1].value,
+                self.arbiter.vol_wave_springs[2].value,
+            ],
             active_tab: self.arbiter.active_tab,
+            dock_position: self.cfg.dock_position,
+            drag_locked: self.cfg.drag_locked,
+            pinned: self.arbiter.pinned,
+            snap_preview: self.drag_snap_preview,
             idle_show_clock: self.cfg.idle_show_clock,
-            clock_hh_mm: &clock,
+            idle_show_seconds: self.cfg.idle_show_seconds,
+            auto_hide_fullscreen: self.cfg.auto_hide_fullscreen,
+            autostart_enabled: self.autostart_enabled,
+            monitor_label: &self.active_monitor.device_name,
+            clock_hh_mm: &self.cached_hh_mm,
+            clock_ss: &self.cached_ss,
+            date_label: &self.cached_date_label,
             media: &media_snap,
+            media_visible: self.arbiter.is_media_visible(&snap),
             audio: &audio_snap,
+            app_sessions: &self.cached_app_sessions,
+            mixer_open: self.mixer_open,
             batteries: &batteries,
             focus: &self.focus,
             shelf: self.shelf.items(),
+            shelf_drag_over: false,
+            quick_apps: &self.cfg.quick_apps,
+            notes: &self.notes.items,
+            note_draft: &self.note_draft,
+            note_input_focused: self.note_input_focused,
+            clips: self.clipboard.entries(),
+            notification: notif_ref,
+            toast_msg: toast_str,
             now_ms,
             hover_target: self.hover_target,
         };
-        if let Err(err) = self.renderer.render(&frame, self.win_bounds_px[0], self.win_bounds_px[1]) {
+
+        if let Err(err) = self
+            .renderer
+            .render(&frame, self.win_bounds_px[0], self.win_bounds_px[1])
+        {
             log_line("ERROR", &format!("render failed (state={:?}): {}", visual, err));
         }
+        self.dirty = false;
     }
 
-    fn apply_seek_at(&self, x_dip: f32) {
-        let frac = ((x_dip - SEEK_X_DIP) / SEEK_W_DIP).clamp(0.0, 1.0);
+    fn apply_seek_at(&self, x_dip: f32, layout: &PillLayout) {
+        let Some(pill) = layout.rects.first() else {
+            return;
+        };
+        let frac = ((x_dip - (pill.left + SEEK_X_DIP)) / SEEK_W_DIP).clamp(0.0, 1.0);
         let media = self.media.snapshot();
         if !media.is_live && media.duration_secs > 0 {
             let secs = ((media.duration_secs as f32) * frac).round() as u64;
@@ -398,43 +972,214 @@ impl AppController {
         }
     }
 
-    fn apply_volume_at(&self, x_dip: f32) {
-        let scalar = ((x_dip - VOL_X_DIP) / VOL_W_DIP).clamp(0.0, 1.0);
-        self.audio.set_volume_scalar(scalar);
+    fn apply_volume_at(&self, x_dip: f32, visual: IslandVisualState, layout: &PillLayout) {
+        if let Some(scalar) = volume_scalar_from_hit(
+            x_dip,
+            visual,
+            layout,
+            self.mixer_open,
+            self.arbiter.vol_expand_spring.value,
+        ) {
+            self.audio.set_volume_scalar(scalar);
+        }
     }
 
-    fn handle_click_target(&mut self, target: HitTarget, x_dip: f32, now_ms: u64) {
+    fn apply_app_volume_at(&mut self, idx: usize, x_dip: f32, layout: &PillLayout) {
+        let Some(pill) = layout.rects.first() else {
+            return;
+        };
+        let Some(sess) = self.cached_app_sessions.get(idx) else {
+            return;
+        };
+        let scalar = ((x_dip - (pill.left + 162.0)) / 246.0).clamp(0.0, 1.0);
+        self.audio.set_app_volume(sess.pid, scalar);
+        if let Some(s) = self.cached_app_sessions.get_mut(idx) {
+            s.volume_pct = (scalar * 100.0).round() as u8;
+            if scalar > 0.01 {
+                s.muted = false;
+            }
+        }
+        self.dirty = true;
+    }
+
+    fn reset_position_to_top_center(&mut self, now_ms: u64) {
+        self.cfg.dock_position = DockPosition::TopCenter;
+        if let Some(primary) = select_monitor(&self.monitors, None).cloned() {
+            self.cfg.monitor_device = Some(primary.device_name.clone());
+            self.active_monitor = primary;
+        }
+        self.reposition_host_to_dock(false);
+        self.save_cfg();
+        self.tray.update_tooltip(&build_tray_tooltip(
+            self.arbiter.user_hidden,
+            Some(&self.active_monitor),
+        ));
+        self.show_toast("Centered Top", now_ms);
+    }
+
+    fn cycle_monitor(&mut self, now_ms: u64) {
+        self.monitors = enumerate_monitors();
+        if self.monitors.len() <= 1 {
+            self.show_toast("Single Display", now_ms);
+            return;
+        }
+        let cur_idx = self
+            .monitors
+            .iter()
+            .position(|m| m.device_name == self.active_monitor.device_name)
+            .unwrap_or(0);
+        let next = self.monitors[(cur_idx + 1) % self.monitors.len()].clone();
+        self.cfg.monitor_device = Some(next.device_name.clone());
+        self.active_monitor = next;
+        self.reposition_host_to_dock(false);
+        self.save_cfg();
+        self.tray.update_tooltip(&build_tray_tooltip(
+            self.arbiter.user_hidden,
+            Some(&self.active_monitor),
+        ));
+        self.show_toast("Display Switched", now_ms);
+    }
+
+    fn handle_click_target(
+        &mut self,
+        target: HitTarget,
+        x_dip: f32,
+        now_ms: u64,
+        visual: IslandVisualState,
+        layout: &PillLayout,
+    ) {
+        if !matches!(target, HitTarget::NoteInputFocus | HitTarget::NoteAddSubmit) {
+            self.blur_note_input(true);
+        }
+
         match target {
             HitTarget::PillBody => {
                 if !self.arbiter.expanded {
-                    self.arbiter.toggle_expanded();
-                    if self.arbiter.active_tab == IslandTab::Devices {
+                    let (_, _, snap) = self.activity_snapshot();
+                    let tab = if self.arbiter.is_media_visible(&snap) {
+                        IslandTab::NowPlaying
+                    } else if matches!(
+                        snap.focus_phase,
+                        Some(FocusPhase::Running | FocusPhase::Paused)
+                    ) {
+                        IslandTab::Focus
+                    } else if snap.shelf_count > 0 {
+                        IslandTab::Shelf
+                    } else {
+                        IslandTab::Home
+                    };
+                    self.arbiter.expand_tab(tab);
+                    self.last_collapsed_click_expand_ms = now_ms;
+                    if tab == IslandTab::Devices {
+                        self.battery_poll_tick_ms = now_ms;
                         self.battery.trigger_refresh();
                     }
                 }
             }
             HitTarget::Tab(tab) => {
                 self.arbiter.active_tab = tab;
+                self.mixer_open = false;
                 if tab == IslandTab::Devices {
                     self.battery_poll_tick_ms = now_ms;
                     self.battery.trigger_refresh();
+                } else if tab == IslandTab::NowPlaying {
+                    self.audio.refresh_sessions();
+                    self.cached_app_sessions = self.audio.sessions_snapshot();
                 }
             }
             HitTarget::Collapse => self.arbiter.collapse(),
             HitTarget::HideOverlay => self.toggle_user_hidden(),
+            HitTarget::ScreenshotTrigger => self.trigger_screenshot(),
+            HitTarget::PinToggle => {
+                self.arbiter.pinned = !self.arbiter.pinned;
+                self.show_toast(
+                    if self.arbiter.pinned { "Pinned Open" } else { "Unpinned" },
+                    now_ms,
+                );
+            }
+            HitTarget::CycleMonitor => self.cycle_monitor(now_ms),
+            HitTarget::QuickApp(idx) => {
+                if let Some(entry) = self.cfg.quick_apps.get(idx).cloned() {
+                    if entry.kind == QuickAppKind::BuiltinScreenshot {
+                        self.trigger_screenshot();
+                    } else {
+                        match launch_quick_app(&entry) {
+                            Ok(()) => {
+                                self.arbiter.pinned = false;
+                                self.arbiter.collapse();
+                            }
+                            Err(err) => {
+                                log_line("WARN", &err);
+                                self.show_toast("Launch Failed", now_ms);
+                            }
+                        }
+                    }
+                }
+            }
+            HitTarget::DismissMedia => {
+                let key = self.media.snapshot().cover_key;
+                self.arbiter.dismiss_media(&key);
+                self.arbiter.pinned = false;
+                self.arbiter.collapse();
+                self.show_toast("Media Dismissed", now_ms);
+            }
+            HitTarget::DismissNotification => self.arbiter.dismiss_notification(),
             HitTarget::PrevTrack => self.media.send(MediaCommand::Previous),
             HitTarget::PlayPause => self.media.send(MediaCommand::TogglePlayPause),
             HitTarget::NextTrack => self.media.send(MediaCommand::Next),
-            HitTarget::SeekBar => self.apply_seek_at(x_dip),
+            HitTarget::SeekBar => self.apply_seek_at(x_dip, layout),
+            HitTarget::ToggleMixer => {
+                self.mixer_open = !self.mixer_open;
+                if self.mixer_open {
+                    self.audio.refresh_sessions();
+                    self.cached_app_sessions = self.audio.sessions_snapshot();
+                }
+            }
+            HitTarget::AppVolMute(idx) => {
+                if let Some(s) = self.cached_app_sessions.get(idx as usize) {
+                    let pid = s.pid;
+                    self.audio.toggle_app_mute(pid);
+                    self.audio.refresh_sessions();
+                    self.cached_app_sessions = self.audio.sessions_snapshot();
+                }
+            }
+            HitTarget::AppVolSlider(idx) => {
+                self.apply_app_volume_at(idx as usize, x_dip, layout);
+            }
             HitTarget::VolumeMute => self.audio.toggle_mute(),
-            HitTarget::VolumeBar => self.apply_volume_at(x_dip),
+            HitTarget::VolumeBar => self.apply_volume_at(x_dip, visual, layout),
             HitTarget::RefreshDevices => {
                 self.battery_poll_tick_ms = now_ms;
                 self.battery.trigger_refresh();
+                self.show_toast("Scanning...", now_ms);
+            }
+            HitTarget::TimerModeToggle => {
+                let mode = if let Some(pill) = layout.rects.first()
+                    && x_dip < pill.left + 331.0
+                {
+                    TimerMode::Countdown
+                } else {
+                    TimerMode::Stopwatch
+                };
+                if mode != self.focus.mode {
+                    self.focus.set_mode(mode);
+                } else {
+                    let toggled = if self.focus.mode == TimerMode::Countdown {
+                        TimerMode::Stopwatch
+                    } else {
+                        TimerMode::Countdown
+                    };
+                    self.focus.set_mode(toggled);
+                }
+            }
+            HitTarget::TimerAdjust(delta) => {
+                self.focus.adjust_minutes(delta);
+                self.save_cfg();
             }
             HitTarget::TimerToggle => self.focus.toggle(now_ms),
             HitTarget::TimerReset => self.focus.reset(),
             HitTarget::TimerPreset(mins) => {
+                self.focus.set_mode(TimerMode::Countdown);
                 self.focus.set_minutes(mins);
                 self.save_cfg();
             }
@@ -452,7 +1197,76 @@ impl AppController {
                 self.shelf.clear();
                 self.save_cfg();
             }
+            HitTarget::NoteInputFocus => self.focus_note_input(),
+            HitTarget::NoteAddSubmit => {
+                if self.note_draft.trim().is_empty() {
+                    self.focus_note_input();
+                } else {
+                    self.submit_note_draft(now_ms);
+                }
+            }
+            HitTarget::NoteToggle(idx) => {
+                if let Some(id) = self.notes.items.get(idx).map(|n| n.id)
+                    && self.notes.toggle_done(id)
+                {
+                    self.save_notes_disk();
+                }
+            }
+            HitTarget::NoteDelete(idx) => {
+                if let Some(id) = self.notes.items.get(idx).map(|n| n.id)
+                    && self.notes.remove(id)
+                {
+                    self.save_notes_disk();
+                }
+            }
+            HitTarget::ClipCopy(idx) => {
+                if let Some(entry) = self.clipboard.entries().get(idx).cloned()
+                    && write_clipboard_text(self.hwnd, &entry.text)
+                {
+                    self.show_toast("Copied!", now_ms);
+                }
+            }
+            HitTarget::ClipClear => {
+                self.clipboard.clear();
+                self.show_toast("History Cleared", now_ms);
+            }
+            HitTarget::SetDock(idx) => {
+                self.cfg.dock_position = match idx {
+                    1 => DockPosition::Left,
+                    2 => DockPosition::Right,
+                    3 => DockPosition::Bottom,
+                    _ => DockPosition::TopCenter,
+                };
+                self.reposition_host_to_dock(false);
+                self.save_cfg();
+            }
+            HitTarget::ResetPosition => self.reset_position_to_top_center(now_ms),
+            HitTarget::ToggleDragLock => {
+                self.cfg.drag_locked = !self.cfg.drag_locked;
+                self.save_cfg();
+            }
+            HitTarget::ToggleIdleClock => {
+                self.cfg.idle_show_clock = !self.cfg.idle_show_clock;
+                self.save_cfg();
+            }
+            HitTarget::ToggleIdleSeconds => {
+                self.cfg.idle_show_seconds = !self.cfg.idle_show_seconds;
+                self.save_cfg();
+            }
+            HitTarget::ToggleAutoHide => {
+                self.cfg.auto_hide_fullscreen = !self.cfg.auto_hide_fullscreen;
+                self.refresh_gamemode();
+                self.save_cfg();
+            }
+            HitTarget::ToggleAutostart => {
+                let next = !is_autostart_enabled();
+                if let Err(err) = set_autostart_enabled(next) {
+                    log_line("WARN", &err);
+                }
+                self.autostart_enabled = is_autostart_enabled();
+            }
         }
+        self.dirty = true;
     }
 
     fn menu_snapshot(&self) -> MenuSnapshot {
@@ -460,6 +1274,8 @@ impl AppController {
             user_hidden: self.arbiter.user_hidden,
             expanded: self.arbiter.expanded,
             idle_show_clock: self.cfg.idle_show_clock,
+            drag_locked: self.cfg.drag_locked,
+            auto_hide_fullscreen: self.cfg.auto_hide_fullscreen,
             monitors: self.monitors.clone(),
             active_device: self.active_monitor.device_name.clone(),
         }
@@ -469,26 +1285,40 @@ impl AppController {
         if cmd == 0 {
             return;
         }
+        let now_ms = self.clock.now_ms();
         if cmd == CMD_TOGGLE_HIDE {
             self.toggle_user_hidden();
         } else if cmd == CMD_TOGGLE_EXPAND {
             self.arbiter.user_hidden = false;
             self.arbiter.toggle_expanded();
-            if self.arbiter.active_tab == IslandTab::Devices {
+            if self.arbiter.expanded && self.arbiter.active_tab == IslandTab::Devices {
                 self.battery.trigger_refresh();
             }
+        } else if cmd == CMD_SCREENSHOT {
+            self.trigger_screenshot();
         } else if cmd == CMD_TOGGLE_CLOCK {
             self.cfg.idle_show_clock = !self.cfg.idle_show_clock;
+            self.save_cfg();
+        } else if cmd == CMD_TOGGLE_LOCK {
+            self.cfg.drag_locked = !self.cfg.drag_locked;
+            self.save_cfg();
+        } else if cmd == CMD_RESET_POS {
+            self.reset_position_to_top_center(now_ms);
+        } else if cmd == CMD_TOGGLE_GAMEMODE {
+            self.cfg.auto_hide_fullscreen = !self.cfg.auto_hide_fullscreen;
+            self.refresh_gamemode();
             self.save_cfg();
         } else if cmd == CMD_TOGGLE_AUTOSTART {
             let next = !is_autostart_enabled();
             if let Err(err) = set_autostart_enabled(next) {
                 log_line("WARN", &err);
             }
+            self.autostart_enabled = is_autostart_enabled();
         } else if cmd == CMD_EXIT {
             unsafe {
                 PostQuitMessage(0);
             }
+            return;
         } else if cmd >= CMD_MONITOR_BASE {
             let idx = (cmd - CMD_MONITOR_BASE) as usize;
             if let Some(m) = self.monitors.get(idx).cloned() {
@@ -501,41 +1331,299 @@ impl AppController {
                 ));
             }
         }
-        self.render_now();
+        self.dirty = true;
+        self.on_frame_tick();
+    }
+
+    fn update_pill_drag(&mut self) {
+        let Some(ref mut drag) = self.pill_drag else {
+            return;
+        };
+        let mut pt = POINT::default();
+        if unsafe { GetCursorPos(&mut pt) }.is_err() {
+            return;
+        }
+        if !drag.active_dragging {
+            let dx = (pt.x - drag.start_cursor_px[0]) as f32;
+            let dy = (pt.y - drag.start_cursor_px[1]) as f32;
+            if dx.hypot(dy) < 6.0 {
+                return;
+            }
+            drag.active_dragging = true;
+            self.arbiter.hover_since_ms = None;
+        }
+
+        let target_wx = pt.x - drag.grab_from_host_px[0];
+        let target_wy = pt.y - drag.grab_from_host_px[1];
+        let pill_cx_px = target_wx + drag.pill_local_center_px[0];
+        let pill_cy_px = target_wy + drag.pill_local_center_px[1];
+
+        if let Some(mon) = select_monitor_at_point(&self.monitors, [pt.x, pt.y]).cloned()
+            && mon.device_name != self.active_monitor.device_name
+        {
+            let old_dpi = self.active_monitor.dpi;
+            self.active_monitor = mon;
+            let new_scale = self.active_monitor.scale();
+            if self.active_monitor.dpi != old_dpi {
+                let w_px = (HOST_W_DIP * new_scale).round().max(1.0) as i32;
+                let h_px = (HOST_H_DIP * new_scale).round().max(1.0) as i32;
+                self.win_bounds_px[2] = w_px;
+                self.win_bounds_px[3] = h_px;
+                unsafe {
+                    let _ = SetWindowPos(
+                        self.hwnd,
+                        Some(HWND_TOPMOST),
+                        target_wx,
+                        target_wy,
+                        w_px,
+                        h_px,
+                        SWP_NOACTIVATE | SWP_NOZORDER,
+                    );
+                }
+                let _ = self
+                    .renderer
+                    .resize(w_px as u32, h_px as u32, self.active_monitor.dpi);
+            }
+            self.frame_period_100ns = refresh_hz_to_period_100ns(query_monitor_refresh_hz(
+                &self.active_monitor.device_name,
+            ));
+        }
+
+        self.win_bounds_px[0] = target_wx;
+        self.win_bounds_px[1] = target_wy;
+        unsafe {
+            let _ = SetWindowPos(
+                self.hwnd,
+                Some(HWND_TOPMOST),
+                target_wx,
+                target_wy,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER,
+            );
+        }
+
+        let candidate = snap_dock_from_center([pill_cx_px, pill_cy_px], &self.active_monitor);
+        self.drag_snap_preview = match candidate {
+            DockPosition::Custom { .. } => None,
+            edge => Some(edge),
+        };
+        self.dirty = true;
+    }
+
+    fn finish_pill_drag(&mut self, now_ms: u64) {
+        let Some(drag) = self.pill_drag.take() else {
+            return;
+        };
+        self.drag_snap_preview = None;
+        if !drag.active_dragging {
+            let (_, _, snap) = self.activity_snapshot();
+            let (visual, layout) = self.current_visual_and_layout(now_ms, &snap);
+            if !self.arbiter.expanded {
+                self.handle_click_target(HitTarget::PillBody, 0.0, now_ms, visual, &layout);
+            }
+            return;
+        }
+        let pill_cx_px = self.win_bounds_px[0] + drag.pill_local_center_px[0];
+        let pill_cy_px = self.win_bounds_px[1] + drag.pill_local_center_px[1];
+        let final_dock = snap_dock_from_center([pill_cx_px, pill_cy_px], &self.active_monitor);
+        self.cfg.dock_position = final_dock;
+        self.cfg.monitor_device = Some(self.active_monitor.device_name.clone());
+        self.reposition_host_to_dock(true);
+        self.save_cfg();
+        self.tray.update_tooltip(&build_tray_tooltip(
+            self.arbiter.user_hidden,
+            Some(&self.active_monitor),
+        ));
+        self.dirty = true;
     }
 
     fn handle_message(&mut self, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<DeferredModal> {
         match msg {
-            WM_TIMER if wparam.0 == TIMER_FRAME => self.render_now(),
+            WM_TIMER if wparam.0 == TIMER_SLOW => self.on_frame_tick(),
             WM_APP_SENSOR => {
+                let now_ms = self.clock.now_ms();
                 match wparam.0 {
                     SENSOR_GAMEMODE => self.refresh_gamemode(),
-                    SENSOR_AUDIO => self.arbiter.on_volume_event(unsafe { GetTickCount64() }),
+                    SENSOR_AUDIO => {
+                        self.arbiter.on_volume_event(now_ms);
+                        if self.mixer_open {
+                            self.cached_app_sessions = self.audio.sessions_snapshot();
+                        }
+                    }
+                    SENSOR_NOTIFICATION => {
+                        if let Some(notif) = self.notifications.latest_snapshot() {
+                            self.latest_notif = Some(notif);
+                            self.arbiter.on_notification_event(now_ms);
+                        }
+                    }
                     SENSOR_MEDIA | SENSOR_BATTERY => {}
                     _ => {}
                 }
-                self.render_now();
+                self.dirty = true;
+                self.on_frame_tick();
             }
-            WM_APP_CLICK_OUTSIDE => {
-                if self.arbiter.expanded {
-                    self.arbiter.collapse();
-                    self.render_now();
+            WM_APP_SCREENSHOT_DONE => {
+                self.hidden_for_screenshot = false;
+                let now_ms = self.clock.now_ms();
+                match take_last_screenshot_result() {
+                    Some(Ok(Some(png_path))) => {
+                        if self.shelf.add_paths(vec![png_path]) > 0 {
+                            self.save_cfg();
+                        }
+                        self.arbiter.user_hidden = false;
+                        self.arbiter.expand_tab(IslandTab::Shelf);
+                        self.show_toast("Captured to Clipboard!", now_ms);
+                    }
+                    Some(Ok(None)) => {}
+                    Some(Err(err)) => {
+                        log_line("WARN", &err);
+                        self.show_toast("Capture Failed", now_ms);
+                    }
+                    None => {}
+                }
+                self.dirty = true;
+                self.on_frame_tick();
+            }
+            WM_CLIPBOARDUPDATE => {
+                if let Some(txt) = read_clipboard_text_if_allowed(self.hwnd)
+                    && self.clipboard.push_text(&txt)
+                {
+                    self.dirty = true;
+                    self.on_frame_tick();
                 }
             }
-            WM_HOTKEY if wparam.0 as i32 == HOTKEY_TOGGLE_HIDE => {
-                self.toggle_user_hidden();
-                self.render_now();
+            WM_APP_CLICK_OUTSIDE => {
+                self.blur_note_input(true);
+                if self.arbiter.expanded {
+                    self.arbiter.collapse();
+                    self.dirty = true;
+                    self.on_frame_tick();
+                }
+            }
+            WM_KILLFOCUS => {
+                if self.note_input_focused {
+                    self.blur_note_input(false);
+                    self.on_frame_tick();
+                }
+            }
+            WM_ACTIVATE => {
+                let state = (wparam.0 & 0xFFFF) as u32;
+                if state == WA_INACTIVE && self.note_input_focused {
+                    self.blur_note_input(false);
+                    self.on_frame_tick();
+                }
+            }
+            WM_KEYDOWN if self.note_input_focused => {
+                let vk = (wparam.0 & 0xFFFF) as u16;
+                let now_ms = self.clock.now_ms();
+                if vk == VK_ESCAPE.0 {
+                    self.blur_note_input(true);
+                    self.on_frame_tick();
+                } else if vk == VK_RETURN.0 {
+                    self.submit_note_draft(now_ms);
+                    self.on_frame_tick();
+                } else if vk == VK_BACK.0 {
+                    self.note_draft.pop();
+                    self.dirty = true;
+                    self.on_frame_tick();
+                } else if vk == b'V' as u16 && unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0 {
+                    if let Some(clip) = read_clipboard_text_if_allowed(self.hwnd) {
+                        let clean: String = clip.split_whitespace().collect::<Vec<_>>().join(" ");
+                        for ch in clean.chars().take(120usize.saturating_sub(self.note_draft.chars().count())) {
+                            self.note_draft.push(ch);
+                        }
+                        self.dirty = true;
+                        self.on_frame_tick();
+                    }
+                }
+            }
+            WM_CHAR if self.note_input_focused => {
+                if let Some(ch) = char::from_u32(wparam.0 as u32)
+                    && !ch.is_control()
+                    && self.note_draft.chars().count() < 120
+                {
+                    self.note_draft.push(ch);
+                    self.dirty = true;
+                    self.on_frame_tick();
+                }
+            }
+            WM_HOTKEY => {
+                let id = wparam.0 as i32;
+                if id == HOTKEY_TOGGLE_HIDE {
+                    self.toggle_user_hidden();
+                    self.on_frame_tick();
+                } else if id == HOTKEY_SCREENSHOT {
+                    self.trigger_screenshot();
+                    self.on_frame_tick();
+                }
             }
             WM_DISPLAYCHANGE | WM_DPICHANGED => {
                 self.refresh_monitors();
                 self.refresh_gamemode();
-                self.render_now();
+                self.dirty = true;
+                self.on_frame_tick();
+            }
+            WM_MOUSEWHEEL => {
+                let delta = ((wparam.0 >> 16) as i16) as f32;
+                let steps = delta / 120.0;
+                let now_ms = self.clock.now_ms();
+                let (_, _, snap) = self.activity_snapshot();
+                let (visual, layout) = self.current_visual_and_layout(now_ms, &snap);
+                let mut cur_pt = POINT::default();
+                let (xd, yd) = if unsafe { GetCursorPos(&mut cur_pt) }.is_ok() {
+                    let s = self.active_monitor.scale().max(0.5);
+                    (
+                        (cur_pt.x - self.win_bounds_px[0]) as f32 / s,
+                        (cur_pt.y - self.win_bounds_px[1]) as f32 / s,
+                    )
+                } else {
+                    (0.0, 0.0)
+                };
+                let target = hit_test(
+                    xd,
+                    yd,
+                    visual,
+                    &layout,
+                    self.arbiter.active_tab,
+                    snap.shelf_count,
+                    self.cfg.quick_apps.len(),
+                    self.notes.items.len(),
+                    self.clipboard.entries().len(),
+                    self.mixer_open,
+                    self.cached_app_sessions.len(),
+                    self.arbiter.vol_expand_spring.value,
+                );
+                if matches!(target, Some(HitTarget::AppVolSlider(_)))
+                    && let Some(HitTarget::AppVolSlider(idx)) = target
+                    && let Some(sess) = self.cached_app_sessions.get(idx as usize).cloned()
+                {
+                    let next = ((sess.volume_pct as f32) / 100.0 + steps * 0.05).clamp(0.0, 1.0);
+                    self.audio.set_app_volume(sess.pid, next);
+                    if let Some(s) = self.cached_app_sessions.get_mut(idx as usize) {
+                        s.volume_pct = (next * 100.0).round() as u8;
+                    }
+                    self.dirty = true;
+                    self.on_frame_tick();
+                } else if visual != IslandVisualState::Expanded
+                    || self.arbiter.active_tab == IslandTab::NowPlaying
+                    || matches!(target, Some(HitTarget::VolumeMute | HitTarget::VolumeBar))
+                {
+                    let cur = (self.audio.snapshot().volume_pct as f32) / 100.0;
+                    let next = (cur + steps * 0.04).clamp(0.0, 1.0);
+                    self.audio.set_volume_scalar(next);
+                    if visual != IslandVisualState::Expanded {
+                        self.arbiter.on_volume_event(now_ms);
+                    }
+                    self.dirty = true;
+                    self.on_frame_tick();
+                }
             }
             WM_MOUSEMOVE => {
-                let now_ms = unsafe { GetTickCount64() };
+                let now_ms = self.clock.now_ms();
                 if !self.hover_tracking {
                     let mut tme = TRACKMOUSEEVENT {
-                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
                         dwFlags: TME_LEAVE,
                         hwndTrack: self.hwnd,
                         dwHoverTime: 0,
@@ -545,6 +1633,12 @@ impl AppController {
                     }
                     self.hover_tracking = true;
                     self.arbiter.on_pointer_enter(now_ms);
+                    self.dirty = true;
+                }
+                if self.pill_drag.is_some() {
+                    self.update_pill_drag();
+                    self.on_frame_tick();
+                    return None;
                 }
                 let (xd, yd) = pointer_dip(lparam, self.active_monitor.scale());
                 if let Some((idx, sx, sy)) = self.pressed_shelf_drag
@@ -556,19 +1650,51 @@ impl AppController {
                     }
                     return None;
                 }
+
+                let (_, _, snap) = self.activity_snapshot();
+                let (visual, layout) = self.current_visual_and_layout(now_ms, &snap);
                 if self.drag_seek {
-                    self.apply_seek_at(xd);
+                    self.apply_seek_at(xd, &layout);
+                    self.dirty = true;
                 }
                 if self.drag_volume {
-                    self.apply_volume_at(xd);
+                    self.apply_volume_at(xd, visual, &layout);
+                    self.dirty = true;
                 }
-                let (_, _, snap) = self.activity_snapshot();
-                let visual = self.arbiter.effective_state(now_ms, snap);
-                let layout = compute_pill_layout(visual, self.arbiter.expand_spring.value, self.arbiter.split_spring.value, HOST_W_DIP);
-                let new_hover = hit_test(xd, yd, visual, &layout, self.arbiter.active_tab, snap.shelf_count);
-                if new_hover != self.hover_target || self.arbiter.hover_since_ms.is_some() {
+                if let Some(app_idx) = self.drag_app_vol_idx {
+                    self.apply_app_volume_at(app_idx, xd, &layout);
+                    self.dirty = true;
+                }
+
+                let new_hover = hit_test(
+                    xd,
+                    yd,
+                    visual,
+                    &layout,
+                    self.arbiter.active_tab,
+                    snap.shelf_count,
+                    self.cfg.quick_apps.len(),
+                    self.notes.items.len(),
+                    self.clipboard.entries().len(),
+                    self.mixer_open,
+                    self.cached_app_sessions.len(),
+                    self.arbiter.vol_expand_spring.value,
+                );
+                let over_vol_capsule = visual == IslandVisualState::Expanded
+                    && self.arbiter.active_tab == IslandTab::NowPlaying
+                    && !self.mixer_open
+                    && (matches!(new_hover, Some(HitTarget::VolumeMute | HitTarget::VolumeBar))
+                        || self.drag_volume);
+                if over_vol_capsule != self.arbiter.volume_hovered {
+                    self.arbiter.volume_hovered = over_vol_capsule;
+                    self.dirty = true;
+                }
+                if new_hover != self.hover_target {
                     self.hover_target = new_hover;
-                    self.render_now();
+                    self.dirty = true;
+                }
+                if self.dirty || self.arbiter.hover_since_ms.is_some() {
+                    self.on_frame_tick();
                 }
             }
             WM_MOUSELEAVE => {
@@ -576,61 +1702,176 @@ impl AppController {
                 self.hover_target = None;
                 self.drag_seek = false;
                 self.drag_volume = false;
+                self.drag_app_vol_idx = None;
                 self.pressed_shelf_drag = None;
                 self.arbiter.on_pointer_leave();
-                self.render_now();
+                self.dirty = true;
+                self.on_frame_tick();
             }
-            WM_LBUTTONDOWN => {
-                let now_ms = unsafe { GetTickCount64() };
+            WM_LBUTTONDBLCLK => {
+                let now_ms = self.clock.now_ms();
                 let (xd, yd) = pointer_dip(lparam, self.active_monitor.scale());
                 let (_, _, snap) = self.activity_snapshot();
-                let visual = self.arbiter.effective_state(now_ms, snap);
-                let layout = compute_pill_layout(visual, self.arbiter.expand_spring.value, self.arbiter.split_spring.value, HOST_W_DIP);
-                if let Some(target) = hit_test(xd, yd, visual, &layout, self.arbiter.active_tab, snap.shelf_count) {
-                    match target {
-                        HitTarget::SeekBar => self.drag_seek = true,
-                        HitTarget::VolumeBar => self.drag_volume = true,
-                        HitTarget::ShelfOpen(idx) => self.pressed_shelf_drag = Some((idx, xd, yd)),
-                        _ => {}
+                let (visual, layout) = self.current_visual_and_layout(now_ms, &snap);
+                let target = hit_test(
+                    xd,
+                    yd,
+                    visual,
+                    &layout,
+                    self.arbiter.active_tab,
+                    snap.shelf_count,
+                    self.cfg.quick_apps.len(),
+                    self.notes.items.len(),
+                    self.clipboard.entries().len(),
+                    self.mixer_open,
+                    self.cached_app_sessions.len(),
+                    self.arbiter.vol_expand_spring.value,
+                );
+                if !self.cfg.drag_locked
+                    && (matches!(target, Some(HitTarget::PillBody))
+                        || now_ms.saturating_sub(self.last_collapsed_click_expand_ms) <= 650)
+                {
+                    if now_ms.saturating_sub(self.last_collapsed_click_expand_ms) <= 650 {
+                        self.arbiter.pinned = false;
+                        self.arbiter.collapse();
                     }
-                    if !matches!(target, HitTarget::ShelfOpen(_)) {
-                        self.handle_click_target(target, xd, now_ms);
-                        self.render_now();
+                    self.reset_position_to_top_center(now_ms);
+                    self.on_frame_tick();
+                }
+            }
+            WM_LBUTTONDOWN => {
+                let now_ms = self.clock.now_ms();
+                let (xd, yd) = pointer_dip(lparam, self.active_monitor.scale());
+                let (_, _, snap) = self.activity_snapshot();
+                let (visual, layout) = self.current_visual_and_layout(now_ms, &snap);
+                if let Some(target) = hit_test(
+                    xd,
+                    yd,
+                    visual,
+                    &layout,
+                    self.arbiter.active_tab,
+                    snap.shelf_count,
+                    self.cfg.quick_apps.len(),
+                    self.notes.items.len(),
+                    self.clipboard.entries().len(),
+                    self.mixer_open,
+                    self.cached_app_sessions.len(),
+                    self.arbiter.vol_expand_spring.value,
+                ) {
+                    match target {
+                        HitTarget::PillBody => {
+                            if !self.cfg.drag_locked
+                                && let Some(pill) = layout.rects.first()
+                            {
+                                let mut pt = POINT::default();
+                                if unsafe { GetCursorPos(&mut pt) }.is_ok() {
+                                    let s = self.active_monitor.scale();
+                                    let pcx = (pill.center_x() * s).round() as i32;
+                                    let pcy = (pill.center_y() * s).round() as i32;
+                                    self.pill_drag = Some(PillDragState {
+                                        start_cursor_px: [pt.x, pt.y],
+                                        grab_from_host_px: [
+                                            pt.x - self.win_bounds_px[0],
+                                            pt.y - self.win_bounds_px[1],
+                                        ],
+                                        pill_local_center_px: [pcx, pcy],
+                                        frozen_dock: self.cfg.dock_position,
+                                        active_dragging: false,
+                                    });
+                                    unsafe {
+                                        let _ = SetCapture(self.hwnd);
+                                    }
+                                    return None;
+                                }
+                            }
+                            self.handle_click_target(target, xd, now_ms, visual, &layout);
+                            self.on_frame_tick();
+                        }
+                        HitTarget::SeekBar => {
+                            self.drag_seek = true;
+                            unsafe {
+                                let _ = SetCapture(self.hwnd);
+                            }
+                            self.handle_click_target(target, xd, now_ms, visual, &layout);
+                            self.on_frame_tick();
+                        }
+                        HitTarget::VolumeBar => {
+                            self.drag_volume = true;
+                            unsafe {
+                                let _ = SetCapture(self.hwnd);
+                            }
+                            self.handle_click_target(target, xd, now_ms, visual, &layout);
+                            self.on_frame_tick();
+                        }
+                        HitTarget::AppVolSlider(idx) => {
+                            self.drag_app_vol_idx = Some(idx as usize);
+                            unsafe {
+                                let _ = SetCapture(self.hwnd);
+                            }
+                            self.handle_click_target(target, xd, now_ms, visual, &layout);
+                            self.on_frame_tick();
+                        }
+                        HitTarget::ShelfOpen(idx) => {
+                            self.pressed_shelf_drag = Some((idx, xd, yd));
+                        }
+                        _ => {
+                            self.handle_click_target(target, xd, now_ms, visual, &layout);
+                            self.on_frame_tick();
+                        }
                     }
                 }
             }
             WM_LBUTTONUP => {
+                let was_captured = self.drag_seek
+                    || self.drag_volume
+                    || self.drag_app_vol_idx.is_some()
+                    || self.pill_drag.is_some();
                 self.drag_seek = false;
                 self.drag_volume = false;
-                if let Some((idx, _, _)) = self.pressed_shelf_drag.take() {
-                    let now_ms = unsafe { GetTickCount64() };
-                    self.handle_click_target(HitTarget::ShelfOpen(idx), 0.0, now_ms);
-                    self.render_now();
+                self.drag_app_vol_idx = None;
+                if was_captured {
+                    unsafe {
+                        let _ = ReleaseCapture();
+                    }
+                }
+                let now_ms = self.clock.now_ms();
+                if self.pill_drag.is_some() {
+                    self.finish_pill_drag(now_ms);
+                    self.on_frame_tick();
+                } else if let Some((idx, _, _)) = self.pressed_shelf_drag.take() {
+                    let (_, _, snap) = self.activity_snapshot();
+                    let (visual, layout) = self.current_visual_and_layout(now_ms, &snap);
+                    self.handle_click_target(HitTarget::ShelfOpen(idx), 0.0, now_ms, visual, &layout);
+                    self.on_frame_tick();
                 }
             }
             WM_RBUTTONUP => return Some(DeferredModal::OpenMenu(self.menu_snapshot())),
-            WM_DROPFILES => {
-                let hdrop = HDROP(wparam.0 as *mut _);
-                unsafe {
-                    let count = DragQueryFileW(hdrop, u32::MAX, None);
-                    let mut paths = Vec::with_capacity(count as usize);
-                    for i in 0..count {
-                        let needed = DragQueryFileW(hdrop, i, None);
-                        if needed > 0 && needed < 32768 {
-                            let mut buf = vec![0u16; (needed + 1) as usize];
-                            let written = DragQueryFileW(hdrop, i, Some(&mut buf));
-                            if written > 0 {
-                                paths.push(PathBuf::from(String::from_utf16_lossy(&buf[..written as usize])));
+            WM_DROPFILES | WM_APP_SHELF_DROP => {
+                if msg == WM_DROPFILES {
+                    let hdrop = HDROP(wparam.0 as *mut _);
+                    unsafe {
+                        let count = DragQueryFileW(hdrop, u32::MAX, None);
+                        let mut paths = Vec::with_capacity(count as usize);
+                        for i in 0..count {
+                            let needed = DragQueryFileW(hdrop, i, None);
+                            if needed > 0 && needed < 32768 {
+                                let mut buf = vec![0u16; (needed + 1) as usize];
+                                let written = DragQueryFileW(hdrop, i, Some(&mut buf));
+                                if written > 0 {
+                                    paths.push(PathBuf::from(String::from_utf16_lossy(
+                                        &buf[..written as usize],
+                                    )));
+                                }
                             }
                         }
-                    }
-                    DragFinish(hdrop);
-                    if self.shelf.add_paths(paths) > 0 {
-                        self.save_cfg();
-                        self.arbiter.user_hidden = false;
-                        self.arbiter.expanded = true;
-                        self.arbiter.active_tab = IslandTab::Shelf;
-                        self.render_now();
+                        DragFinish(hdrop);
+                        if self.shelf.add_paths(paths) > 0 {
+                            self.save_cfg();
+                            self.arbiter.user_hidden = false;
+                            self.arbiter.expand_tab(IslandTab::Shelf);
+                            self.dirty = true;
+                            self.on_frame_tick();
+                        }
                     }
                 }
             }
@@ -640,7 +1881,7 @@ impl AppController {
                     return Some(DeferredModal::OpenMenu(self.menu_snapshot()));
                 } else if mouse_msg == WM_LBUTTONUP {
                     self.toggle_user_hidden();
-                    self.render_now();
+                    self.on_frame_tick();
                 }
             }
             _ => {}
@@ -682,13 +1923,12 @@ unsafe extern "system" fn wnd_proc(
 
     let modal = {
         let Ok(mut app) = cell.try_borrow_mut() else {
-            // Re-entrant nested message during modal TrackPopupMenuEx/DoDragDrop/ShowWindow safely defers to Windows.
             return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
         };
         app.handle_message(msg, wparam, lparam)
     };
 
-    // Execute modal nested Win32 loops strictly OUTSIDE RefCell borrow so re-entrant messages never alias `&mut`.
+    // Execute modal Win32 calls outside RefCell borrow so re-entrant messages never panic.
     match modal {
         Some(DeferredModal::OpenMenu(snap)) => {
             let cmd = show_context_menu(
@@ -696,6 +1936,8 @@ unsafe extern "system" fn wnd_proc(
                 snap.user_hidden,
                 snap.expanded,
                 snap.idle_show_clock,
+                snap.drag_locked,
+                snap.auto_hide_fullscreen,
                 is_autostart_enabled(),
                 &snap.monitors,
                 &snap.active_device,
@@ -716,17 +1958,24 @@ unsafe extern "system" fn wnd_proc(
         msg,
         WM_TIMER
             | WM_APP_SENSOR
+            | WM_APP_SCREENSHOT_DONE
             | WM_APP_CLICK_OUTSIDE
+            | WM_CLIPBOARDUPDATE
             | WM_HOTKEY
             | WM_DISPLAYCHANGE
             | WM_DPICHANGED
             | WM_MOUSEMOVE
             | WM_MOUSELEAVE
+            | WM_MOUSEWHEEL
+            | WM_LBUTTONDBLCLK
             | WM_LBUTTONDOWN
             | WM_LBUTTONUP
             | WM_RBUTTONUP
             | WM_DROPFILES
+            | WM_APP_SHELF_DROP
             | WM_APP_TRAY
+            | WM_KEYDOWN
+            | WM_CHAR
     ) {
         LRESULT(0)
     } else {
@@ -734,32 +1983,35 @@ unsafe extern "system" fn wnd_proc(
     }
 }
 
-/// Runs the production Pure Rust Direct2D + UpdateLayeredWindow overlay event loop until user exit.
+/// Runs the production Pure Rust tiny-skia + UpdateLayeredWindow overlay event loop until user exit.
 pub fn run_overlay_app() -> Result<(), String> {
     enable_per_monitor_dpi_v2();
 
     let data_dir = app_data_dir();
     if let Err(err) = crate::logging::init_logging(&data_dir.join("logs")) {
-        eprintln!("IslandDanik logging init failed: {}", err);
+        eprintln!("LightIsland logging init failed: {}", err);
     }
     let cfg_path = data_dir.join("settings.json");
-    let cfg = load_config(&cfg_path);
+    let legacy_cfg_path = legacy_app_data_dir().join("settings.json");
+    let cfg = load_config_with_migration(&cfg_path, &legacy_cfg_path);
+    let notes_path = notes_file_path(&data_dir);
+    let notes = load_notes(&notes_path);
 
     unsafe {
-        let raw_mutex = CreateMutexW(None, false, w!("Local\\IslandDanik_SingleInstance"))
+        let raw_mutex = CreateMutexW(None, false, w!("Local\\LightIsland_SingleInstance"))
             .map_err(|e| format!("CreateMutexW failed: {}", e))?;
         let _mutex_guard = HandleGuard(Some(raw_mutex));
         if GetLastError() == ERROR_ALREADY_EXISTS {
-            log_line("INFO", "another instance is already running, exiting");
+            log_line("INFO", "another Light Island instance is already running, exiting");
             return Ok(());
         }
 
         let _ole_guard = OleGuard(OleInitialize(None).is_ok());
         let hmod = GetModuleHandleW(None).map_err(|e| format!("GetModuleHandleW failed: {}", e))?;
-        let cls_name = w!("IslandDanikOverlay");
+        let cls_name = w!("LightIslandOverlay");
         let wc = WNDCLASSEXW {
-            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-            style: CS_HREDRAW | CS_VREDRAW,
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            style: CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS,
             lpfnWndProc: Some(wnd_proc),
             hInstance: hmod.into(),
             hIcon: load_app_icon(),
@@ -775,12 +2027,13 @@ pub fn run_overlay_app() -> Result<(), String> {
         let active_monitor = select_monitor(&monitors, cfg.monitor_device.as_deref())
             .cloned()
             .ok_or("no active monitors detected")?;
-        let bounds = active_monitor.overlay_bounds_px(HOST_W_DIP, HOST_H_DIP, TOP_MARGIN_DIP);
+        let bounds =
+            active_monitor.host_bounds_for_dock(cfg.dock_position, HOST_W_DIP, HOST_H_DIP);
 
         let hwnd = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
             cls_name,
-            w!("IslandDanik"),
+            w!("Light Island"),
             WS_POPUP,
             bounds[0],
             bounds[1],
@@ -793,24 +2046,39 @@ pub fn run_overlay_app() -> Result<(), String> {
         )
         .map_err(|e| format!("CreateWindowExW failed: {}", e))?;
 
-        let hotkey_ok = RegisterHotKey(
+        let hk1_ok = RegisterHotKey(
             Some(hwnd),
             HOTKEY_TOGGLE_HIDE,
             MOD_CONTROL | MOD_ALT,
             b'H' as u32,
         )
         .is_ok();
+        let hk2_ok = RegisterHotKey(
+            Some(hwnd),
+            HOTKEY_SCREENSHOT,
+            MOD_CONTROL | MOD_ALT,
+            b'X' as u32,
+        )
+        .is_ok();
         let _win_guard = WindowGuard {
             hwnd: Some(hwnd),
-            hotkey_id: hotkey_ok.then_some(HOTKEY_TOGGLE_HIDE),
+            hotkey_ids: [
+                hk1_ok.then_some(HOTKEY_TOGGLE_HIDE),
+                hk2_ok.then_some(HOTKEY_SCREENSHOT),
+            ],
         };
 
         let mut dummy_msg = MSG::default();
         let _ = PeekMessageW(&mut dummy_msg, None, 0, 0, PM_NOREMOVE);
         TASKBAR_CREATED_MSG.store(RegisterWindowMessageW(w!("TaskbarCreated")), Ordering::Relaxed);
         DragAcceptFiles(hwnd, true);
+        let clip_ok = AddClipboardFormatListener(hwnd).is_ok();
+        let _clip_guard = ClipboardListenerGuard(clip_ok.then_some(hwnd));
 
-        let renderer = Renderer::new(hwnd, bounds[2] as u32, bounds[3] as u32, active_monitor.dpi)?;
+        let mut renderer =
+            Renderer::new(hwnd, bounds[2] as u32, bounds[3] as u32, active_monitor.dpi)?;
+        renderer.register_app_icons(&cfg.quick_apps);
+
         let hwnd_raw = hwnd.0 as isize;
         let arbiter = Arbiter::new(cfg.user_hidden);
         let focus = FocusTimer::new(cfg.focus_minutes);
@@ -818,35 +2086,65 @@ pub fn run_overlay_app() -> Result<(), String> {
         let media = MediaMonitor::start(hwnd_raw);
         let audio = AudioMonitor::start(hwnd_raw);
         let battery = BatteryMonitor::start(hwnd_raw);
+        let notifications = NotificationMonitor::start(hwnd_raw);
         let tray = TrayIcon::add(hwnd, &build_tray_tooltip(cfg.user_hidden, Some(&active_monitor)));
         let fg_hook = ForegroundHook::install(hwnd_raw);
+        let frame_period_100ns =
+            refresh_hz_to_period_100ns(query_monitor_refresh_hz(&active_monitor.device_name));
+        let (init_hh_mm, init_ss, init_date, init_sec) = format_local_clock();
 
         let app_cell = Box::new(RefCell::new(AppController {
             hwnd,
             cfg,
             cfg_path,
+            notes,
+            notes_path,
+            clipboard: ClipboardHistory::default(),
             monitors,
             active_monitor,
             win_bounds_px: bounds,
+            frame_period_100ns,
             arbiter,
             focus,
             shelf,
             media,
             audio,
             battery,
+            notifications,
+            latest_notif: None,
+            cached_app_sessions: Vec::new(),
+            mixer_open: false,
+            autostart_enabled: is_autostart_enabled(),
             tray,
             _fg_hook: fg_hook,
             renderer,
-            last_tick_ms: GetTickCount64(),
+            clock: QpcClock::new(),
             hover_tracking: false,
             hover_target: None,
             pressed_shelf_drag: None,
+            pill_drag: None,
+            drag_snap_preview: None,
             drag_seek: false,
             drag_volume: false,
+            drag_app_vol_idx: None,
+            note_draft: String::new(),
+            note_input_focused: false,
+            prev_foreground_hwnd: None,
+            toast: None,
             outside_hook: None,
-            timer_ms: 0,
+            slow_timer_active: false,
             battery_poll_tick_ms: 0,
+            mixer_poll_tick_ms: 0,
             window_shown: false,
+            hidden_for_screenshot: false,
+            dirty: true,
+            last_drawn_sec: init_sec,
+            last_drawn_hh_mm: String::new(),
+            cached_hh_mm: init_hh_mm,
+            cached_ss: init_ss,
+            cached_date_label: init_date,
+            last_cursor_halfsec: 0,
+            last_collapsed_click_expand_ms: 0,
         }));
 
         let app_ptr = Box::into_raw(app_cell);
@@ -855,14 +2153,63 @@ pub fn run_overlay_app() -> Result<(), String> {
         {
             let mut app = (*app_ptr).borrow_mut();
             app.refresh_gamemode();
-            app.render_now();
+            app.on_frame_tick();
         }
-        log_line("INFO", "IslandDanik overlay initialized cleanly");
+        log_line("INFO", "Light Island v2.0 initialized cleanly");
+
+        let hi_timer = CreateWaitableTimerExW(
+            None,
+            None,
+            CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+            TIMER_ALL_ACCESS.0,
+        )
+        .ok();
+        let _hi_guard = HandleGuard(hi_timer);
 
         let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
-            let _ = TranslateMessage(&msg);
-            DispatchMessageW(&msg);
+        'msg_loop: loop {
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                if msg.message == WM_QUIT {
+                    break 'msg_loop;
+                }
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+
+            let wait_params = if let Ok(app) = (*app_ptr).try_borrow() {
+                let now_ms = app.clock.now_ms();
+                if app.needs_high_rate_tick(now_ms) {
+                    Some(app.frame_period_100ns)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
+            if let (Some(ht), Some(period_100ns)) = (hi_timer, wait_params) {
+                let due: i64 = -period_100ns;
+                let _ = SetWaitableTimer(ht, &due, 0, None, None, false);
+                let handles = [ht];
+                let wait_res = MsgWaitForMultipleObjectsEx(
+                    Some(&handles),
+                    u32::MAX,
+                    QS_ALLINPUT,
+                    MWMO_INPUTAVAILABLE,
+                );
+                if wait_res == WAIT_OBJECT_0
+                    && let Ok(mut app) = (*app_ptr).try_borrow_mut()
+                {
+                    app.on_frame_tick();
+                }
+            } else {
+                let _ = MsgWaitForMultipleObjectsEx(
+                    None,
+                    u32::MAX,
+                    QS_ALLINPUT,
+                    MWMO_INPUTAVAILABLE,
+                );
+            }
         }
 
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
@@ -884,5 +2231,40 @@ mod tests {
         assert_eq!(rgns.len(), 2);
         let gap_px = rgns[1][0] - rgns[0][2];
         assert_eq!(gap_px, 15, "12 DIP gap at 1.25x scale must leave 15px click-through gap");
+    }
+
+    #[test]
+    fn refresh_hz_maps_cleanly_for_144hz_and_invalid_values() {
+        assert_eq!(refresh_hz_to_period_100ns(144), 69_444);
+        assert_eq!(refresh_hz_to_period_100ns(60), 166_667);
+        assert_eq!(refresh_hz_to_period_100ns(0), 69_444);
+    }
+
+    #[test]
+    fn volume_slider_mapping_handles_both_hud_and_expanded_capsule() {
+        let hud_layout = compute_pill_layout(IslandVisualState::VolumeHud, 0.0, 0.0, HOST_W_DIP);
+        let p = hud_layout.rects[0];
+        let v_mid = volume_scalar_from_hit(
+            p.left + 44.0 + (p.width() - 92.0) * 0.5,
+            IslandVisualState::VolumeHud,
+            &hud_layout,
+            false,
+            0.0,
+        )
+        .unwrap();
+        assert!((v_mid - 0.5).abs() < 0.02);
+
+        let exp_layout = compute_pill_layout(IslandVisualState::Expanded, 1.0, 0.0, HOST_W_DIP);
+        let ep = exp_layout.rects[0];
+        let cap_x = ep.left + 450.0 - 138.0;
+        let v_exp = volume_scalar_from_hit(
+            cap_x + 38.0 + (138.0 - 48.0),
+            IslandVisualState::Expanded,
+            &exp_layout,
+            false,
+            1.0,
+        )
+        .unwrap();
+        assert!((v_exp - 1.0).abs() < 0.01);
     }
 }

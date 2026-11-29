@@ -28,9 +28,9 @@ pub const MAX_COVER_CACHE: usize = 5;
 pub const MAX_COVER_DIM: u32 = 128;
 
 const KNOWN_PLAYERS: &[&str] = &[
-    "spotify", "music", "yandex", "chrome", "msedge", "edge", "firefox", "opera", "brave",
-    "vivaldi", "vlc", "aimp", "foobar", "itunes", "deezer", "soundcloud", "vk", "zune",
-    "winamp", "musicbee", "tidal", "amazon", "youtube", "mpc", "potplayer", "telegram",
+    "spotifast", "zapfast", "spotify", "music", "yandex", "chrome", "msedge", "edge", "firefox",
+    "opera", "brave", "vivaldi", "vlc", "aimp", "foobar", "itunes", "deezer", "soundcloud", "vk",
+    "zune", "winamp", "musicbee", "tidal", "amazon", "youtube", "mpc", "potplayer", "telegram",
 ];
 
 struct ComGuard(bool);
@@ -468,14 +468,20 @@ impl WorkerState {
         let cover = if !c.title.is_empty() || !c.artist.is_empty() {
             if let Some(hit) = self.cover_cache.get_mut_promote(&cover_key) {
                 Some(hit.clone())
-            } else if let (Some(wic), Some(props)) = (self.wic.as_ref(), props_opt.as_ref()) {
-                let decoded = props
-                    .Thumbnail()
-                    .ok()
-                    .and_then(|tref| decode_thumbnail_wic(wic, &tref));
-                if let Some(art) = decoded {
-                    self.cover_cache.insert(cover_key.clone(), art.clone());
-                    Some(art)
+            } else if let Some(props) = props_opt.as_ref() {
+                if let Ok(tref) = props.Thumbnail() {
+                    if self.wic.is_none() {
+                        self.wic = unsafe {
+                            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
+                                .ok()
+                        };
+                    }
+                    if let Some(art) = self.wic.as_ref().and_then(|wic| decode_thumbnail_wic(wic, &tref)) {
+                        self.cover_cache.insert(cover_key.clone(), art.clone());
+                        Some(art)
+                    } else {
+                        None
+                    }
                 } else {
                     None
                 }
@@ -560,12 +566,19 @@ impl MediaMonitor {
             .spawn(move || {
                 // `_com` must outlive all COM/WinRT objects in this thread so Release runs prior to CoUninitialize().
                 let _com = ComGuard::init_mta();
-                let wic: Option<IWICImagingFactory> = unsafe {
-                    CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()
-                };
-                let manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
-                    .ok()
-                    .and_then(|op| op.join().ok());
+                let wic: Option<IWICImagingFactory> = None;
+                let mut manager = None;
+                for delay_ms in [0u64, 500, 1_000, 2_000, 4_000] {
+                    if delay_ms > 0 {
+                        std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                    }
+                    if let Ok(op) = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
+                        && let Ok(mgr) = op.join()
+                    {
+                        manager = Some(mgr);
+                        break;
+                    }
+                }
 
                 let dirty = Arc::new(AtomicBool::new(false));
                 let sessions_token = manager.as_ref().and_then(|mgr| {
@@ -687,5 +700,11 @@ mod tests {
         assert!(cache.get_mut_promote("k2").is_none());
         assert!(cache.get_mut_promote("k1").is_some());
         assert!(cache.get_mut_promote("k6").is_some());
+    }
+
+    #[test]
+    fn recognizes_spotifast_and_zapfast_as_known_players() {
+        assert!(is_known_player("spotifast.exe"));
+        assert!(is_known_player("ZapFast"));
     }
 }

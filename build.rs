@@ -22,12 +22,12 @@ fn find_windows_sdk_rc() -> Option<PathBuf> {
 }
 
 fn main() {
-    println!("cargo:rerun-if-changed=design-reference/icons/icon.ico");
+    println!("cargo:rerun-if-changed=assets/icons/icon.ico");
 
     let Ok(out_dir) = env::var("OUT_DIR").map(PathBuf::from) else {
         return;
     };
-    let ico_src = PathBuf::from("design-reference/icons/icon.ico");
+    let ico_src = PathBuf::from("assets/icons/icon.ico");
     if !ico_src.exists() {
         return;
     }

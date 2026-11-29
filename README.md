@@ -1,54 +1,88 @@
-# IslandDanik
+<p align="center">
+  <img src="assets/logo/light-island-app.svg" width="112" height="112" alt="Light Island logo" />
+</p>
 
-Pure-Rust Dynamic Island overlay for Windows 11 — **0.71 MB** single `.exe`, **< 10 MB** private RAM, **zero** Electron / WebView2 / PowerShell subprocesses, and exact Apple SF Hierarchical vector glyphs rendered via Direct2D + DirectWrite.
+<h1 align="center">Light Island</h1>
 
-## Why Pure Rust + Direct2D Layered Rendering?
+<p align="center">
+  Featherweight pure-Rust Dynamic Island &amp; productivity overlay for Windows 11.<br/>
+  <strong>1.19 MB</strong> single <code>.exe</code> &bull; <strong>~5.8–8.2 MB</strong> private RAM &bull; <strong>144 Hz</strong> spring physics &bull; <strong>Zero</strong> external runtime DLLs.
+</p>
 
-| Metric | Electron Island Bar | IslandDanik (Pure Rust) |
+---
+
+## Why Pure Rust + Direct `UpdateLayeredWindow`?
+
+| Metric | Electron / WebView2 Overlays | Light Island v2.0 (Pure Rust) |
 | :--- | :---: | :---: |
-| **Executable size** | ~188.8 MB (+ `.ps1` scripts) | **0.71 MB** (`741,888 B`) |
-| **Private RAM** | ~150–300+ MB | **~10.1–10.3 MB** (`PrivateMemorySize64`) |
-| **External DLL dependencies** | Chromium / Node / GPU UMDs | Windows system DLLs only |
-| **Focus safety** | Chromium window events | `WS_EX_NOACTIVATE` + `MA_NOACTIVATE` |
-| **Fullscreen games** | Overlay hooks | Auto-hides (`SW_HIDE`) on `QUNS_RUNNING_D3D_FULL_SCREEN` / borderless |
+| **Executable size** | ~150–200+ MB + helper scripts | **1.19 MB** (`1,248,768` bytes) |
+| **Private RAM** | ~150–350+ MB | **~5.8–6.7 MB** idle / **~8.2 MB** active (`PrivateMemorySize64`) |
+| **Idle CPU** | 1–5% background renderer | **0.0%** when hidden or Idle Clock (`MsgWaitForMultipleObjectsEx`) |
+| **Frame pacing** | Chromium vsync / IPC jitter | **1.94 ms** warm / **2.25 ms** transition (`< 6.94 ms` at 144 Hz) |
+| **Dependencies** | Chromium / Node / GPU UMDs | Windows system DLLs only (`0` third-party DLLs) |
+| **Focus safety** | Steals active game/editor focus | `WS_EX_NOACTIVATE` + `MA_NOACTIVATE` |
 
-By rendering with Direct2D (`ID2D1DCRenderTarget`) into a 32-bpp premultiplied BGRA DIB and pushing pixels through `UpdateLayeredWindow(ULW_ALPHA)`, IslandDanik keeps crisp `#000000` squircles, top specular rims, and seamless desktop click-through transparency without loading ~38 MB of GPU vendor user-mode driver DLLs.
+By rasterizing antialiased vectors directly into a pre-allocated 32-bpp premultiplied DIB with `tiny-skia` + in-memory `DirectWrite` (`Inter` Latin+Cyrillic subsets, zero disk writes) and pushing pixels through `UpdateLayeredWindow(ULW_ALPHA)`, Light Island keeps crisp squircles, top specular highlights, and true click-through alpha transparency without mapping ~38 MB of GPU vendor user-mode drivers (`nvwgf2umx.dll` / DirectComposition heaps) into memory.
 
-## Features (v1.0)
+---
 
-* **Media (`Now Playing`):** Event-driven WinRT `GlobalSystemMediaTransportControls` (`SMTC`) on a dedicated MTA thread with known-player priority (`spotify`, `yandex`, `chrome`, `brave`, `msedge`, `firefox`, `vlc`, `aimp`, `foobar`, `musicbee`), `VK_MEDIA_*` fallback, aspect-cropped rounded cover art (`WIC` <= 128x128 LRU cache), `H:MM:SS` / `LIVE` timestamps, and pink-to-violet live waveform bars.
-* **Master Volume (`Audio`):** Core Audio `IAudioEndpointVolumeCallback` + `IMMNotificationClient` auto-rebind on default output device changes, transient `VolumeHud` capsule, scroll wheel `+/- 4%`, click mute toggle.
-* **Wireless & Gamepad Batteries (`Devices`):** SetupAPI Bluetooth battery property (`{104EA319-6EE2-4701-BD47-8DDBF425BBE5}, 2`) with `ContainerId` deduplication, `XInput` 4-step mapping (`OnceLock`), and Apple Watch-style colored battery rings (`#30D158` / `#FFD60A` / `#FF453A`).
-* **Focus Timer & Split Pill (`Focus`):** `15m` / `25m` / `45m` presets + `+/- 1m` fine adjustments; collapses into a `Split` dual-pill (`12` DIP transparent click-through gap) alongside live media.
-* **File Shelf (`Shelf`):** Lightweight drag-and-drop shelf (`WM_DROPFILES`), single-click shell launch, and native OLE `DoDragDrop` (`CF_HDROP`) drag-out into any Windows app.
-* **System Tray, Multi-Monitor & Hotkey:** `Shell_NotifyIconW` tray menu (Show/Hide, Monitor selector, Launch at startup via `HKCU\...\Run`, Open Logs, Exit) plus global `Ctrl+Alt+H` toggle.
-* **Typography & Vector Icons:** Uses local `SF Pro Display` / `SF Pro Text` when installed or falls back in-memory (`0` disk writes) to bundled `Inter` Latin+Cyrillic subsets (`SIL OFL 1.1`) with DirectWrite OpenType `tnum`, `cv02`, `cv03`, `cv04`, `cv11`, plus all 16 recovered SF Hierarchical SVGs in [design-reference/svg/](design-reference/svg/play.svg).
+## Features (v2.0)
 
-## Architecture & Docs
+* **Home &amp; Quick Apps (`Home`):** Clean digital clock (`HH:MM` + seconds in expanded view) alongside a 2&times;4 quick-launch grid (`Everything`, `Google`, `Gemini`, `ChatGPT`, `ZapFast`, `Spotifast`, `Task Mgr`, `Capture`) using native system/app icons (`PrivateExtractIconsW` / `ExtractIconExW`).
+* **Media &amp; Dismiss to Clock (`Media`):** Event-driven WinRT `GlobalSystemMediaTransportControls` (`SMTC`) prioritizing `Spotifast`, `ZapFast`, `Spotify`, `Yandex`, `Brave`, `Chrome`, `Edge`, `Firefox`, `VLC`, `AIMP`, `foobar2000`, and `MusicBee`, rounded cover art (`WIC` lazy LRU cache), interactive seek bar, pink-to-violet animated equalizer bars, and one-click **Dismiss (`×`)** back to the Idle Clock pill (auto-resumes on track change or resume).
+* **macOS Volume HUD &amp; Per-App Mixer (`Audio`):** Core Audio `IAudioEndpointVolumeCallback` + `IMMNotificationClient` auto-rebind, mouse-wheel scrolling directly over the collapsed pill (`VolumeHud`), progressive 3-wave speaker icon, hover-expanding volume capsule, and per-application mixer sliders.
+* **Wireless &amp; Gamepad Batteries (`Devices`):** SetupAPI Bluetooth battery property (`{104EA319-6EE2-4701-BD47-8DDBF425BBE5}, 2`) with `ContainerId` deduplication, `XInput` 4-step battery mapping, and Apple Watch-style colored rings.
+* **Focus Chronograph (`Focus`):** 60-tick dial with `Timer` / `Stopwatch` modes, `5m` / `15m` / `25m` / `45m` presets, `+/- 1m` adjustments, and `Split` dual-pill mode (`12` DIP click-through gap) alongside playing media.
+* **File Shelf (`Shelf`):** `WM_DROPFILES` drag-in staging, single-click launch, and native OLE `DoDragDrop` (`CF_HDROP`) drag-out into any Windows window.
+* **Notes &amp; Clipboard History (`Notes`):** Atomic persistent tasks (`notes.json`) with keyboard input (`WS_EX_NOACTIVATE` transient toggle + automatic foreground window restoration on `Esc`/blur) next to a live `WM_CLIPBOARDUPDATE` clipboard history that filters sensitive formats.
+* **Live Windows Notifications &amp; Area Capture:** Parses recent Windows toast banners from `wpndatabase.db-wal`, plus built-in drag-to-capture screen region screenshots (`Ctrl+Alt+X` or `Capture`) saved to `%LOCALAPPDATA%\LightIsland\screenshots\` and copied to the clipboard.
+* **Cross-Monitor Dragging, Magnetic Edges &amp; Fullscreen Auto-Hide:** Drag anywhere across displays with magnetic `TopCenter`, `Left`, `Right`, `Bottom`, and `Custom` edge snapping (`double-click` resets to `TopCenter`), system tray menu, autostart toggle (`HKCU\...\Run`), `Ctrl+Alt+H` visibility hotkey, and automatic `SW_HIDE` over `QUNS_RUNNING_D3D_FULL_SCREEN` or borderless fullscreen apps.
 
-* [docs/SPEC.md](docs/SPEC.md) — Subsystem architecture, Windows APIs, and footprint contracts
-* [docs/DESIGN_LOCK.md](docs/DESIGN_LOCK.md) — Locked colors, DPI layout dimensions, typography, and SVG icon table
-* [scripts/gen_icons.py](scripts/gen_icons.py) — Build/maintenance helper that compiles `design-reference/svg/*.svg` into `src/ui/icons_data.rs`
+---
 
-## Build & Test
+## Shortcuts &amp; Data Paths
 
-### MSVC (Recommended / GitHub Actions `windows-latest`)
+| Shortcut / Action | Behavior |
+| :--- | :--- |
+| **`Ctrl + Alt + H`** | Toggle Light Island visibility |
+| **`Ctrl + Alt + X`** | Start drag-to-capture Area Screenshot |
+| **Hover / Click pill** | Expand active tab (`Home` or `NowPlaying`) |
+| **Scroll wheel on pill** | Adjust master volume &amp; show `VolumeHud` |
+| **Drag pill** | Move across monitors &amp; snap to edges |
+| **Double-click pill** | Reset dock position to primary `TopCenter` |
+| **Right-click pill / tray** | Open full context menu (Monitor, Dock, Autostart, Logs, Exit) |
+
+User data is stored cleanly inside `%LOCALAPPDATA%\LightIsland\` (`settings.json`, `notes.json`, `logs\app.log`, `screenshots\`). Existing `IslandDanik` settings migrate automatically on first launch.
+
+---
+
+## Build &amp; Test
+
+### MSVC (Windows 11 / GitHub Actions `windows-latest`)
 
 ```powershell
 cargo test --locked
-cargo build --release --locked --bin islanddanik
+cargo test --release --locked
+cargo build --release --locked --bin LightIsland
 ```
 
 ### MinGW (`x86_64-pc-windows-gnu` on Windows)
 
 ```powershell
-cargo test
-cargo build --release --bin islanddanik
+cargo test --locked
+cargo build --release --locked --bin LightIsland
 ```
 
-*(If your Windows username contains non-ASCII characters and `x86_64-w64-mingw32-gcc` hits linker encoding errors, link via `CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-clang` with the 8.3 short `lib/gcc/...` path.)*
+*(Under non-ASCII Windows user profiles where `ld.exe` chokes on UTF-8 paths, link via `CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-clang` and `RUSTFLAGS="-L native=<8.3 short gcc lib path>".)*
 
-## License & Credits
+## Architecture &amp; Docs
+
+* [docs/SPEC.md](docs/SPEC.md) — Subsystem architecture, Win32 APIs, and resource contracts
+* [docs/DESIGN_LOCK.md](docs/DESIGN_LOCK.md) — Colors, DPI layout constants, and typography spec
+* [assets/logo/light-island-app.svg](assets/logo/light-island-app.svg) &amp; [assets/logo/light-island-mark.svg](assets/logo/light-island-mark.svg) — Brand icons
+* [scripts/gen_icons.py](scripts/gen_icons.py) — Build/maintenance helper generating `src/ui/icons_data.rs` and `assets/icons/icon.ico`
+
+## License &amp; Credits
 
 * Source code: [MIT](LICENSE)
-* Bundled font: `Inter` (`Regular`, `Medium`, `SemiBold` Latin+Cyrillic subset) under [SIL Open Font License 1.1](assets/fonts/OFL-Inter.txt)
+* Bundled typography: `Inter` (`Regular`, `Medium`, `SemiBold` Latin+Cyrillic subsets) under [SIL Open Font License 1.1](assets/fonts/OFL-Inter.txt)
