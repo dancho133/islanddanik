@@ -158,6 +158,49 @@ pub fn snap_dock_from_center(center_px: [i32; 2], mon: &MonitorInfo) -> DockPosi
     }
 }
 
+/// Magnetic edge snapping for dragged pills of any width/height (Idle, Compact, Split, Expanded).
+pub fn snap_dock_from_drag(
+    pill_bounds_px: [i32; 4],
+    cursor_px: [i32; 2],
+    mon: &MonitorInfo,
+) -> DockPosition {
+    let s = mon.scale();
+    let mon_l = mon.rect_px[0];
+    let mon_t = mon.rect_px[1];
+    let mon_r = mon.rect_px[2];
+    let mon_b = mon.rect_px[3];
+    let mon_w = mon.width_px().max(1) as f32;
+    let mon_h = mon.height_px().max(1) as f32;
+
+    let [pl, pt, pr, pb] = pill_bounds_px;
+    let pill_cx = (pl + pr) / 2;
+    let pill_cy = (pt + pb) / 2;
+    let center_x = mon_l + mon.width_px() / 2;
+    let work_b = mon.work_px[3].min(mon_b);
+
+    let edge_margin = (44.0 * s).round() as i32;
+    let cursor_margin = (48.0 * s).round() as i32;
+    let bottom_edge_margin = (28.0 * s).round() as i32;
+    let snap_top_cx = (72.0 * s).round() as i32;
+
+    if pb >= work_b - bottom_edge_margin
+        || cursor_px[1] >= work_b - cursor_margin
+        || (mon_b - pill_cy) <= (64.0 * s).round() as i32
+    {
+        DockPosition::Bottom
+    } else if (pt - mon_t) <= edge_margin && (pill_cx - center_x).abs() <= snap_top_cx {
+        DockPosition::TopCenter
+    } else if (pl - mon_l) <= edge_margin || (cursor_px[0] - mon_l) <= cursor_margin {
+        DockPosition::Left
+    } else if (mon_r - pr) <= edge_margin || (mon_r - cursor_px[0]) <= cursor_margin {
+        DockPosition::Right
+    } else {
+        let x_frac = ((pill_cx - mon_l) as f32 / mon_w).clamp(0.05, 0.95);
+        let y_frac = ((pill_cy - mon_t) as f32 / mon_h).clamp(0.03, 0.95);
+        DockPosition::Custom { x_frac, y_frac }
+    }
+}
+
 pub fn select_monitor_at_point<'a>(
     monitors: &'a [MonitorInfo],
     pt_px: [i32; 2],
@@ -352,5 +395,11 @@ mod tests {
         assert_eq!(snap_dock_from_center([1885, 540], &mon), DockPosition::Right);
         assert_eq!(snap_dock_from_center([960, 1020], &mon), DockPosition::Bottom);
         assert!(matches!(snap_dock_from_center([500, 400], &mon), DockPosition::Custom { .. }));
+
+        // Wide Expanded pill (~585x298 px at 1.25x) clamped near edges still snaps cleanly.
+        assert_eq!(snap_dock_from_drag([668, 778, 1253, 1076], [960, 995], &mon), DockPosition::Bottom);
+        assert_eq!(snap_dock_from_drag([4, 390, 589, 688], [60, 540], &mon), DockPosition::Left);
+        assert_eq!(snap_dock_from_drag([1331, 390, 1916, 688], [1880, 540], &mon), DockPosition::Right);
+        assert_eq!(snap_dock_from_drag([668, 10, 1253, 308], [960, 30], &mon), DockPosition::TopCenter);
     }
 }

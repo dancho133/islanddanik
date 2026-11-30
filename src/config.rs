@@ -20,6 +20,14 @@ pub enum DockPosition {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum EqColorMode {
+    #[default]
+    Rgb,
+    Adaptive,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum QuickAppKind {
@@ -52,6 +60,7 @@ pub struct AppConfig {
     pub auto_hide_fullscreen: bool,
     pub user_hidden: bool,
     pub focus_minutes: u32,
+    pub eq_color_mode: EqColorMode,
     pub shelf_paths: Vec<String>,
     pub quick_apps: Vec<QuickAppEntry>,
 }
@@ -155,6 +164,7 @@ impl Default for AppConfig {
             auto_hide_fullscreen: true,
             user_hidden: false,
             focus_minutes: 25,
+            eq_color_mode: EqColorMode::Rgb,
             shelf_paths: Vec::new(),
             quick_apps: default_quick_apps(),
         }
@@ -328,6 +338,23 @@ mod tests {
         let loaded = load_config_with_migration(&new_path, &old_path);
         assert_eq!(loaded.focus_minutes, 45);
         assert_eq!(loaded.dock_position, DockPosition::TopCenter);
+        assert_eq!(loaded.eq_color_mode, EqColorMode::Rgb);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn eq_color_mode_defaults_to_rgb_and_roundtrips_adaptive() {
+        let dir = temp_test_dir("cfg_eq_mode");
+        let path = dir.join("settings.json");
+        std::fs::write(&path, r#"{"focus_minutes": 30}"#).unwrap();
+        let legacy = load_config(&path);
+        assert_eq!(legacy.eq_color_mode, EqColorMode::Rgb);
+
+        let mut cfg = legacy;
+        cfg.eq_color_mode = EqColorMode::Adaptive;
+        save_config(&path, &cfg).unwrap();
+        let reloaded = load_config(&path);
+        assert_eq!(reloaded.eq_color_mode, EqColorMode::Adaptive);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

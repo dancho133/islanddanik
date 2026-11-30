@@ -1,4 +1,4 @@
-use crate::config::{DockPosition, QuickAppEntry, QuickAppKind};
+use crate::config::{DockPosition, EqColorMode, QuickAppEntry, QuickAppKind};
 use crate::platform::apps::{ExtractedIcon, extract_app_icon};
 use crate::sensors::audio::{AppAudioSession, AudioSnapshot};
 use crate::sensors::battery::DeviceBattery;
@@ -132,6 +132,7 @@ pub enum HitTarget {
     ToggleIdleSeconds,
     ToggleAutoHide,
     ToggleAutostart,
+    ToggleEqColor,
     ResetPosition,
 }
 
@@ -195,8 +196,8 @@ pub fn compute_target_rect(
     let (w, h, r) = match state {
         IslandVisualState::Hidden => (0.0, 0.0, 0.0),
         IslandVisualState::Idle => (136.0, 34.0, 17.0),
-        IslandVisualState::Compact => (246.0, 36.0, 18.0),
-        IslandVisualState::Split => (322.0, 36.0, 18.0),
+        IslandVisualState::Compact => (256.0, 36.0, 18.0),
+        IslandVisualState::Split => (334.0, 36.0, 18.0),
         IslandVisualState::VolumeHud => (276.0, 42.0, 21.0),
         IslandVisualState::Notification => (348.0, 48.0, 24.0),
         IslandVisualState::Expanded => (EXPANDED_W_DIP, EXPANDED_H_DIP, EXPANDED_R_DIP),
@@ -217,7 +218,7 @@ pub fn compute_pill_layout(
     let t_exp = expand_t.clamp(0.0, 1.15);
     if state == IslandVisualState::Split && t_exp < 0.08 {
         let gap = lerp(0.0, SPLIT_GAP_DIP, split_t.clamp(0.0, 1.0));
-        let main_w = 224.0_f32;
+        let main_w = 236.0_f32;
         let badge_w = 82.0_f32;
         let total_w = main_w + gap + badge_w;
         let x0 = (host_w_dip - total_w) * 0.5;
@@ -372,6 +373,10 @@ pub fn expanded_hit_regions(
         }
         IslandTab::NowPlaying => {
             regions.push(HitRegion {
+                rect: DipRect::from_xywh(x0 + 380.0, y0 + 52.0, 38.0, 34.0),
+                target: HitTarget::ToggleEqColor,
+            });
+            regions.push(HitRegion {
                 rect: DipRect::from_xywh(x0 + 424.0, y0 + 54.0, 26.0, 26.0),
                 target: HitTarget::DismissMedia,
             });
@@ -520,12 +525,12 @@ pub fn expanded_hit_regions(
         IslandTab::Settings => {
             for i in 0..4u8 {
                 regions.push(HitRegion {
-                    rect: DipRect::from_xywh(x0 + 18.0 + (i as f32) * 80.0, y0 + 74.0, 74.0, 30.0),
+                    rect: DipRect::from_xywh(x0 + 18.0 + (i as f32) * 80.0, y0 + 70.0, 74.0, 28.0),
                     target: HitTarget::SetDock(i),
                 });
             }
             regions.push(HitRegion {
-                rect: DipRect::from_xywh(x0 + 342.0, y0 + 74.0, 110.0, 30.0),
+                rect: DipRect::from_xywh(x0 + 342.0, y0 + 70.0, 110.0, 28.0),
                 target: HitTarget::ResetPosition,
             });
 
@@ -535,7 +540,7 @@ pub fn expanded_hit_regions(
                 HitTarget::ToggleIdleSeconds,
                 HitTarget::ToggleAutoHide,
                 HitTarget::ToggleAutostart,
-                HitTarget::CycleMonitor,
+                HitTarget::ToggleEqColor,
             ];
             for (idx, tgt) in toggles.iter().enumerate() {
                 let col = (idx % 2) as f32;
@@ -543,13 +548,17 @@ pub fn expanded_hit_regions(
                 regions.push(HitRegion {
                     rect: DipRect::from_xywh(
                         x0 + 18.0 + col * 221.0,
-                        y0 + 118.0 + row * 42.0,
+                        y0 + 106.0 + row * 35.0,
                         213.0,
-                        34.0,
+                        30.0,
                     ),
                     target: *tgt,
                 });
             }
+            regions.push(HitRegion {
+                rect: DipRect::from_xywh(x0 + 18.0, y0 + 211.0, 434.0, 30.0),
+                target: HitTarget::CycleMonitor,
+            });
         }
     }
 
@@ -574,6 +583,9 @@ pub fn hit_test(
     if state == IslandVisualState::Expanded
         && let Some(&pill) = layout.rects.first()
     {
+        if pill.width() < EXPANDED_W_DIP - 48.0 || pill.height() < EXPANDED_H_DIP - 24.0 {
+            return pill.contains(x_dip, y_dip).then_some(HitTarget::PillBody);
+        }
         for r in expanded_hit_regions(
             pill,
             tab,
@@ -643,6 +655,8 @@ pub struct RenderFrameData<'a> {
     pub date_label: &'a str,
     pub media: &'a MediaSnapshot,
     pub media_visible: bool,
+    pub eq_bands: [f32; 6],
+    pub eq_color_mode: EqColorMode,
     pub audio: &'a AudioSnapshot,
     pub app_sessions: &'a [AppAudioSession],
     pub mixer_open: bool,
@@ -1188,6 +1202,7 @@ pub struct RenderAssets {
     icon_cache: HashMap<IconId, Vec<CachedIconPrim>>,
     icon_raster_cache: HashMap<(IconId, u16, u16), RasterizedIcon>,
     cover_rgba: Option<(String, Pixmap)>,
+    cover_palette: Option<([u8; 3], [u8; 3])>,
 }
 
 pub struct Renderer {
@@ -1216,6 +1231,7 @@ impl Renderer {
                 icon_cache,
                 icon_raster_cache: HashMap::with_capacity(64),
                 cover_rgba: None,
+                cover_palette: None,
             },
         })
     }
@@ -1236,6 +1252,7 @@ impl Renderer {
                 icon_cache,
                 icon_raster_cache: HashMap::with_capacity(64),
                 cover_rgba: None,
+                cover_palette: None,
             },
         })
     }
@@ -1360,6 +1377,160 @@ impl Renderer {
     }
 }
 
+pub fn hsv_to_rgb(h_deg: f32, s: f32, v: f32) -> (u8, u8, u8) {
+    let h = ((h_deg % 360.0) + 360.0) % 360.0;
+    let s = s.clamp(0.0, 1.0);
+    let v = v.clamp(0.0, 1.0);
+    let c = v * s;
+    let x = c * (1.0 - (((h / 60.0) % 2.0) - 1.0).abs());
+    let m = v - c;
+    let (r1, g1, b1) = if h < 60.0 {
+        (c, x, 0.0)
+    } else if h < 120.0 {
+        (x, c, 0.0)
+    } else if h < 180.0 {
+        (0.0, c, x)
+    } else if h < 240.0 {
+        (0.0, x, c)
+    } else if h < 300.0 {
+        (x, 0.0, c)
+    } else {
+        (c, 0.0, x)
+    };
+    (
+        ((r1 + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+        ((g1 + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+        ((b1 + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+    )
+}
+
+/// Extracts two vibrant cover-art colors from premultiplied BGRA artwork for iPhone-style adaptive waveforms.
+pub fn extract_cover_palette(art: &CoverArt) -> ([u8; 3], [u8; 3]) {
+    const FALLBACK: ([u8; 3], [u8; 3]) = ([56, 189, 248], [129, 140, 248]);
+    if art.bgra_premul.len() < 4 {
+        return FALLBACK;
+    }
+    let mut hue_weights = [0.0_f32; 12];
+    let mut hue_r = [0.0_f32; 12];
+    let mut hue_g = [0.0_f32; 12];
+    let mut hue_b = [0.0_f32; 12];
+    let step = if art.width * art.height > 4096 { 3 } else { 1 };
+
+    for px in art.bgra_premul.chunks_exact(4).step_by(step) {
+        let a = px[3];
+        if a < 32 {
+            continue;
+        }
+        let inv_a = 255.0 / (a as f32);
+        let b = (px[0] as f32 * inv_a).min(255.0) / 255.0;
+        let g = (px[1] as f32 * inv_a).min(255.0) / 255.0;
+        let r = (px[2] as f32 * inv_a).min(255.0) / 255.0;
+        let max_c = r.max(g).max(b);
+        let min_c = r.min(g).min(b);
+        let delta = max_c - min_c;
+        if max_c < 0.14 || delta < 0.08 {
+            continue;
+        }
+        let sat = delta / max_c;
+        let mut h = if (max_c - r).abs() < 1e-6 {
+            60.0 * (((g - b) / delta) % 6.0)
+        } else if (max_c - g).abs() < 1e-6 {
+            60.0 * ((b - r) / delta + 2.0)
+        } else {
+            60.0 * ((r - g) / delta + 4.0)
+        };
+        if h < 0.0 {
+            h += 360.0;
+        }
+        let bucket = ((h / 30.0).floor() as usize).min(11);
+        let weight = sat * sat * max_c;
+        hue_weights[bucket] += weight;
+        hue_r[bucket] += r * weight;
+        hue_g[bucket] += g * weight;
+        hue_b[bucket] += b * weight;
+    }
+
+    let mut ranked: [(usize, f32); 12] = std::array::from_fn(|i| (i, hue_weights[i]));
+    ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+    if ranked[0].1 <= 0.001 {
+        return FALLBACK;
+    }
+
+    let boost_rgb = |bucket: usize| -> [u8; 3] {
+        let w = hue_weights[bucket].max(1e-5);
+        let r = (hue_r[bucket] / w).clamp(0.0, 1.0);
+        let g = (hue_g[bucket] / w).clamp(0.0, 1.0);
+        let b = (hue_b[bucket] / w).clamp(0.0, 1.0);
+        let max_c = r.max(g).max(b).max(0.01);
+        // Lift dark cover tones (e.g. deep navy) so bars glow cleanly on pure #000000 black.
+        let lift = (0.90 / max_c).clamp(1.0, 2.2);
+        [
+            ((r * lift) * 255.0).round().clamp(30.0, 255.0) as u8,
+            ((g * lift) * 255.0).round().clamp(30.0, 255.0) as u8,
+            ((b * lift) * 255.0).round().clamp(30.0, 255.0) as u8,
+        ]
+    };
+
+    let c1 = boost_rgb(ranked[0].0);
+    let c2 = if ranked[1].1 > ranked[0].1 * 0.25 {
+        boost_rgb(ranked[1].0)
+    } else {
+        [
+            c1[0].saturating_add(36).min(255),
+            c1[1].saturating_add(42).min(255),
+            c1[2].saturating_add(48).min(255),
+        ]
+    };
+    (c1, c2)
+}
+
+fn resample_eq_band(bands: &[f32; 6], idx: usize, count: usize) -> f32 {
+    if count <= 1 {
+        return bands.iter().copied().sum::<f32>() / 6.0;
+    }
+    if count == 6 {
+        return bands[idx].clamp(0.0, 1.0);
+    }
+    let pos = (idx as f32) * 5.0 / ((count - 1) as f32);
+    let lo = (pos.floor() as usize).min(5);
+    let hi = (lo + 1).min(5);
+    let frac = pos - (lo as f32);
+    lerp(bands[lo], bands[hi], frac).clamp(0.0, 1.0)
+}
+
+pub fn eq_bar_color(
+    mode: EqColorMode,
+    idx: usize,
+    count: usize,
+    amp: f32,
+    playing: bool,
+    now_ms: u64,
+    palette: Option<([u8; 3], [u8; 3])>,
+) -> (u8, u8, u8) {
+    match mode {
+        EqColorMode::Rgb => {
+            let base_hue = ((now_ms as f32) * 0.055) % 360.0;
+            let spread = 300.0 / (count.max(2) as f32);
+            let hue = (base_hue + (idx as f32) * spread) % 360.0;
+            let val = if playing {
+                0.82 + 0.18 * amp.clamp(0.0, 1.0)
+            } else {
+                0.52
+            };
+            hsv_to_rgb(hue, 0.88, val)
+        }
+        EqColorMode::Adaptive => {
+            let (c1, c2) = palette.unwrap_or(([56, 189, 248], [129, 140, 248]));
+            let t = (idx as f32) / ((count.max(2) - 1) as f32);
+            let boost = if playing { 0.88 + 0.12 * amp.clamp(0.0, 1.0) } else { 0.58 };
+            let r = (lerp(c1[0] as f32, c2[0] as f32, t) * boost).round().clamp(0.0, 255.0) as u8;
+            let g = (lerp(c1[1] as f32, c2[1] as f32, t) * boost).round().clamp(0.0, 255.0) as u8;
+            let b = (lerp(c1[2] as f32, c2[2] as f32, t) * boost).round().clamp(0.0, 255.0) as u8;
+            (r, g, b)
+        }
+    }
+}
+
 impl RenderAssets {
 
     pub fn register_app_icons(&mut self, apps: &[QuickAppEntry]) {
@@ -1379,6 +1550,8 @@ impl RenderAssets {
 
     fn sync_cover(&mut self, key: &str, art_opt: Option<&CoverArt>) {
         let Some(art) = art_opt else {
+            self.cover_rgba = None;
+            self.cover_palette = None;
             return;
         };
         if self.cover_rgba.as_ref().is_some_and(|(k, _)| k == key) {
@@ -1386,6 +1559,10 @@ impl RenderAssets {
         }
         if let Some(pm) = bgra_to_rgba_pixmap(art.width, art.height, &art.bgra_premul) {
             self.cover_rgba = Some((key.to_string(), pm));
+            self.cover_palette = Some(extract_cover_palette(art));
+        } else {
+            self.cover_rgba = None;
+            self.cover_palette = None;
         }
     }
 
@@ -1840,35 +2017,37 @@ impl RenderAssets {
         x_dip: f32,
         y_center: f32,
         count: usize,
+        bar_w: f32,
+        pitch: f32,
+        max_h: f32,
+        bands: &[f32; 6],
         playing: bool,
+        mode: EqColorMode,
+        palette: Option<([u8; 3], [u8; 3])>,
         now_ms: u64,
         alpha: f32,
     ) {
-        let phase = (now_ms as f32) * 0.0085;
-        let phases = [0.0_f32, 1.1, 2.2, 3.1, 0.6, 1.8];
-        let base_h = [4.8_f32, 8.2, 6.2, 9.6, 4.4, 7.6];
-        for i in 0..count.min(6) {
-            let h = if playing {
-                let amp = (phase + phases[i]).sin() * 0.5 + 0.5;
-                3.8 + base_h[i] * (0.28 + 0.72 * amp)
+        let min_h = 3.0_f32;
+        let n = count.clamp(1, 6);
+        for i in 0..n {
+            let amp = resample_eq_band(bands, i, n);
+            let h = if playing || amp > 0.01 {
+                min_h + (max_h - min_h) * amp
             } else {
-                3.4
+                min_h
             };
-            let t = (i as f32) / ((count.max(2) - 1) as f32);
-            let r = lerp(255.0, 192.0, t).round() as u8;
-            let g = lerp(126.0, 132.0, t).round() as u8;
-            let b = lerp(182.0, 252.0, t).round() as u8;
-            let bx = x_dip + (i as f32) * 4.4;
-            let bar = DipRect::from_xywh(bx, y_center - h * 0.5, 2.4, h);
+            let (r, g, b) = eq_bar_color(mode, i, n, amp, playing, now_ms, palette);
+            let bx = x_dip + (i as f32) * pitch;
+            let bar = DipRect::from_xywh(bx, y_center - h * 0.5, bar_w, h);
             fill_rr_fast(
                 pixmap,
                 scale,
                 bar,
-                1.2,
+                bar_w * 0.5,
                 r,
                 g,
                 b,
-                (if playing { 0.95 } else { 0.45 }) * alpha,
+                (if playing { 0.96 } else { 0.45 }) * alpha,
             );
         }
     }
@@ -2131,7 +2310,7 @@ impl RenderAssets {
             );
         }
 
-        let right_reserve = if frame.batteries.is_empty() { 32.0 } else { 54.0 };
+        let right_reserve = if frame.batteries.is_empty() { 40.0 } else { 62.0 };
         let label = if frame.media.title.is_empty() { "Playing" } else { &frame.media.title };
         self.draw_text(
             pm,
@@ -2149,14 +2328,29 @@ impl RenderAssets {
         );
 
         if let Some(bat) = frame.batteries.first() {
-            let cx = pill.right - 39.0;
+            let cx = pill.right - 46.0;
             let cy = pill.center_y();
             let pct = bat.percent;
             let (cr, cg, cb) = if pct <= 10 { (255, 69, 58) } else if pct <= 20 { (255, 214, 10) } else { (48, 209, 88) };
-            Self::draw_arc_ring(pm, self.scale, cx, cy, 7.5, 2.2, (pct as f32) / 100.0, cr, cg, cb, alpha);
+            Self::draw_arc_ring(pm, self.scale, cx, cy, 7.0, 2.1, (pct as f32) / 100.0, cr, cg, cb, alpha);
         }
 
-        Self::draw_waveform_bars(pm, self.scale, pill.right - 25.0, pill.center_y(), 4, frame.media.is_playing, frame.now_ms, alpha);
+        Self::draw_waveform_bars(
+            pm,
+            self.scale,
+            pill.right - 32.0,
+            pill.center_y(),
+            6,
+            2.2,
+            3.8,
+            19.0,
+            &frame.eq_bands,
+            frame.media.is_playing,
+            frame.eq_color_mode,
+            self.cover_palette,
+            frame.now_ms,
+            alpha,
+        );
     }
 
     fn render_compact(&mut self, pm: &mut PixmapMut<'_>, pill: DipRect, frame: &RenderFrameData<'_>, alpha: f32) {
@@ -2317,10 +2511,10 @@ impl RenderAssets {
         }
 
         if let Some(toast) = frame.toast_msg {
-            let tw = 160.0;
-            let tr = DipRect::from_xywh(pill.center_x() - tw * 0.5, pill.bottom - 30.0, tw, 22.0);
-            fill_rr_fast(pm, self.scale, tr, 11.0, 255, 255, 255, 0.94 * alpha);
-            self.draw_text(pm, toast, tr, pill, 11.0, FontRole::SemiBold, AlignX::Center, true, 0, 0, 0, 0.95 * alpha);
+            let tw = 172.0;
+            let tr = DipRect::from_xywh(pill.center_x() - tw * 0.5, pill.bottom - 20.0, tw, 17.0);
+            fill_rr_fast(pm, self.scale, tr, 8.5, 255, 255, 255, 0.94 * alpha);
+            self.draw_text(pm, toast, tr, pill, 10.5, FontRole::SemiBold, AlignX::Center, true, 0, 0, 0, 0.95 * alpha);
         }
     }
 
@@ -2361,7 +2555,15 @@ impl RenderAssets {
                 (if active { 0.98 } else { 0.62 }) * alpha,
             );
             let dot_col = if *tab == IslandTab::NowPlaying && frame.media.is_playing {
-                Some((255, 126, 182))
+                Some(eq_bar_color(
+                    frame.eq_color_mode,
+                    2,
+                    6,
+                    0.95,
+                    true,
+                    frame.now_ms,
+                    self.cover_palette,
+                ))
             } else if *tab == IslandTab::Focus && frame.focus.phase == FocusPhase::Running {
                 Some((255, 159, 10))
             } else if *tab == IslandTab::Shelf && !frame.shelf.is_empty() {
@@ -2483,12 +2685,21 @@ impl RenderAssets {
             if let Some((_, ref cov)) = self.cover_rgba {
                 Self::draw_rounded_pixmap(pm, self.scale, cov, art_r, 7.0, alpha);
             } else {
-                self.draw_icon_clipped(pm, IconId::Waveform, art_r.left + 5.0, art_r.top + 5.0, 18.0, 255, 126, 182, 0.92 * alpha);
+                let (ir, ig, ib) = eq_bar_color(
+                    frame.eq_color_mode,
+                    1,
+                    6,
+                    0.85,
+                    frame.media.is_playing,
+                    frame.now_ms,
+                    self.cover_palette,
+                );
+                self.draw_icon_clipped(pm, IconId::Waveform, art_r.left + 5.0, art_r.top + 5.0, 18.0, ir, ig, ib, 0.92 * alpha);
             }
             self.draw_text(
                 pm,
                 &frame.media.title,
-                DipRect::from_xywh(chip.left + 44.0, chip.top + 6.0, 120.0, 18.0),
+                DipRect::from_xywh(chip.left + 44.0, chip.top + 6.0, 118.0, 18.0),
                 pill,
                 11.5,
                 FontRole::SemiBold,
@@ -2507,7 +2718,7 @@ impl RenderAssets {
             self.draw_text(
                 pm,
                 sub,
-                DipRect::from_xywh(chip.left + 44.0, chip.top + 23.0, 120.0, 16.0),
+                DipRect::from_xywh(chip.left + 44.0, chip.top + 23.0, 118.0, 16.0),
                 pill,
                 10.5,
                 FontRole::Regular,
@@ -2518,7 +2729,22 @@ impl RenderAssets {
                 255,
                 0.54 * alpha,
             );
-            Self::draw_waveform_bars(pm, self.scale, chip.right - 22.0, chip.center_y(), 3, frame.media.is_playing, frame.now_ms, alpha);
+            Self::draw_waveform_bars(
+                pm,
+                self.scale,
+                chip.right - 25.0,
+                chip.center_y(),
+                5,
+                2.2,
+                3.7,
+                16.0,
+                &frame.eq_bands,
+                frame.media.is_playing,
+                frame.eq_color_mode,
+                self.cover_palette,
+                frame.now_ms,
+                alpha,
+            );
         } else if let Some(bat) = frame.batteries.first() {
             let cx = chip.left + 24.0;
             let cy = chip.center_y();
@@ -2603,7 +2829,26 @@ impl RenderAssets {
         self.draw_text(pm, title, DipRect::from_xywh(x0 + 90.0, y0 + 54.0, 282.0, 22.0), pill, 15.0, FontRole::SemiBold, AlignX::Leading, true, 255, 255, 255, 0.98 * alpha);
         self.draw_text(pm, artist, DipRect::from_xywh(x0 + 90.0, y0 + 77.0, 282.0, 18.0), pill, 12.5, FontRole::Regular, AlignX::Leading, true, 255, 255, 255, 0.56 * alpha);
 
-        Self::draw_waveform_bars(pm, self.scale, x0 + 382.0, y0 + 68.0, 6, frame.media.is_playing, frame.now_ms, alpha);
+        let eq_r = DipRect::from_xywh(x0 + 380.0, y0 + 52.0, 38.0, 34.0);
+        if frame.hover_target == Some(HitTarget::ToggleEqColor) {
+            fill_rr_fast(pm, self.scale, eq_r, 11.0, 255, 255, 255, 0.10 * alpha);
+        }
+        Self::draw_waveform_bars(
+            pm,
+            self.scale,
+            x0 + 386.0,
+            y0 + 69.0,
+            6,
+            2.8,
+            4.6,
+            22.0,
+            &frame.eq_bands,
+            frame.media.is_playing,
+            frame.eq_color_mode,
+            self.cover_palette,
+            frame.now_ms,
+            alpha,
+        );
         let dis_r = DipRect::from_xywh(x0 + 424.0, y0 + 54.0, 26.0, 26.0);
         if frame.hover_target == Some(HitTarget::DismissMedia) {
             fill_rr_fast(pm, self.scale, dis_r, 13.0, 255, 69, 58, 0.24 * alpha);
@@ -2979,7 +3224,7 @@ impl RenderAssets {
 
     fn render_expanded_settings(&mut self, pm: &mut PixmapMut<'_>, pill: DipRect, frame: &RenderFrameData<'_>, alpha: f32) {
         let (x0, y0) = (pill.left, pill.top);
-        self.draw_text(pm, "Dock & Behavior", DipRect::from_xywh(x0 + 18.0, y0 + 50.0, 200.0, 20.0), pill, 12.5, FontRole::SemiBold, AlignX::Leading, true, 255, 255, 255, 0.88 * alpha);
+        self.draw_text(pm, "Dock & Behavior", DipRect::from_xywh(x0 + 18.0, y0 + 48.0, 200.0, 18.0), pill, 12.0, FontRole::SemiBold, AlignX::Leading, true, 255, 255, 255, 0.88 * alpha);
 
         let docks = [
             (0u8, "Top", matches!(frame.dock_position, DockPosition::TopCenter)),
@@ -2988,13 +3233,13 @@ impl RenderAssets {
             (3u8, "Bottom", matches!(frame.dock_position, DockPosition::Bottom)),
         ];
         for (i, lbl, active) in docks {
-            let btn = DipRect::from_xywh(x0 + 18.0 + (i as f32) * 80.0, y0 + 74.0, 74.0, 30.0);
+            let btn = DipRect::from_xywh(x0 + 18.0 + (i as f32) * 80.0, y0 + 70.0, 74.0, 28.0);
             let hov = frame.hover_target == Some(HitTarget::SetDock(i));
-            fill_rr_fast(pm, self.scale, btn, 13.0, 255, 255, 255, if active { 0.22 * alpha } else if hov { 0.13 * alpha } else { 0.07 * alpha });
+            fill_rr_fast(pm, self.scale, btn, 12.0, 255, 255, 255, if active { 0.22 * alpha } else if hov { 0.13 * alpha } else { 0.07 * alpha });
             self.draw_text(pm, lbl, btn, pill, 11.5, FontRole::SemiBold, AlignX::Center, true, 255, 255, 255, 0.95 * alpha);
         }
-        let rst = DipRect::from_xywh(x0 + 342.0, y0 + 74.0, 110.0, 30.0);
-        fill_rr_fast(pm, self.scale, rst, 13.0, 10, 132, 255, if frame.hover_target == Some(HitTarget::ResetPosition) { 0.30 * alpha } else { 0.22 * alpha });
+        let rst = DipRect::from_xywh(x0 + 342.0, y0 + 70.0, 110.0, 28.0);
+        fill_rr_fast(pm, self.scale, rst, 12.0, 10, 132, 255, if frame.hover_target == Some(HitTarget::ResetPosition) { 0.30 * alpha } else { 0.22 * alpha });
         self.draw_text(pm, "Center Reset", rst, pill, 11.5, FontRole::SemiBold, AlignX::Center, true, 120, 190, 255, 0.96 * alpha);
 
         let rows = [
@@ -3003,28 +3248,30 @@ impl RenderAssets {
             ("Home Seconds", frame.idle_show_seconds, HitTarget::ToggleIdleSeconds),
             ("Fullscreen Hide", frame.auto_hide_fullscreen, HitTarget::ToggleAutoHide),
             ("Run at Startup", frame.autostart_enabled, HitTarget::ToggleAutostart),
-            (&format!("Monitor: {}", frame.monitor_label), false, HitTarget::CycleMonitor),
+            ("RGB Equalizer", frame.eq_color_mode == EqColorMode::Rgb, HitTarget::ToggleEqColor),
         ];
         for (idx, (lbl, on, tgt)) in rows.iter().enumerate() {
             let col = (idx % 2) as f32;
             let row = (idx / 2) as f32;
-            let card = DipRect::from_xywh(x0 + 18.0 + col * 221.0, y0 + 118.0 + row * 42.0, 213.0, 34.0);
+            let card = DipRect::from_xywh(x0 + 18.0 + col * 221.0, y0 + 106.0 + row * 35.0, 213.0, 30.0);
             let hov = frame.hover_target == Some(*tgt);
-            fill_rr_fast(pm, self.scale, card, 13.0, 255, 255, 255, if hov { 0.12 * alpha } else { 0.06 * alpha });
-            self.draw_text(pm, lbl, DipRect::from_xywh(card.left + 12.0, card.top, 146.0, 34.0), pill, 11.5, FontRole::Medium, AlignX::Leading, true, 255, 255, 255, 0.92 * alpha);
-            if idx < 5 {
-                let sw_track = DipRect::from_xywh(card.right - 42.0, card.top + 8.0, 32.0, 18.0);
-                if *on {
-                    fill_rr_fast(pm, self.scale, sw_track, 9.0, 48, 209, 88, 0.92 * alpha);
-                } else {
-                    fill_rr_fast(pm, self.scale, sw_track, 9.0, 255, 255, 255, 0.18 * alpha);
-                }
-                let thumb_cx = if *on { sw_track.right - 9.0 } else { sw_track.left + 9.0 };
-                fill_circle_fast(pm, self.scale, thumb_cx, sw_track.center_y(), 6.8, 255, 255, 255, 0.98 * alpha);
+            fill_rr_fast(pm, self.scale, card, 12.0, 255, 255, 255, if hov { 0.12 * alpha } else { 0.06 * alpha });
+            self.draw_text(pm, lbl, DipRect::from_xywh(card.left + 12.0, card.top, 146.0, 30.0), pill, 11.5, FontRole::Medium, AlignX::Leading, true, 255, 255, 255, 0.92 * alpha);
+            let sw_track = DipRect::from_xywh(card.right - 42.0, card.top + 6.0, 32.0, 18.0);
+            if *on {
+                fill_rr_fast(pm, self.scale, sw_track, 9.0, 48, 209, 88, 0.92 * alpha);
             } else {
-                self.draw_icon_clipped(pm, IconId::Display, card.right - 28.0, card.top + 9.0, 16.0, 255, 255, 255, 0.86 * alpha);
+                fill_rr_fast(pm, self.scale, sw_track, 9.0, 255, 255, 255, 0.18 * alpha);
             }
+            let thumb_cx = if *on { sw_track.right - 9.0 } else { sw_track.left + 9.0 };
+            fill_circle_fast(pm, self.scale, thumb_cx, sw_track.center_y(), 6.6, 255, 255, 255, 0.98 * alpha);
         }
+
+        let mon_card = DipRect::from_xywh(x0 + 18.0, y0 + 211.0, 434.0, 30.0);
+        let mon_hov = frame.hover_target == Some(HitTarget::CycleMonitor);
+        fill_rr_fast(pm, self.scale, mon_card, 12.0, 255, 255, 255, if mon_hov { 0.12 * alpha } else { 0.06 * alpha });
+        self.draw_text(pm, &format!("Monitor: {}", frame.monitor_label), DipRect::from_xywh(mon_card.left + 12.0, mon_card.top, 380.0, 30.0), pill, 11.5, FontRole::Medium, AlignX::Leading, true, 255, 255, 255, 0.92 * alpha);
+        self.draw_icon_clipped(pm, IconId::Display, mon_card.right - 28.0, mon_card.top + 7.0, 16.0, 255, 255, 255, 0.86 * alpha);
     }
 }
 
@@ -3130,6 +3377,8 @@ mod tests {
             date_label: "Sun · Nov 29",
             media: &media,
             media_visible: true,
+            eq_bands: [0.85, 0.72, 0.95, 0.64, 0.48, 0.35],
+            eq_color_mode: EqColorMode::Rgb,
             audio: &audio,
             app_sessions: &[],
             mixer_open: false,
@@ -3177,5 +3426,119 @@ mod tests {
         let budget_ms = if cfg!(debug_assertions) { 150.0 } else { 5.0 };
         assert!(avg_ms < budget_ms, "warm render avg exceeded budget ({budget_ms} ms): {avg_ms:.3} ms");
         assert!(mid_avg_ms < budget_ms, "mid-transition render avg exceeded budget ({budget_ms} ms): {mid_avg_ms:.3} ms");
+    }
+
+    #[test]
+    fn adaptive_palette_extracts_vibrant_blue_and_rgb_bars_stay_vivid_non_pink() {
+        // Blue album art like iPhone reference image (BGRA premul)
+        let mut bgra = Vec::with_capacity(16 * 16 * 4);
+        for _ in 0..(16 * 16) {
+            bgra.extend_from_slice(&[190, 82, 24, 255]); // deep cobalt blue
+        }
+        let art = CoverArt { width: 16, height: 16, bgra_premul: bgra };
+        let (c1, c2) = extract_cover_palette(&art);
+        assert!(c1[2] > c1[0] + 60 && c2[2] > c2[0] + 40, "expected blue adaptive palette, got {:?}/{:?}", c1, c2);
+
+        // RGB mode yields multi-hue spread across the 6 bars (not uniform pink)
+        let colors: Vec<(u8, u8, u8)> = (0..6)
+            .map(|i| eq_bar_color(EqColorMode::Rgb, i, 6, 0.8, true, 1_000, None))
+            .collect();
+        let distinct_greens = colors.iter().any(|&(_, g, _)| g > 160);
+        let distinct_blues = colors.iter().any(|&(_, _, b)| b > 180);
+        let distinct_reds = colors.iter().any(|&(r, _, _)| r > 180);
+        assert!(distinct_greens && distinct_blues && distinct_reds, "RGB bars must span full RGB spectrum: {colors:?}");
+    }
+
+    #[test]
+    fn equalizer_bars_scale_with_real_bands_and_reset_on_silence() {
+        let w_px = (HOST_W_DIP * 1.0).round() as u32;
+        let h_px = (HOST_H_DIP * 1.0).round() as u32;
+        let mut r = Renderer::new_headless(w_px, h_px, 96).expect("headless renderer init");
+        let apps = default_quick_apps();
+        let layout = compute_pill_layout(IslandVisualState::Compact, 0.0, 0.0, HOST_W_DIP);
+        let media = MediaSnapshot {
+            app_id: "spotifast.exe".into(),
+            title: "Test Track".into(),
+            is_playing: true,
+            ..Default::default()
+        };
+        let audio = AudioSnapshot { volume_pct: 60, muted: false, available: true };
+        let focus = FocusTimer::new(25);
+        let silent_frame = RenderFrameData {
+            visual_state: IslandVisualState::Compact,
+            layout: &layout,
+            expand_t: 0.0,
+            vol_expand_t: 0.0,
+            vol_level_t: 0.6,
+            vol_waves: [1.0, 0.9, 0.24],
+            active_tab: IslandTab::NowPlaying,
+            dock_position: DockPosition::TopCenter,
+            drag_locked: false,
+            pinned: false,
+            snap_preview: None,
+            idle_show_clock: true,
+            idle_show_seconds: false,
+            auto_hide_fullscreen: true,
+            autostart_enabled: false,
+            monitor_label: "DISPLAY1",
+            clock_hh_mm: "12:00",
+            clock_ss: "00",
+            date_label: "Mon, Nov 30",
+            media: &media,
+            media_visible: true,
+            eq_bands: [0.0; 6],
+            eq_color_mode: EqColorMode::Rgb,
+            audio: &audio,
+            app_sessions: &[],
+            mixer_open: false,
+            batteries: &[],
+            focus: &focus,
+            shelf: &[],
+            shelf_drag_over: false,
+            quick_apps: &apps,
+            notes: &[],
+            note_draft: "",
+            note_input_focused: false,
+            clips: &[],
+            notification: None,
+            toast_msg: None,
+            now_ms: 5_000,
+            hover_target: None,
+        };
+        let silent_lit = r.render_to_pixmap(&silent_frame)
+            .chunks_exact(4)
+            .filter(|p| p[3] > 180 && (p[0] > 80 || p[1] > 80 || p[2] > 80))
+            .count();
+
+        let loud_frame = RenderFrameData {
+            eq_bands: [0.95, 0.85, 1.0, 0.9, 0.8, 0.7],
+            ..silent_frame
+        };
+        let loud_lit = r.render_to_pixmap(&loud_frame)
+            .chunks_exact(4)
+            .filter(|p| p[3] > 180 && (p[0] > 80 || p[1] > 80 || p[2] > 80))
+            .count();
+
+        assert!(loud_lit > silent_lit + 30, "active bands must light significantly more bar pixels ({loud_lit} vs {silent_lit})");
+    }
+
+    #[test]
+    fn hit_test_mid_expand_spring_treats_pill_as_body_not_moving_tabs() {
+        let mid = compute_pill_layout(IslandVisualState::Expanded, 0.35, 0.0, HOST_W_DIP);
+        let hit = hit_test(
+            HOST_W_DIP * 0.5,
+            TOP_MARGIN_DIP + 16.0,
+            IslandVisualState::Expanded,
+            &mid,
+            IslandTab::Home,
+            0,
+            8,
+            0,
+            0,
+            false,
+            0,
+            0.0,
+        );
+        assert_eq!(hit, Some(HitTarget::PillBody));
     }
 }

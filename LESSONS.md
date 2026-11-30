@@ -55,3 +55,15 @@ Written by /aar-loop after each session's After Action Review. Read this file be
 - Actual: Antigravity shell commands run inside a non-interactive exebox-* desktop where Windows blocks cross-desktop screen BitBlt with 0x80070006 (though real user WinSta0\Default captures work); adding SRCCOPY fallback on CAPTUREBLT failure plus unconditional offscreen DIB BitBlt -> crop -> PNG unit coverage preserves real test rigor without flaky desktop failures.
 - Why: Isolated Windows stations deny access to WinSta0 display DCs by design, requiring offscreen DIB tests plus desktop-aware error handling.
 - tags: testing,win32,screenshot,windows
+
+## 2026-11-30 -- Disable expanded tab hit-regions until the expand morph settles (treating mid-morph pills as HitTarget::PillBody), clear hover_since_ms on WM_LBUTTONDOWN, and snap dragged pills by outer bounds + cursor proximity (snap_dock_from_drag).
+- Expected: Hover-dwell auto-expand (140 ms) and snap_dock_from_center would let TopCenter pill drags grab PillBody and snap cleanly to Bottom/Left/Right.
+- Actual: Drags arriving ~150 ms after cursor entry hit Expanded mid-spring (geom_x sliding 190->24 DIP), sweeping Tab(Focus)/Tab(Shelf) hit-boxes directly under the centered cursor (258.4 DIP) and blocking drag initiation; additionally wide Compact/Expanded cards clamped at monitor edges missed narrow center-only edge snap thresholds.
+- Why: Computing hit-regions relative to an animating rect slides header buttons across a stationary cursor, and screen-clamped wide cards keep their geometric center farther from edges than Idle width.
+- tags: ui,win32,drag,ux
+
+## 2026-11-30 -- Gate WASAPI Loopback capture behind visibility/playback state (Condvar park + IAudioClient Stop/Reset when hidden/paused) and drive live WinSta0\Default SMTC+audio E2E tests via agent-desktop launch msedge.exe with --autoplay-policy=no-user-gesture-required.
+- Expected: Background PowerShell WinRT MediaPlayer scripts would drive Windows SMTC and WASAPI loopback audio for automated screenshot verification.
+- Actual: Shell Start-Job commands ran inside isolated exebox-* desktops invisible to WinSta0\Default SMTC, and console powershell.exe -WindowStyle Hidden did not supersede paused Brave SMTC; launching msedge.exe --app via agent-desktop published live SMTC + PCM audio at ~6.4 MB RAM while idle loopback consumed ~0s CPU.
+- Why: Windows isolates SMTC discovery to the interactive session desktop, and gating WASAPI loopback avoids continuous audio-buffer polling when the equalizer is not shown.
+- tags: audio,wasapi,smtc,testing

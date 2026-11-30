@@ -29,12 +29,12 @@
 ## 3. Island States & Dimensions (Logical DIPs at 100% Scale)
 
 1. **`Idle` (`124 x 34`):** Black pill at top-center (`top = 12` DIP inside layered host), subtle optical camera lens dot (`#141418` with tiny blue/green glint) on left, crisp `HH:MM` clock (`tnum`) centered/right, and subtle status dot (`#30D158` or `#FF9F0A` during focus timer).
-2. **`Compact` (`228 x 36`):** Left: `22x22` rounded-`6px` album cover (or timer/status icon); middle: truncated track title; right: `20x20` mini battery ring (if wireless device present) + 4-bar live waveform (`#FF7EB6` -> `#C084FC` gradient).
-3. **`Split` (`214 x 36` + `12px` gap + `78 x 36`):** Left pill: active media (`22x22` cover + title + 4-bar wave); `12px` transparent click-through gap; Right bubble: active Focus timer (`MM:SS`) or primary wireless device battery ring.
-4. **`VolumeHud` (`248 x 38`):** Transient master audio volume / mute capsule shown on OS volume changes.
-5. **`Expanded` (`384 x 186`, `radius = 38px`):**
-   * **Top micro-bar (height `26px`):** Minimal SF icon switcher (`Now Playing` waveform, `Devices` headphones, `Focus` timer, `Shelf` tray) on left + compact `Pin` & `Hide` icons on right.
-   * **Tab 1 — Now Playing:** `52x52` `rounded-[14px]` cover, track title + artist, 4-bar pink->violet waveform, `5px` interactive seek bar with `H:MM:SS` / `-H:MM:SS` `tnum`, transport row (Devices badge left, `Prev`/`Play-Pause` `44px` circle/`Next` center, `VolumeCapsule` right).
+2. **`Compact` (`256 x 36`):** Left: `22x22` rounded-`6px` album cover (or timer/status icon); middle: truncated track title; right: `20x20` mini battery ring (if wireless device present) + 6-bar real-time WASAPI Loopback FFT equalizer (RGB spectrum or adaptive album-art gradient).
+3. **`Split` (`236 x 36` + `12px` gap + `82 x 36`):** Left pill: active media (`22x22` cover + title + 6-bar live equalizer); `12px` transparent click-through gap; Right bubble: active Focus timer (`MM:SS`) or primary wireless device battery ring.
+4. **`VolumeHud` (`276 x 42`):** Transient master audio volume / mute capsule shown on OS volume changes.
+5. **`Expanded` (`472 x 264`, `radius = 38px`):**
+   * **Top micro-bar (height `26px`):** Minimal SF icon switcher (`Home`, `Now Playing`, `Devices`, `Focus`, `Shelf`, `Notes`) on left + `Screenshot`, `Display`, `Pin`, `Settings`, `Hide` icons on right.
+   * **Tab 1 — Now Playing:** `56x56` `rounded-[14px]` cover, track title + artist, clickable 6-bar RGB/adaptive equalizer, `5px` interactive seek bar with `H:MM:SS` / `-H:MM:SS` `tnum`, transport row (Devices badge + App Mixer left, `Prev`/`Play-Pause` `44px` circle/`Next` center, hover-expanding `VolumeCapsule` right).
    * **Tab 2 — Devices:** Up to 4-column grid of Apple Watch battery rings (`#30D158` >20%, `#FFD60A` <=20%, `#FF453A` <=10%) with SF icon strictly **inside** the ring and `%` + truncated name **below** in `tnum`, plus monitor switcher button (`SFIconDisplay`) in header.
    * **Tab 3 — Focus Timer:** Preset pills (`15m`, `25m`, `45m`, `+1m/-1m`), large `tnum` `MM:SS` readout (`SemiBold`), Start/Pause/Reset controls.
    * **Tab 4 — File Shelf:** Drag-and-drop dropzone with `SFIconShelf`, count badge, and compact file chips (click to open / drag out via `DoDragDrop` / clear).

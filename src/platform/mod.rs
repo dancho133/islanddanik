@@ -14,6 +14,7 @@ pub const WM_APP_TRAY: u32 = WM_APP + 2;
 pub const WM_APP_VSYNC: u32 = WM_APP + 3;
 pub const WM_APP_SHELF_DROP: u32 = WM_APP + 4;
 pub const WM_APP_SCREENSHOT_DONE: u32 = WM_APP + 5;
+pub const WM_APP_SHELF_DRAG_OVER: u32 = WM_APP + 6;
 
 pub const SENSOR_MEDIA: usize = 1;
 pub const SENSOR_AUDIO: usize = 2;

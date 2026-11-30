@@ -1,7 +1,7 @@
 use crate::config::{QuickAppEntry, QuickAppKind};
 use std::mem::size_of;
 use std::path::{Path, PathBuf};
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, SIZE};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT, SIZE};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS,
     DeleteDC, DeleteObject, GetDC, GetDIBits, HBITMAP, HGDIOBJ, ReleaseDC, SelectObject,
@@ -21,8 +21,8 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, DI_NORMAL, DestroyIcon, DrawIconEx, EnumWindows, GetForegroundWindow,
-    GetWindowThreadProcessId, HICON, IsIconic, IsWindowVisible, PrivateExtractIconsW, SW_RESTORE,
-    SW_SHOWNORMAL, SetForegroundWindow, ShowWindow,
+    GetWindowRect, GetWindowThreadProcessId, HICON, IsIconic, IsWindowVisible,
+    PrivateExtractIconsW, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow,
 };
 use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, w};
 
@@ -256,6 +256,12 @@ unsafe extern "system" fn enum_proc_window(hwnd: HWND, lparam: LPARAM) -> BOOL {
     unsafe {
         if !IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() {
             return BOOL(1);
+        }
+        if !IsIconic(hwnd).as_bool() {
+            let mut r = RECT::default();
+            if GetWindowRect(hwnd, &mut r).is_err() || (r.right - r.left) < 40 || (r.bottom - r.top) < 40 {
+                return BOOL(1);
+            }
         }
         let mut pid = 0u32;
         let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
