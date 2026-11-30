@@ -856,24 +856,6 @@ const BAYER_4X4: [[i32; 4]; 4] = [
     [15, 7, 13, 5],
 ];
 
-fn zero_dib_rect(dib: &mut [u8], width_px: u32, height_px: u32, rect: [i32; 4]) {
-    let w = width_px as i32;
-    let h = height_px as i32;
-    let x0 = rect[0].clamp(0, w) as usize;
-    let y0 = rect[1].clamp(0, h) as usize;
-    let x1 = rect[2].clamp(x0 as i32, w) as usize;
-    let y1 = rect[3].clamp(y0 as i32, h) as usize;
-    if x0 >= x1 || y0 >= y1 {
-        return;
-    }
-    let stride = (w as usize) * 4;
-    let row_bytes = (x1 - x0) * 4;
-    for py in y0..y1 {
-        let off = py * stride + x0 * 4;
-        dib[off..off + row_bytes].fill(0);
-    }
-}
-
 fn union_dirty_rects(a: Option<[i32; 4]>, b: Option<[i32; 4]>) -> Option<[i32; 4]> {
     match (a, b) {
         (Some(ra), Some(rb)) => Some([
@@ -1139,6 +1121,7 @@ fn fill_rr_bordered_fast(
     b: u8,
     alpha: f32,
     border: Option<(u8, u8, u8, f32, f32)>,
+    clip_px: [i32; 4],
     is_bgra: bool,
 ) {
     let ca = (alpha.clamp(0.0, 1.0) * 255.0).round() as u32;
@@ -1177,10 +1160,14 @@ fn fill_rr_bordered_fast(
     let border_pad = if bca > 0 { (b_half * 2.0 + 1.0).ceil() } else { 0.0 };
     let pm_w = pixmap.width() as i32;
     let pm_h = pixmap.height() as i32;
-    let x_min = (l - border_pad).floor().max(0.0) as i32;
-    let x_max = (ri + border_pad).ceil().min(pm_w as f32) as i32;
-    let y_min = (t - border_pad).floor().max(0.0) as i32;
-    let y_max = (bt + border_pad).ceil().min(pm_h as f32) as i32;
+    let clip_x0 = clip_px[0].clamp(0, pm_w);
+    let clip_y0 = clip_px[1].clamp(0, pm_h);
+    let clip_x1 = clip_px[2].clamp(clip_x0, pm_w);
+    let clip_y1 = clip_px[3].clamp(clip_y0, pm_h);
+    let x_min = ((l - border_pad).floor() as i32).max(clip_x0);
+    let x_max = ((ri + border_pad).ceil() as i32).min(clip_x1);
+    let y_min = ((t - border_pad).floor() as i32).max(clip_y0);
+    let y_max = ((bt + border_pad).ceil() as i32).min(clip_y1);
     if x_min >= x_max || y_min >= y_max {
         return;
     }
@@ -1298,9 +1285,10 @@ fn fill_rr_fast(
     g: u8,
     b: u8,
     alpha: f32,
+    clip_px: [i32; 4],
     is_bgra: bool,
 ) {
-    fill_rr_bordered_fast(pixmap, scale, rect, radius, r, g, b, alpha, None, is_bgra);
+    fill_rr_bordered_fast(pixmap, scale, rect, radius, r, g, b, alpha, None, clip_px, is_bgra);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1314,10 +1302,11 @@ fn fill_circle_fast(
     g: u8,
     b: u8,
     alpha: f32,
+    clip_px: [i32; 4],
     is_bgra: bool,
 ) {
     let rect = DipRect::from_xywh(cx_dip - r_dip, cy_dip - r_dip, r_dip * 2.0, r_dip * 2.0);
-    fill_rr_bordered_fast(pixmap, scale, rect, r_dip, r, g, b, alpha, None, is_bgra);
+    fill_rr_bordered_fast(pixmap, scale, rect, r_dip, r, g, b, alpha, None, clip_px, is_bgra);
 }
 
 fn apply_pill_sdf_clip(pixmap: &mut PixmapMut<'_>, scale: f32, pill: DipRect, radius: f32) {
@@ -1346,10 +1335,42 @@ fn apply_pill_sdf_clip(pixmap: &mut PixmapMut<'_>, scale: f32, pill: DipRect, ra
     let y1 = (b + 1.0).ceil().min(pm_h as f32) as i32;
     let sh_dy = 2.0 * scale;
     let sh_spread = 7.0 * scale;
+    let sx_sh_min = (l - sh_spread - 2.0).floor().max(0.0) as i32;
+    let sx_sh_max = (r + sh_spread + 2.0).ceil().min(pm_w as f32) as i32;
     let sy_min = (t - sh_spread - 2.0).floor().max(0.0) as i32;
     let sy_max = (b + sh_dy + sh_spread + 2.0).ceil().min(pm_h as f32) as i32;
 
-    // Clear content pixels strictly outside pill perimeter while preserving outer black drop-shadow (`rgb == 0, a <= 88`).
+    #[inline(always)]
+    fn exact_shadow_alpha(
+        pfx: f32,
+        pfy: f32,
+        mx: f32,
+        my: f32,
+        ix: f32,
+        iy: f32,
+        rad: f32,
+        sh_dy: f32,
+        sh_spread: f32,
+    ) -> u8 {
+        let ox = ((pfx - mx).abs() - ix).max(0.0);
+        let dy_sh = (pfy - (my + sh_dy)).abs() - iy;
+        let oy_s = dy_sh.max(0.0);
+        let sd_sh = if ox <= 0.0 || oy_s <= 0.0 {
+            ((pfx - mx).abs() - ix).max(dy_sh) - rad
+        } else {
+            (ox * ox + oy_s * oy_s).sqrt() - rad
+        };
+        if sd_sh <= 0.0 {
+            87
+        } else if sd_sh < sh_spread {
+            let u = 1.0 - sd_sh / sh_spread;
+            ((0.34 * u * u * u) * 255.0).round().clamp(0.0, 87.0) as u8
+        } else {
+            0
+        }
+    }
+
+    // Clear content strictly outside pill perimeter; never preserve stale `A>0` past outer shadow.
     for py in 0..pm_h {
         let row_off = (py as usize) * stride;
         if py < sy_min || py >= sy_max {
@@ -1359,19 +1380,30 @@ fn apply_pill_sdf_clip(pixmap: &mut PixmapMut<'_>, scale: f32, pill: DipRect, ra
             }
             continue;
         }
+        let pfy = (py as f32) + 0.5;
         if py < y0 || py >= y1 {
-            for px in 0..pm_w {
+            for px in 0..sx_sh_min {
                 let off = row_off + (px as usize) * 4;
+                data[off..off + 4].fill(0);
+            }
+            for px in sx_sh_max..pm_w {
+                let off = row_off + (px as usize) * 4;
+                data[off..off + 4].fill(0);
+            }
+            for px in sx_sh_min..sx_sh_max {
+                let off = row_off + (px as usize) * 4;
+                let sh_a = exact_shadow_alpha((px as f32) + 0.5, pfy, mx, my, ix, iy, rad, sh_dy, sh_spread);
                 if data[off] > 0 || data[off + 1] > 0 || data[off + 2] > 0 {
                     data[off] = 0;
                     data[off + 1] = 0;
                     data[off + 2] = 0;
-                    data[off + 3] = 0;
+                    data[off + 3] = sh_a;
+                } else if data[off + 3] > sh_a {
+                    data[off + 3] = sh_a;
                 }
             }
             continue;
         }
-        let pfy = (py as f32) + 0.5;
         let (sx0, sx1) = if pfy >= t + rad + 1.0 && pfy <= b - rad - 1.0 {
             ((l + 1.0).ceil() as i32, (r - 1.0).floor() as i32)
         } else {
@@ -1380,17 +1412,26 @@ fn apply_pill_sdf_clip(pixmap: &mut PixmapMut<'_>, scale: f32, pill: DipRect, ra
         let sx0 = sx0.clamp(x0, x1);
         let sx1 = sx1.clamp(sx0, x1);
         for px in (0..sx0).chain(sx1..pm_w) {
+            let off = row_off + (px as usize) * 4;
+            if px < sx_sh_min || px >= sx_sh_max {
+                if data[off] != 0 || data[off + 1] != 0 || data[off + 2] != 0 || data[off + 3] != 0 {
+                    data[off..off + 4].fill(0);
+                }
+                continue;
+            }
             let pfx = (px as f32) + 0.5;
             let dx = (pfx - mx).abs() - ix;
             let dy = (pfy - my).abs() - iy;
             let sd = (dx.max(0.0).powi(2) + dy.max(0.0).powi(2)).sqrt() + dx.max(dy).min(0.0) - rad;
             if sd > 0.7 {
-                let off = row_off + (px as usize) * 4;
+                let sh_a = exact_shadow_alpha(pfx, pfy, mx, my, ix, iy, rad, sh_dy, sh_spread);
                 if data[off] > 0 || data[off + 1] > 0 || data[off + 2] > 0 {
                     data[off] = 0;
                     data[off + 1] = 0;
                     data[off + 2] = 0;
-                    data[off + 3] = data[off + 3].min(88);
+                    data[off + 3] = sh_a;
+                } else if data[off + 3] > sh_a {
+                    data[off + 3] = sh_a;
                 }
             }
         }
@@ -1554,6 +1595,11 @@ impl Renderer {
         self.assets.profile_phases(&mut pm, frame)
     }
 
+    pub fn invalidate_surface(&mut self) {
+        self.layered_ready = false;
+        self.prev_dirty_px = None;
+    }
+
     pub fn render(&mut self, frame: &RenderFrameData<'_>, dst_x_px: i32, dst_y_px: i32) -> Result<(), String> {
         let Some(ref surface) = self.surface else {
             return Ok(());
@@ -1568,21 +1614,22 @@ impl Renderer {
         self.assets.fonts.set_preset(frame.font_preset);
         let curr_dirty = dirty_bounds_for_layout(frame.layout, self.assets.scale, w, h);
         let dib = unsafe { std::slice::from_raw_parts_mut(surface.bits_ptr, dib_len) };
-        if self.layered_ready {
-            if let Some(prev) = self.prev_dirty_px {
-                zero_dib_rect(dib, w, h, prev);
-            }
-        } else {
-            dib.fill(0);
-        }
+        dib.fill(0);
 
         {
             let mut pm = PixmapMut::from_bytes(dib, w, h).ok_or("PixmapMut::from_bytes failed")?;
-            // Surface is already pre-zeroed inside prev_dirty_px and written directly in premultiplied BGRA.
+            // Surface is cleanly pre-zeroed; write directly in premultiplied BGRA strictly inside active_clip_px.
             self.assets.draw_frame(&mut pm, frame, false);
         }
 
         let union_dirty = union_dirty_rects(self.prev_dirty_px, curr_dirty);
+        // When collapsing settles cleanly onto Idle/Compact, flush once across the whole layered window so DWM drops any prior tiles.
+        let force_full_ulw = frame.expand_t <= 0.005
+            && self.prev_dirty_px.is_some_and(|p| {
+                curr_dirty.is_none_or(|c| {
+                    (p[2] - p[0]) > (c[2] - c[0]) + 4 || (p[3] - p[1]) > (c[3] - c[1]) + 4
+                })
+            });
         unsafe {
             let screen_dc = GetDC(None);
             let pt_dst = POINT { x: dst_x_px, y: dst_y_px };
@@ -1594,9 +1641,7 @@ impl Renderer {
                 SourceConstantAlpha: 255,
                 AlphaFormat: AC_SRC_ALPHA as u8,
             };
-            let ulw_res = if self.layered_ready
-                && let Some(u) = union_dirty
-            {
+            let ulw_res = if self.layered_ready && !force_full_ulw && let Some(u) = union_dirty {
                 let dirty_win = RECT {
                     left: u[0],
                     top: u[1],
@@ -1948,7 +1993,7 @@ impl RenderAssets {
         b: u8,
         alpha: f32,
     ) {
-        fill_rr_fast(pm, self.scale, rect, radius, r, g, b, alpha, self.is_bgra);
+        fill_rr_fast(pm, self.scale, rect, radius, r, g, b, alpha, self.active_clip_px, self.is_bgra);
     }
 
     #[inline(always)]
@@ -1963,7 +2008,7 @@ impl RenderAssets {
         b: u8,
         alpha: f32,
     ) {
-        fill_circle_fast(pm, self.scale, cx, cy, r_dip, r, g, b, alpha, self.is_bgra);
+        fill_circle_fast(pm, self.scale, cx, cy, r_dip, r, g, b, alpha, self.active_clip_px, self.is_bgra);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1988,6 +2033,7 @@ impl RenderAssets {
             0,
             0.0,
             Some((r, g, b, alpha, width_dip)),
+            self.active_clip_px,
             self.is_bgra,
         );
     }
@@ -2015,6 +2061,7 @@ impl RenderAssets {
                 238,
                 0.96 * alpha,
                 Some((255, 255, 255, 0.55 * alpha, 0.85)),
+                self.active_clip_px,
                 self.is_bgra,
             );
             return;
@@ -2036,6 +2083,7 @@ impl RenderAssets {
             b,
             fill_a * alpha,
             Some((255, 255, 255, border_a * alpha, 0.85)),
+            self.active_clip_px,
             self.is_bgra,
         );
     }
@@ -2137,7 +2185,7 @@ impl RenderAssets {
             let body_a = body_cov * 0.945;
 
             let y_frac = ((pfy - t) / h_span).clamp(0.0, 1.0);
-            let dark_a = body_a + sh_cov * (1.0 - body_a);
+            let dark_a = body_a + sh_cov * (1.0 - body_cov);
             let (base_pre_r, base_pre_g, base_pre_b) = if body_a > 0.001 {
                 (
                     lerp(30.0, 19.0, y_frac) * body_a,
@@ -2513,11 +2561,14 @@ impl RenderAssets {
             return;
         };
         let clip_px = [
-            (clip_dip.left * self.scale).floor() as i32,
-            (clip_dip.top * self.scale).floor() as i32,
-            (clip_dip.right * self.scale).ceil() as i32,
-            (clip_dip.bottom * self.scale).ceil() as i32,
+            ((clip_dip.left * self.scale).floor() as i32).max(self.active_clip_px[0]),
+            ((clip_dip.top * self.scale).floor() as i32).max(self.active_clip_px[1]),
+            ((clip_dip.right * self.scale).ceil() as i32).min(self.active_clip_px[2]),
+            ((clip_dip.bottom * self.scale).ceil() as i32).min(self.active_clip_px[3]),
         ];
+        if clip_px[0] >= clip_px[2] || clip_px[1] >= clip_px[3] {
+            return;
+        }
         blend_alpha_mask_into_pixmap(
             pm,
             &rt.alpha,
@@ -2541,6 +2592,7 @@ impl RenderAssets {
         rect: DipRect,
         radius: f32,
         alpha: f32,
+        clip_px: [i32; 4],
     ) {
         let px_rect = DipRect::from_xywh(
             rect.left * scale,
@@ -2548,6 +2600,13 @@ impl RenderAssets {
             rect.width() * scale,
             rect.height() * scale,
         );
+        if (px_rect.right.floor() as i32) <= clip_px[0]
+            || (px_rect.left.ceil() as i32) >= clip_px[2]
+            || (px_rect.bottom.floor() as i32) <= clip_px[1]
+            || (px_rect.top.ceil() as i32) >= clip_px[3]
+        {
+            return;
+        }
         let Some(path) = rounded_rect_path(px_rect, radius * scale) else {
             return;
         };
@@ -2631,6 +2690,19 @@ impl RenderAssets {
     ) {
         let scale = self.scale;
         let is_bgra = self.is_bgra;
+        let px_bounds = [
+            ((cx - radius - stroke_w) * scale).floor() as i32,
+            ((cy - radius - stroke_w) * scale).floor() as i32,
+            ((cx + radius + stroke_w) * scale).ceil() as i32,
+            ((cy + radius + stroke_w) * scale).ceil() as i32,
+        ];
+        if px_bounds[2] <= self.active_clip_px[0]
+            || px_bounds[0] >= self.active_clip_px[2]
+            || px_bounds[3] <= self.active_clip_px[1]
+            || px_bounds[1] >= self.active_clip_px[3]
+        {
+            return;
+        }
         if let Some(bg_circle) = PathBuilder::from_circle(cx, cy, radius) {
             let mut paint = Paint::default();
             paint.set_color(sk_rgba(is_bgra, 255, 255, 255, 0.14 * alpha));
@@ -2698,8 +2770,11 @@ impl RenderAssets {
             }
             self.render_body(pm, main_pill, frame);
             self.active_clip_px = [0, 0, pm.width() as i32, pm.height() as i32];
-            let need_clip = frame.expand_t > 0.02
-                && (!matches!(frame.visual_state, IslandVisualState::Expanded) || frame.expand_t < 0.985);
+            let need_clip = frame.expand_t > 0.01
+                && (frame.expand_t < 0.995
+                    || !matches!(frame.visual_state, IslandVisualState::Expanded)
+                    || main_pill.width() < EXPANDED_W_DIP - 1.0
+                    || main_pill.height() < EXPANDED_H_DIP - 1.0);
             if need_clip {
                 apply_pill_sdf_clip(pm, scale, main_pill, frame.layout.radius_dip);
             }
@@ -2738,8 +2813,11 @@ impl RenderAssets {
             self.active_clip_px = [0, 0, pm.width() as i32, pm.height() as i32];
             d_body = t3.elapsed().as_secs_f64() * 1000.0;
             let t2 = std::time::Instant::now();
-            let need_clip = frame.expand_t > 0.02
-                && (!matches!(frame.visual_state, IslandVisualState::Expanded) || frame.expand_t < 0.985);
+            let need_clip = frame.expand_t > 0.01
+                && (frame.expand_t < 0.995
+                    || !matches!(frame.visual_state, IslandVisualState::Expanded)
+                    || main_pill.width() < EXPANDED_W_DIP - 1.0
+                    || main_pill.height() < EXPANDED_H_DIP - 1.0);
             if need_clip {
                 apply_pill_sdf_clip(pm, scale, main_pill, frame.layout.radius_dip);
             }
@@ -2833,7 +2911,7 @@ impl RenderAssets {
         };
         let av_r = DipRect::from_xywh(pill.left + 12.0, pill.center_y() - 18.0, 36.0, 36.0);
         if let Some((_, _, _, _, ref av_pm)) = self.notif_avatar_pixmap {
-            Self::draw_rounded_pixmap(pm, self.scale, av_pm, av_r, 18.0, alpha);
+            Self::draw_rounded_pixmap(pm, self.scale, av_pm, av_r, 18.0, alpha, self.active_clip_px);
         } else {
             self.fill_rr(pm, av_r, 12.0, 232, 234, 238, 0.14 * alpha);
             self.draw_icon_clipped(pm, IconId::Bell, av_r.left + 9.0, av_r.top + 9.0, 18.0, 240, 242, 246, 0.94 * alpha);
@@ -2898,7 +2976,7 @@ impl RenderAssets {
     fn render_compact_media(&mut self, pm: &mut PixmapMut<'_>, pill: DipRect, frame: &RenderFrameData<'_>, alpha: f32) {
         let art_box = DipRect::from_xywh(pill.left + 9.0, pill.top + 7.0, 22.0, 22.0);
         if let Some((_, ref cov)) = self.cover_pixmap {
-            Self::draw_rounded_pixmap(pm, self.scale, cov, art_box, 6.0, alpha);
+            Self::draw_rounded_pixmap(pm, self.scale, cov, art_box, 6.0, alpha, self.active_clip_px);
         } else {
             self.draw_sf_icon(pm, IconId::Waveform, pill.left + 12.0, pill.top + 10.0, 16.0, 240, 242, 246, 0.88 * alpha);
         }
@@ -3400,7 +3478,7 @@ impl RenderAssets {
         if !frame.media.title.is_empty() || frame.media.is_playing {
             let art_r = DipRect::from_xywh(chip.left + 9.0, chip.top + 10.0, 44.0, 44.0);
             if let Some((_, ref cov)) = self.cover_pixmap {
-                Self::draw_rounded_pixmap(pm, self.scale, cov, art_r, 9.0, alpha);
+                Self::draw_rounded_pixmap(pm, self.scale, cov, art_r, 9.0, alpha, self.active_clip_px);
             } else {
                 self.fill_rr(pm, art_r, 9.0, 32, 34, 41, 0.90 * alpha);
                 self.draw_icon_clipped(pm, IconId::Waveform, art_r.left + 12.0, art_r.top + 12.0, 20.0, 228, 231, 238, 0.90 * alpha);
@@ -3738,7 +3816,7 @@ impl RenderAssets {
         let art_rect = DipRect::from_xywh(x0 + 22.0, y0 + 52.0, 64.0, 64.0);
         self.fill_rr(pm, art_rect, 14.0, 255, 255, 255, 0.08 * alpha);
         if let Some((_, ref cov)) = self.cover_pixmap {
-            Self::draw_rounded_pixmap(pm, self.scale, cov, art_rect, 14.0, alpha);
+            Self::draw_rounded_pixmap(pm, self.scale, cov, art_rect, 14.0, alpha, self.active_clip_px);
         } else {
             self.draw_icon_clipped(pm, IconId::Waveform, art_rect.left + 18.0, art_rect.top + 18.0, 28.0, 240, 242, 246, 0.72 * alpha);
         }
@@ -4472,7 +4550,19 @@ mod tests {
             assert_eq!(flat_black_px, 0, "{label}: found flat #000000 solid pixels ({flat_black_px})");
         };
 
-        assert_no_green_blue_or_flat_black("Idle", r.render_to_pixmap(&base_frame));
+        let idle_px = r.render_to_pixmap(&base_frame);
+        assert_no_green_blue_or_flat_black("Idle", idle_px);
+        // Verify chassis interior alpha uniformity across corner strips & mid fill (no 246 vs 241 seam)
+        let idle_p = idle_layout.rects[0];
+        let cy_px = (idle_p.center_y() * 1.25).round() as u32;
+        let x_left_pad = ((idle_p.left + 8.0) * 1.25).round() as u32;
+        let x_mid_band = ((idle_p.center_x() - 36.0) * 1.25).round() as u32;
+        let a_corner = idle_px[((cy_px * w_px + x_left_pad) as usize) * 4 + 3];
+        let a_center = idle_px[((cy_px * w_px + x_mid_band) as usize) * 4 + 3];
+        assert!(
+            a_corner == 241 && a_center == 241,
+            "expected uniform 241 chassis alpha across corner & interior strips, got corner={a_corner}, center={a_center}"
+        );
         let home_apps = RenderFrameData {
             visual_state: IslandVisualState::Expanded,
             layout: &exp_layout,
@@ -4701,5 +4791,138 @@ mod tests {
             false,
         );
         assert_eq!(hit, Some(HitTarget::PillBody));
+    }
+
+    #[test]
+    fn persistent_collapse_sequence_never_leaves_ghost_alpha_outside_curr_dirty() {
+        use crate::services::arbiter::ActivitySnapshot;
+        let scale = 1.25_f32;
+        let w_px = (HOST_W_DIP * scale).round() as u32;
+        let h_px = (HOST_H_DIP * scale).round() as u32;
+        let mut r = Renderer::new_headless(w_px, h_px, 120).expect("headless renderer init");
+        let apps = default_quick_apps();
+        let cal = build_calendar_snapshot(2026, 11, 30, 0);
+        let art = CoverArt {
+            width: 16,
+            height: 16,
+            bgra_premul: vec![180; 16 * 16 * 4],
+        };
+        let media = MediaSnapshot {
+            app_id: "spotifast.exe".into(),
+            cover_key: "test-cover".into(),
+            title: "Ghost Check Track".into(),
+            artist: "Artist".into(),
+            cover: Some(std::sync::Arc::new(art)),
+            is_playing: true,
+            ..Default::default()
+        };
+        let audio = AudioSnapshot { volume_pct: 68, muted: false, available: true };
+        let focus = FocusTimer::new(25);
+        let notes = vec![
+            NoteItem { id: 1, text: "Check To-Do".into(), done: false, created_ms: 10 },
+            NoteItem { id: 2, text: "Done To-Do".into(), done: true, created_ms: 20 },
+        ];
+        let mut arb = Arbiter::new(false);
+        let snap = ActivitySnapshot::default();
+        let mut persistent_dib = vec![0u8; (w_px as usize) * (h_px as usize) * 4];
+        let mut now_ms = 1_000u64;
+
+        arb.expand_tab(IslandTab::Home);
+        for step_idx in 0..220 {
+            if step_idx == 100 {
+                arb.collapse();
+            }
+            now_ms += 7;
+            let visual = arb.effective_state(now_ms, &snap);
+            let (tr, tr_rad) = compute_target_rect(visual, DockPosition::TopCenter, HOST_W_DIP, HOST_H_DIP);
+            arb.sync_geom_targets([tr.left, tr.top, tr.width(), tr.height()], tr_rad);
+            arb.tick(now_ms, 1.0 / 144.0, &snap);
+            let layout = compute_docked_layout(&arb, visual, DockPosition::TopCenter, HOST_W_DIP, HOST_H_DIP);
+            let curr_dirty = dirty_bounds_for_layout(&layout, scale, w_px, h_px).unwrap();
+
+            persistent_dib.fill(0);
+            let frame = RenderFrameData {
+                visual_state: visual,
+                layout: &layout,
+                expand_t: arb.expand_spring.value,
+                vol_expand_t: arb.vol_expand_spring.value,
+                vol_level_t: arb.vol_level_spring.value,
+                vol_waves: [1.0, 0.85, 0.72],
+                active_tab: arb.active_tab,
+                dock_position: DockPosition::TopCenter,
+                drag_locked: false,
+                pinned: arb.pinned,
+                snap_preview: None,
+                idle_show_clock: true,
+                idle_show_seconds: false,
+                auto_hide_fullscreen: true,
+                autostart_enabled: true,
+                monitor_label: "DISPLAY1",
+                clock_hh_mm: "19:09",
+                clock_ss: "00",
+                date_label: &cal.header_label,
+                font_preset: FontPreset::SegoeVariable,
+                calendar: &cal,
+                home_calendar_open: false,
+                media: &media,
+                media_visible: true,
+                eq_bands: [0.8, 0.6, 0.9, 0.5, 0.4, 0.3],
+                eq_color_mode: EqColorMode::Silver,
+                audio: &audio,
+                app_sessions: &[],
+                mixer_open: false,
+                batteries: &[],
+                focus: &focus,
+                shelf: &[],
+                shelf_drag_over: false,
+                quick_apps: &apps,
+                notes: &notes,
+                note_draft: "",
+                note_input_focused: false,
+                clips: &[],
+                notification: None,
+                toast_msg: None,
+                now_ms,
+                hover_target: None,
+            };
+            {
+                let mut pm = PixmapMut::from_bytes(&mut persistent_dib, w_px, h_px).unwrap();
+                r.assets.draw_frame(&mut pm, &frame, false);
+            }
+
+            let mut out_dirty_px = 0usize;
+            for py in 0..h_px as i32 {
+                for px_x in 0..w_px as i32 {
+                    if px_x >= curr_dirty[0] && px_x < curr_dirty[2] && py >= curr_dirty[1] && py < curr_dirty[3] {
+                        continue;
+                    }
+                    let off = ((py as u32 * w_px + px_x as u32) as usize) * 4;
+                    if persistent_dib[off] != 0
+                        || persistent_dib[off + 1] != 0
+                        || persistent_dib[off + 2] != 0
+                        || persistent_dib[off + 3] != 0
+                    {
+                        out_dirty_px += 1;
+                    }
+                }
+            }
+            assert_eq!(
+                out_dirty_px, 0,
+                "step {step_idx} (exp_t={:.3}): found {out_dirty_px} non-zero bytes outside curr_dirty {:?}",
+                arb.expand_spring.value, curr_dirty
+            );
+        }
+
+        // Settled Idle frame over pure white #FFFFFF below the pill must be 100% pure (255, 255, 255)
+        let mut stale_on_white = 0usize;
+        for py in (58.0 * scale).ceil() as u32..h_px {
+            for px_x in 0..w_px {
+                let off = ((py * w_px + px_x) as usize) * 4;
+                if persistent_dib[off + 3] != 0 {
+                    stale_on_white += 1;
+                }
+            }
+        }
+        assert_eq!(stale_on_white, 0, "settled Idle must have 0 non-transparent pixels below pill (got {stale_on_white})");
     }
 }

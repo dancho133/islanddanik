@@ -85,3 +85,9 @@ Written by /aar-loop after each session's After Action Review. Read this file be
 - Actual: Pre-frame QPC subtracted render time twice lowering 240Hz throughput, skipped rows risked mid-morph bleed, and low-alpha gray dates fell to 4.31:1 contrast before offscreen pixel luminance assertions caught it.
 - Why: True high-Hz pacing requires subtracting post-frame QPC from the next deadline, and premultiplied alpha text over #17191E requires measuring real blended RGB against 4.5:1 WCAG luminance.
 - tags: timing,240hz,rendering,wcag,ui
+
+## 2026-11-30 -- Clamp fill_rr_bordered_fast, draw_text_tracked, draw_arc_ring, and draw_rounded_pixmap inside active_clip_px, erase outside-pill pixels cleanly via exact sd_sh shadow alpha (never A=88 over RGB>0), apply sh_cov only to (1 - body_cov) in draw_squircle_shell, and test collapse sequences + all corners over pure white #FFFFFF.
+- Expected: Post-render apply_pill_sdf_clip and zero_dib_rect(prev_dirty_px) alone would keep collapsed layered windows transparent on light desktops.
+- Actual: Shrinking pills pushed fixed-offset Quick Launch cards outside curr_dirty where apply_pill_sdf_clip stamped A=88 black ghost rectangles over white pages, while sh_cov*(1-body_a) caused visible alpha 246 vs 241 corner/center seams on white backgrounds.
+- Why: UpdateLayeredWindowIndirect only clears inside prev_dirty_px and premultiplied corner alphas (246 vs 241) become starkly visible against #FFFFFF browser backgrounds.
+- tags: rendering,alpha,white-bg,layered-window,clipping

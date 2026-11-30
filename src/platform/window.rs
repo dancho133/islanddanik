@@ -938,6 +938,9 @@ impl AppController {
         let should_show = visual != IslandVisualState::Hidden && !self.hidden_for_screenshot;
         if should_show != self.window_shown {
             self.window_shown = should_show;
+            if !should_show {
+                self.renderer.invalidate_surface();
+            }
             unsafe {
                 let _ = ShowWindow(
                     self.hwnd,
