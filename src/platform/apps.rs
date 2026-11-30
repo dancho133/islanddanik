@@ -1,12 +1,11 @@
 use crate::config::{QuickAppEntry, QuickAppKind};
 use std::mem::size_of;
 use std::path::{Path, PathBuf};
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT, SIZE};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS,
-    DeleteDC, DeleteObject, GetDC, GetDIBits, HBITMAP, HGDIOBJ, ReleaseDC, SelectObject,
+    DeleteDC, DeleteObject, GetDC, HGDIOBJ, ReleaseDC, SelectObject,
 };
-use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::Threading::{
     AttachThreadInput, OpenProcess, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION,
     QueryFullProcessImageNameW,
@@ -15,10 +14,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY,
     VK_LMENU, VK_SPACE,
 };
-use windows::Win32::UI::Shell::{
-    ExtractIconExW, IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_BIGGERSIZEOK,
-    SIIGBF_ICONONLY, ShellExecuteW,
-};
+use windows::Win32::UI::Shell::{ExtractIconExW, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, DI_NORMAL, DestroyIcon, DrawIconEx, EnumWindows, GetForegroundWindow,
     GetWindowRect, GetWindowThreadProcessId, HICON, IsIconic, IsWindowVisible,
@@ -38,34 +34,6 @@ pub fn process_basename(path_str: &str) -> String {
         .file_name()
         .map(|s| s.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default()
-}
-
-struct HbmpGuard(HBITMAP);
-impl Drop for HbmpGuard {
-    fn drop(&mut self) {
-        if !self.0.is_invalid() {
-            unsafe {
-                let _ = DeleteObject(self.0.into());
-            }
-        }
-    }
-}
-
-struct ComGuard(bool);
-impl ComGuard {
-    fn ensure_sta() -> Self {
-        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-        Self(hr.is_ok())
-    }
-}
-impl Drop for ComGuard {
-    fn drop(&mut self) {
-        if self.0 {
-            unsafe {
-                CoUninitialize();
-            }
-        }
-    }
 }
 
 fn bgra_to_rgba_premul(pixels: &mut [u8]) {
@@ -193,57 +161,7 @@ pub fn extract_app_icon(path_str: &str, size_px: u32) -> Option<ExtractedIcon> {
     if let Some(icon) = extract_via_private_extract(&wide, sz) {
         return Some(icon);
     }
-    if let Some(icon) = extract_via_extract_icon_ex(&wide, sz) {
-        return Some(icon);
-    }
-
-    let _com = ComGuard::ensure_sta();
-    unsafe {
-        if let Ok(factory) = SHCreateItemFromParsingName::<_, _, IShellItemImageFactory>(&wide, None)
-            && let Ok(hbmp) = factory.GetImage(SIZE { cx: sz, cy: sz }, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK)
-        {
-            let _hbmp_guard = HbmpGuard(hbmp);
-            let screen_dc = GetDC(None);
-            let mem_dc = CreateCompatibleDC(Some(screen_dc));
-            if !mem_dc.is_invalid() {
-                let mut bmi = BITMAPINFO {
-                    bmiHeader: BITMAPINFOHEADER {
-                        biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                        biWidth: sz,
-                        biHeight: -sz,
-                        biPlanes: 1,
-                        biBitCount: 32,
-                        biCompression: BI_RGB.0,
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                };
-                let mut pixels = vec![0u8; (sz as usize) * (sz as usize) * 4];
-                let lines = GetDIBits(
-                    mem_dc,
-                    hbmp,
-                    0,
-                    sz as u32,
-                    Some(pixels.as_mut_ptr() as *mut _),
-                    &mut bmi,
-                    DIB_RGB_COLORS,
-                );
-                let _ = DeleteDC(mem_dc);
-                let _ = ReleaseDC(None, screen_dc);
-                if lines > 0 {
-                    bgra_to_rgba_premul(&mut pixels);
-                    return Some(ExtractedIcon {
-                        width: sz as u32,
-                        height: sz as u32,
-                        rgba_premul: pixels,
-                    });
-                }
-            } else {
-                let _ = ReleaseDC(None, screen_dc);
-            }
-        }
-    }
-    None
+    extract_via_extract_icon_ex(&wide, sz)
 }
 
 struct FindProcWindow {

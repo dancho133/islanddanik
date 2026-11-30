@@ -76,7 +76,7 @@ pub fn load_notes(path: &Path) -> NotesStore {
     let Ok(raw) = fs::read_to_string(path) else {
         return NotesStore::default();
     };
-    serde_json::from_str(&raw).unwrap_or_default()
+    serde_json::from_str(raw.trim_start_matches('\u{FEFF}')).unwrap_or_default()
 }
 
 pub fn save_notes(path: &Path, store: &NotesStore) -> Result<(), String> {
@@ -131,6 +131,13 @@ mod tests {
         save_notes(&path, &store).expect("save_notes should succeed");
         let mut loaded = load_notes(&path);
         assert_eq!(loaded, store);
+
+        // Verify UTF-8 BOM-prefixed notes.json files also deserialize cleanly.
+        let mut bom_bytes = vec![0xEF, 0xBB, 0xBF];
+        bom_bytes.extend_from_slice(std::fs::read(&path).unwrap().as_slice());
+        std::fs::write(&path, bom_bytes).unwrap();
+        assert_eq!(load_notes(&path), store);
+
         assert!(loaded.remove(id2));
         assert!(loaded.items.is_empty());
 

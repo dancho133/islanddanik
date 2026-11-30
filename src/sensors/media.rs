@@ -60,19 +60,19 @@ pub struct CoverArt {
 
 #[derive(Debug, Clone, Default)]
 pub struct CoverLruCache {
-    entries: VecDeque<(String, CoverArt)>,
+    entries: VecDeque<(String, Arc<CoverArt>)>,
 }
 
 impl CoverLruCache {
-    pub fn get_mut_promote(&mut self, key: &str) -> Option<&CoverArt> {
+    pub fn get_mut_promote(&mut self, key: &str) -> Option<Arc<CoverArt>> {
         let pos = self.entries.iter().position(|(k, _)| k == key)?;
         if let Some(entry) = self.entries.remove(pos) {
             self.entries.push_back(entry);
         }
-        self.entries.back().map(|(_, v)| v)
+        self.entries.back().map(|(_, v)| Arc::clone(v))
     }
 
-    pub fn insert(&mut self, key: String, art: CoverArt) {
+    pub fn insert(&mut self, key: String, art: Arc<CoverArt>) {
         if let Some(pos) = self.entries.iter().position(|(k, _)| k == &key) {
             self.entries.remove(pos);
         }
@@ -106,7 +106,7 @@ pub struct MediaSnapshot {
     pub duration_secs: u64,
     pub is_live: bool,
     pub cover_key: String,
-    pub cover: Option<CoverArt>,
+    pub cover: Option<Arc<CoverArt>>,
     pub updated_ms: u64,
 }
 
@@ -467,7 +467,7 @@ impl WorkerState {
         let cover_key = format!("{}|{}|{}", c.app_id, c.title, c.artist);
         let cover = if !c.title.is_empty() || !c.artist.is_empty() {
             if let Some(hit) = self.cover_cache.get_mut_promote(&cover_key) {
-                Some(hit.clone())
+                Some(hit)
             } else if let Some(props) = props_opt.as_ref() {
                 if let Ok(tref) = props.Thumbnail() {
                     if self.wic.is_none() {
@@ -477,8 +477,9 @@ impl WorkerState {
                         };
                     }
                     if let Some(art) = self.wic.as_ref().and_then(|wic| decode_thumbnail_wic(wic, &tref)) {
-                        self.cover_cache.insert(cover_key.clone(), art.clone());
-                        Some(art)
+                        let shared = Arc::new(art);
+                        self.cover_cache.insert(cover_key.clone(), Arc::clone(&shared));
+                        Some(shared)
                     } else {
                         None
                     }
@@ -685,11 +686,11 @@ mod tests {
         for i in 0..7 {
             cache.insert(
                 format!("k{i}"),
-                CoverArt {
+                Arc::new(CoverArt {
                     width: 2,
                     height: 2,
                     bgra_premul: vec![i as u8; 16],
-                },
+                }),
             );
             if i == 5 {
                 assert!(cache.get_mut_promote("k1").is_some());

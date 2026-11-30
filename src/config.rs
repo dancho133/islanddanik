@@ -4,7 +4,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// Current settings schema version.
-pub const CONFIG_SCHEMA_VERSION: u32 = 2;
+pub const CONFIG_SCHEMA_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
 #[serde(tag = "mode", rename_all = "snake_case")]
@@ -20,12 +20,22 @@ pub enum DockPosition {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum EqColorMode {
     #[default]
-    Rgb,
+    Silver,
     Adaptive,
+    Rgb,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum FontPreset {
+    #[default]
+    SegoeVariable,
+    Inter,
+    CascadiaMono,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,6 +71,7 @@ pub struct AppConfig {
     pub user_hidden: bool,
     pub focus_minutes: u32,
     pub eq_color_mode: EqColorMode,
+    pub font_preset: FontPreset,
     pub shelf_paths: Vec<String>,
     pub quick_apps: Vec<QuickAppEntry>,
 }
@@ -164,7 +175,8 @@ impl Default for AppConfig {
             auto_hide_fullscreen: true,
             user_hidden: false,
             focus_minutes: 25,
-            eq_color_mode: EqColorMode::Rgb,
+            eq_color_mode: EqColorMode::Silver,
+            font_preset: FontPreset::SegoeVariable,
             shelf_paths: Vec::new(),
             quick_apps: default_quick_apps(),
         }
@@ -230,7 +242,9 @@ pub fn load_config(path: &Path) -> AppConfig {
             return AppConfig::default();
         }
     };
-    if cfg.schema_version == 0 {
+    if cfg.schema_version < CONFIG_SCHEMA_VERSION {
+        cfg.eq_color_mode = EqColorMode::Silver;
+        cfg.font_preset = FontPreset::SegoeVariable;
         cfg.schema_version = CONFIG_SCHEMA_VERSION;
     }
     cfg.focus_minutes = cfg.focus_minutes.clamp(1, 180);
@@ -338,23 +352,54 @@ mod tests {
         let loaded = load_config_with_migration(&new_path, &old_path);
         assert_eq!(loaded.focus_minutes, 45);
         assert_eq!(loaded.dock_position, DockPosition::TopCenter);
-        assert_eq!(loaded.eq_color_mode, EqColorMode::Rgb);
+        assert_eq!(loaded.eq_color_mode, EqColorMode::Silver);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn eq_color_mode_defaults_to_rgb_and_roundtrips_adaptive() {
+    fn eq_color_mode_defaults_to_silver_and_roundtrips_variants() {
         let dir = temp_test_dir("cfg_eq_mode");
         let path = dir.join("settings.json");
         std::fs::write(&path, r#"{"focus_minutes": 30}"#).unwrap();
         let legacy = load_config(&path);
-        assert_eq!(legacy.eq_color_mode, EqColorMode::Rgb);
+        assert_eq!(legacy.eq_color_mode, EqColorMode::Silver);
 
         let mut cfg = legacy;
         cfg.eq_color_mode = EqColorMode::Adaptive;
         save_config(&path, &cfg).unwrap();
         let reloaded = load_config(&path);
         assert_eq!(reloaded.eq_color_mode, EqColorMode::Adaptive);
+
+        cfg.eq_color_mode = EqColorMode::Rgb;
+        save_config(&path, &cfg).unwrap();
+        assert_eq!(load_config(&path).eq_color_mode, EqColorMode::Rgb);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_v2_config_and_font_preset_migrate_cleanly() {
+        let dir = temp_test_dir("cfg_v2_to_v3");
+        let path = dir.join("settings.json");
+        std::fs::write(
+            &path,
+            r#"{"schema_version":2,"monitor_device":"\\\\.\\DISPLAY2","dock_position":{"mode":"left"},"eq_color_mode":"adaptive","focus_minutes":50}"#,
+        )
+        .unwrap();
+        let cfg = load_config(&path);
+        assert_eq!(cfg.schema_version, 3);
+        assert_eq!(cfg.eq_color_mode, EqColorMode::Silver);
+        assert_eq!(cfg.font_preset, FontPreset::SegoeVariable);
+        assert_eq!(cfg.monitor_device.as_deref(), Some("\\\\.\\DISPLAY2"));
+        assert_eq!(cfg.dock_position, DockPosition::Left);
+        assert_eq!(cfg.focus_minutes, 50);
+
+        let mut mod_cfg = cfg;
+        mod_cfg.font_preset = FontPreset::CascadiaMono;
+        mod_cfg.eq_color_mode = EqColorMode::Rgb;
+        save_config(&path, &mod_cfg).unwrap();
+        let round = load_config(&path);
+        assert_eq!(round.font_preset, FontPreset::CascadiaMono);
+        assert_eq!(round.eq_color_mode, EqColorMode::Rgb);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

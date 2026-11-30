@@ -1,14 +1,15 @@
 use crate::config::{
-    AppConfig, DockPosition, EqColorMode, QuickAppKind, app_data_dir, legacy_app_data_dir,
-    load_config_with_migration, save_config,
+    AppConfig, DockPosition, EqColorMode, FontPreset, QuickAppKind, app_data_dir,
+    legacy_app_data_dir, load_config_with_migration, save_config,
 };
 use crate::logging::log_line;
 use crate::platform::apps::launch_quick_app;
 use crate::platform::autostart::{is_autostart_enabled, set_autostart_enabled};
 use crate::platform::gamemode::{ForegroundHook, is_fullscreen_active};
 use crate::platform::monitors::{
-    MonitorInfo, enable_per_monitor_dpi_v2, enumerate_monitors, select_monitor,
-    select_monitor_at_point, snap_dock_from_drag,
+    MonitorInfo, compute_dip_grab_anchor, enable_per_monitor_dpi_v2, enumerate_monitors,
+    resolve_drag_host_origin, select_monitor, select_monitor_at_point, snap_dock_from_drag,
+    virtual_desktop_bounds,
 };
 use crate::platform::screenshot::{begin_area_screenshot, take_last_screenshot_result};
 use crate::platform::tray::{
@@ -25,6 +26,7 @@ use crate::sensors::battery::BatteryMonitor;
 use crate::sensors::media::{MediaCommand, MediaMonitor};
 use crate::sensors::notifications::{NotificationMonitor, ToastNotification};
 use crate::services::arbiter::{ActivitySnapshot, Arbiter, IslandTab, IslandVisualState};
+use crate::services::calendar::{CalendarSnapshot, build_calendar_snapshot};
 use crate::services::clipboard::{
     ClipboardHistory, read_clipboard_text_if_allowed, write_clipboard_text,
 };
@@ -34,17 +36,18 @@ use crate::services::shelf::{
 };
 use crate::services::timer::{FocusPhase, FocusTimer, TimerMode};
 use crate::ui::renderer::{
-    HOST_H_DIP, HOST_W_DIP, HitTarget, PillLayout, RenderFrameData, Renderer, SEEK_W_DIP,
-    SEEK_X_DIP, compute_docked_layout, compute_target_rect, hit_test,
+    EXPANDED_RIGHT_EDGE_DIP, HOST_H_DIP, HOST_W_DIP, HitTarget, PillLayout, RenderFrameData,
+    Renderer, SEEK_W_DIP, SEEK_X_DIP, compute_docked_layout, compute_target_rect, hit_test,
 };
 use std::cell::RefCell;
 use std::mem::size_of;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicI32, AtomicIsize, AtomicU32, Ordering};
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT,
+    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, POINT,
     WAIT_OBJECT_0, WPARAM,
 };
+use windows::Win32::Graphics::Dwm::{DWM_TIMING_INFO, DwmGetCompositionTimingInfo};
 use windows::Win32::Graphics::Gdi::{DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW};
 use windows::Win32::System::DataExchange::{
     AddClipboardFormatListener, RemoveClipboardFormatListener,
@@ -66,17 +69,18 @@ use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, CallNextHookEx, CreateWindowExW, DefWindowProcW,
     DestroyWindow, DispatchMessageW, GWL_EXSTYLE, GWLP_USERDATA, GetCursorPos, GetForegroundWindow,
-    GetWindowLongPtrW, GetWindowLongW, GetWindowRect, HHOOK, HWND_TOPMOST, IDC_ARROW, KillTimer,
+    GetWindowLongPtrW, GetWindowLongW, HHOOK, HWND_TOPMOST, IDC_ARROW, KillTimer,
     LoadCursorW, MA_NOACTIVATE, MSG, MSLLHOOKSTRUCT, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx,
     PM_NOREMOVE, PM_REMOVE, PeekMessageW, PostMessageW, PostQuitMessage, QS_ALLINPUT,
     RegisterClassExW, RegisterWindowMessageW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetTimer,
     SetWindowLongPtrW, SetWindowLongW, SetWindowPos, SetWindowsHookExW, ShowWindow,
     TranslateMessage, UnhookWindowsHookEx, WA_INACTIVE, WH_MOUSE_LL, WM_ACTIVATE, WM_APP,
-    WM_CHAR, WM_CLIPBOARDUPDATE, WM_DESTROY, WM_DEVICECHANGE, WM_DISPLAYCHANGE, WM_DPICHANGED,
-    WM_DROPFILES, WM_HOTKEY, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONUP, WM_TIMER,
-    WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WM_CAPTURECHANGED, WM_CHAR, WM_CLIPBOARDUPDATE, WM_DESTROY, WM_DEVICECHANGE, WM_DISPLAYCHANGE,
+    WM_DPICHANGED, WM_DROPFILES, WM_HOTKEY, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT,
+    WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{HSTRING, w};
 
@@ -138,6 +142,16 @@ pub fn build_rgn_coords(layout: &PillLayout, scale: f32) -> Vec<[i32; 5]> {
         .collect()
 }
 
+pub fn sanitize_reported_refresh_hz(hz: u32) -> u32 {
+    if hz <= 1 {
+        60
+    } else if (24..=500).contains(&hz) {
+        hz
+    } else {
+        DEFAULT_FRAME_HZ
+    }
+}
+
 pub fn refresh_hz_to_period_100ns(hz: u32) -> i64 {
     let effective = if (24..=500).contains(&hz) {
         hz
@@ -147,21 +161,57 @@ pub fn refresh_hz_to_period_100ns(hz: u32) -> i64 {
     (10_000_000.0_f64 / (effective as f64)).round() as i64
 }
 
-fn query_monitor_refresh_hz(device_name: &str) -> u32 {
+pub fn advance_deadline(now_qpc: i64, next_qpc: i64, period_qpc: i64) -> (bool, i64) {
+    let p = period_qpc.max(1);
+    if now_qpc < next_qpc {
+        return (false, next_qpc);
+    }
+    let mut updated = next_qpc.saturating_add(p);
+    if updated <= now_qpc {
+        updated = now_qpc.saturating_add(p);
+    }
+    (true, updated)
+}
+
+fn query_display_period_qpc(hwnd: HWND, mon: &MonitorInfo, qpc_freq: i64) -> (u32, i64) {
     let mut dm = DEVMODEW {
         dmSize: size_of::<DEVMODEW>() as u16,
         ..Default::default()
     };
-    let hname = HSTRING::from(device_name);
+    let hname = HSTRING::from(mon.device_name.as_str());
     let ok = unsafe { EnumDisplaySettingsW(&hname, ENUM_CURRENT_SETTINGS, &mut dm) }.as_bool();
-    if ok && (24..=500).contains(&dm.dmDisplayFrequency) {
-        dm.dmDisplayFrequency
+    let dm_hz = if ok {
+        sanitize_reported_refresh_hz(dm.dmDisplayFrequency)
     } else {
-        DEFAULT_FRAME_HZ
+        60
+    };
+
+    if mon.is_primary {
+        let mut ti = DWM_TIMING_INFO {
+            cbSize: size_of::<DWM_TIMING_INFO>() as u32,
+            ..Default::default()
+        };
+        if unsafe { DwmGetCompositionTimingInfo(hwnd, &mut ti) }.is_ok()
+            && ti.rateRefresh.uiDenominator > 0
+            && ti.qpcRefreshPeriod > 0
+        {
+            let dwm_hz =
+                (ti.rateRefresh.uiNumerator as f64) / (ti.rateRefresh.uiDenominator as f64);
+            if (24.0..=500.0).contains(&dwm_hz)
+                && (dwm_hz - dm_hz as f64).abs() <= 2.5
+            {
+                let period_qpc = ((qpc_freq as f64) / dwm_hz).round().max(1.0) as i64;
+                return (dwm_hz.round() as u32, period_qpc);
+            }
+        }
     }
+
+    let period_qpc = ((qpc_freq as f64) / (dm_hz as f64)).round().max(1.0) as i64;
+    (dm_hz, period_qpc)
 }
 
 struct QpcClock {
+    freq_i64: i64,
     freq: f64,
     start_qpc: i64,
     start_tick_ms: u64,
@@ -178,6 +228,7 @@ impl QpcClock {
         }
         let start_tick_ms = unsafe { GetTickCount64() };
         Self {
+            freq_i64: f.max(1),
             freq: (f.max(1) as f64),
             start_qpc: c,
             start_tick_ms,
@@ -185,11 +236,15 @@ impl QpcClock {
         }
     }
 
-    fn sample(&mut self) -> (u64, f32) {
+    fn now_qpc(&self) -> i64 {
         let mut c = 0i64;
         unsafe {
             let _ = QueryPerformanceCounter(&mut c);
         }
+        c
+    }
+
+    fn sample_at_qpc(&mut self, c: i64) -> (u64, f32) {
         let elapsed_secs = ((c.saturating_sub(self.start_qpc)) as f64 / self.freq).max(0.0);
         let dt_secs = (elapsed_secs - self.prev_elapsed_secs).clamp(0.0, 0.05) as f32;
         self.prev_elapsed_secs = elapsed_secs;
@@ -200,45 +255,18 @@ impl QpcClock {
     }
 
     fn now_ms(&self) -> u64 {
-        let mut c = 0i64;
-        unsafe {
-            let _ = QueryPerformanceCounter(&mut c);
-        }
+        let c = self.now_qpc();
         let elapsed_secs = ((c.saturating_sub(self.start_qpc)) as f64 / self.freq).max(0.0);
         self.start_tick_ms
             .saturating_add((elapsed_secs * 1000.0) as u64)
     }
 }
 
-fn format_local_clock() -> (String, String, String, u16) {
+fn local_clock_hms() -> (i32, u32, u32, String, String, u16) {
     let st = unsafe { GetLocalTime() };
     let hh_mm = format!("{:02}:{:02}", st.wHour, st.wMinute);
     let ss = format!("{:02}", st.wSecond);
-    let dow = match st.wDayOfWeek {
-        0 => "Sun",
-        1 => "Mon",
-        2 => "Tue",
-        3 => "Wed",
-        4 => "Thu",
-        5 => "Fri",
-        _ => "Sat",
-    };
-    let mon = match st.wMonth {
-        1 => "Jan",
-        2 => "Feb",
-        3 => "Mar",
-        4 => "Apr",
-        5 => "May",
-        6 => "Jun",
-        7 => "Jul",
-        8 => "Aug",
-        9 => "Sep",
-        10 => "Oct",
-        11 => "Nov",
-        _ => "Dec",
-    };
-    let date_label = format!("{dow}, {mon} {}", st.wDay);
-    (hh_mm, ss, date_label, st.wSecond)
+    (st.wYear as i32, st.wMonth as u32, st.wDay as u32, hh_mm, ss, st.wSecond)
 }
 
 fn pointer_dip(lparam: LPARAM, scale: f32) -> (f32, f32) {
@@ -262,8 +290,8 @@ pub fn volume_scalar_from_hit(
     }
     if visual == IslandVisualState::Expanded && !mixer_open && vol_expand_t > 0.15 {
         let ve = vol_expand_t.clamp(0.0, 1.0);
-        let cap_w = 42.0 + (138.0 - 42.0) * ve;
-        let cap_x = pill.left + 450.0 - cap_w;
+        let cap_w = 42.0 + (154.0 - 42.0) * ve;
+        let cap_x = pill.left + EXPANDED_RIGHT_EDGE_DIP - cap_w;
         let track_w = (cap_w - 48.0).max(16.0);
         let track_x = cap_x + 38.0;
         return Some(((x_dip - track_x) / track_w).clamp(0.0, 1.0));
@@ -342,9 +370,8 @@ enum DeferredModal {
 
 struct PillDragState {
     start_cursor_px: [i32; 2],
-    grab_from_host_px: [i32; 2],
-    pill_local_center_px: [i32; 2],
-    pill_local_bounds_px: [i32; 4],
+    grab_from_pill_dip: [f32; 2],
+    pill_local_dip: [f32; 4],
     frozen_dock: DockPosition,
     active_dragging: bool,
 }
@@ -373,7 +400,8 @@ struct AppController {
     monitors: Vec<MonitorInfo>,
     active_monitor: MonitorInfo,
     win_bounds_px: [i32; 4],
-    frame_period_100ns: i64,
+    frame_period_qpc: i64,
+    active_refresh_hz: u32,
     arbiter: Arbiter,
     focus: FocusTimer,
     shelf: FileShelf,
@@ -412,11 +440,15 @@ struct AppController {
     window_shown: bool,
     hidden_for_screenshot: bool,
     dirty: bool,
+    position_dirty: bool,
     last_drawn_sec: u16,
     last_drawn_hh_mm: String,
     cached_hh_mm: String,
     cached_ss: String,
-    cached_date_label: String,
+    cached_cal_key: (i32, u32, u32, i32),
+    cached_calendar: CalendarSnapshot,
+    home_calendar_open: bool,
+    home_month_offset: i32,
     last_cursor_halfsec: u64,
     last_collapsed_click_expand_ms: u64,
 }
@@ -597,26 +629,25 @@ impl AppController {
         let should_hook =
             self.arbiter.expanded && !self.arbiter.user_hidden && !self.arbiter.game_hidden;
         if should_hook {
-            let mut wr = RECT::default();
-            if unsafe { GetWindowRect(self.hwnd, &mut wr) }.is_ok() {
-                let scale = self.active_monitor.scale();
-                let dock = self
-                    .pill_drag
-                    .as_ref()
-                    .filter(|d| d.active_dragging)
-                    .map(|d| d.frozen_dock)
-                    .unwrap_or(self.cfg.dock_position);
-                let (p, _) = compute_target_rect(
-                    IslandVisualState::Expanded,
-                    dock,
-                    HOST_W_DIP,
-                    HOST_H_DIP,
-                );
-                CLICK_HOOK_RECT_L.store(wr.left + (p.left * scale).round() as i32, Ordering::Relaxed);
-                CLICK_HOOK_RECT_T.store(wr.top + (p.top * scale).round() as i32, Ordering::Relaxed);
-                CLICK_HOOK_RECT_R.store(wr.left + (p.right * scale).round() as i32, Ordering::Relaxed);
-                CLICK_HOOK_RECT_B.store(wr.top + (p.bottom * scale).round() as i32, Ordering::Relaxed);
-            }
+            let scale = self.active_monitor.scale();
+            let dock = self
+                .pill_drag
+                .as_ref()
+                .filter(|d| d.active_dragging)
+                .map(|d| d.frozen_dock)
+                .unwrap_or(self.cfg.dock_position);
+            let (p, _) = compute_target_rect(
+                IslandVisualState::Expanded,
+                dock,
+                HOST_W_DIP,
+                HOST_H_DIP,
+            );
+            let wl = self.win_bounds_px[0];
+            let wt = self.win_bounds_px[1];
+            CLICK_HOOK_RECT_L.store(wl + (p.left * scale).round() as i32, Ordering::Relaxed);
+            CLICK_HOOK_RECT_T.store(wt + (p.top * scale).round() as i32, Ordering::Relaxed);
+            CLICK_HOOK_RECT_R.store(wl + (p.right * scale).round() as i32, Ordering::Relaxed);
+            CLICK_HOOK_RECT_B.store(wt + (p.bottom * scale).round() as i32, Ordering::Relaxed);
             if self.outside_hook.is_none() {
                 CLICK_OUTSIDE_HWND.store(self.hwnd.0 as isize, Ordering::Relaxed);
                 if let Ok(hhk) =
@@ -648,6 +679,13 @@ impl AppController {
         self.slow_timer_active = need_slow;
     }
 
+    fn update_refresh_period(&mut self) {
+        let (hz, period_qpc) =
+            query_display_period_qpc(self.hwnd, &self.active_monitor, self.clock.freq_i64);
+        self.active_refresh_hz = hz;
+        self.frame_period_qpc = period_qpc;
+    }
+
     fn needs_high_rate_tick(&self, now_ms: u64) -> bool {
         if !self.window_shown || self.hidden_for_screenshot {
             return false;
@@ -664,12 +702,6 @@ impl AppController {
         }
         let (_, audio_snap, snap) = self.activity_snapshot();
         let visual = self.arbiter.effective_state(now_ms, &snap);
-        if matches!(
-            visual,
-            IslandVisualState::VolumeHud | IslandVisualState::Notification
-        ) {
-            return true;
-        }
         if snap.media_playing
             && !audio_snap.muted
             && ((matches!(visual, IslandVisualState::Compact | IslandVisualState::Split)
@@ -685,14 +717,38 @@ impl AppController {
         false
     }
 
+    fn static_wake_delay_100ns(&self, now_ms: u64) -> Option<i64> {
+        let mut min_wait_ms: Option<u64> = None;
+        for deadline in [
+            self.arbiter.volume_hud_until_ms,
+            self.arbiter.notification_until_ms,
+            self.toast.as_ref().map(|(_, u)| *u),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let rem = deadline.saturating_sub(now_ms).max(1);
+            min_wait_ms = Some(min_wait_ms.map_or(rem, |m| m.min(rem)));
+        }
+        if self.note_input_focused {
+            let blink_rem = (500 - (now_ms % 500)).max(16);
+            min_wait_ms = Some(min_wait_ms.map_or(blink_rem, |m| m.min(blink_rem)));
+        }
+        if self.window_shown
+            && !self.hidden_for_screenshot
+            && (self.cfg.idle_show_seconds || self.focus.phase == FocusPhase::Running)
+        {
+            min_wait_ms = Some(min_wait_ms.map_or(500, |m| m.min(500)));
+        }
+        min_wait_ms.map(|ms| -(ms.clamp(2, 5_000) as i64 * 10_000))
+    }
+
     fn reposition_host_to_dock(&mut self, preserve_screen_continuity: bool) {
         let now_ms = self.clock.now_ms();
         let (_, _, snap) = self.activity_snapshot();
         let visual = self.arbiter.effective_state(now_ms, &snap);
         let old_bounds = self.win_bounds_px;
         let old_scale = self.active_monitor.scale();
-        let old_screen_x = old_bounds[0] as f32 + self.arbiter.geom_x.value * old_scale;
-        let old_screen_y = old_bounds[1] as f32 + self.arbiter.geom_y.value * old_scale;
 
         let new_bounds = self.active_monitor.host_bounds_for_dock(
             self.cfg.dock_position,
@@ -704,24 +760,14 @@ impl AppController {
             || new_bounds[3] != old_bounds[3]
             || (new_scale - old_scale).abs() > 0.01;
 
-        if new_bounds != self.win_bounds_px || size_or_dpi_changed {
-            self.win_bounds_px = new_bounds;
-            unsafe {
-                let _ = SetWindowPos(
-                    self.hwnd,
-                    Some(HWND_TOPMOST),
-                    new_bounds[0],
-                    new_bounds[1],
-                    new_bounds[2],
-                    new_bounds[3],
-                    SWP_NOACTIVATE | SWP_NOZORDER,
-                );
-            }
-            if size_or_dpi_changed
-                && let Err(err) =
-                    self.renderer
-                        .resize(new_bounds[2] as u32, new_bounds[3] as u32, self.active_monitor.dpi)
-            {
+        if size_or_dpi_changed {
+            self.win_bounds_px[2] = new_bounds[2];
+            self.win_bounds_px[3] = new_bounds[3];
+            if let Err(err) = self.renderer.resize(
+                new_bounds[2] as u32,
+                new_bounds[3] as u32,
+                self.active_monitor.dpi,
+            ) {
                 log_line("WARN", &err);
             }
         }
@@ -733,14 +779,12 @@ impl AppController {
             HOST_H_DIP,
         );
         if preserve_screen_continuity {
-            let max_x = (HOST_W_DIP - target_rect.width()).max(0.0);
-            let max_y = (HOST_H_DIP - target_rect.height()).max(0.0);
-            self.arbiter.geom_x.value =
-                ((old_screen_x - new_bounds[0] as f32) / new_scale).clamp(0.0, max_x);
-            self.arbiter.geom_y.value =
-                ((old_screen_y - new_bounds[1] as f32) / new_scale).clamp(0.0, max_y);
-            self.arbiter.geom_initialized = true;
+            self.arbiter
+                .sync_screen_target(new_bounds[0] as f32, new_bounds[1] as f32, true);
         } else {
+            self.win_bounds_px = new_bounds;
+            self.arbiter
+                .sync_screen_target(new_bounds[0] as f32, new_bounds[1] as f32, false);
             self.arbiter.geom_initialized = false;
         }
         self.arbiter.sync_geom_targets(
@@ -752,13 +796,17 @@ impl AppController {
             ],
             target_r,
         );
-        self.frame_period_100ns =
-            refresh_hz_to_period_100ns(query_monitor_refresh_hz(&self.active_monitor.device_name));
+        self.update_refresh_period();
         self.dirty = true;
+        self.position_dirty = true;
     }
 
     fn refresh_monitors(&mut self) {
         self.monitors = enumerate_monitors();
+        self.update_refresh_period();
+        if self.pill_drag.is_some() {
+            return;
+        }
         if let Some(chosen) = select_monitor(&self.monitors, self.cfg.monitor_device.as_deref()).cloned()
         {
             let prev_dev = self.active_monitor.device_name.clone();
@@ -775,6 +823,8 @@ impl AppController {
                 || self.active_monitor.device_name != prev_dev
             {
                 self.reposition_host_to_dock(false);
+            } else {
+                self.update_refresh_period();
             }
         }
     }
@@ -792,7 +842,12 @@ impl AppController {
     }
 
     fn on_frame_tick(&mut self) {
-        let (now_ms, dt_secs) = self.clock.sample();
+        let qpc = self.clock.now_qpc();
+        self.on_frame_tick_at(qpc);
+    }
+
+    fn on_frame_tick_at(&mut self, now_qpc: i64) {
+        let (now_ms, dt_secs) = self.clock.sample_at_qpc(now_qpc);
 
         if let Some((_, until)) = self.toast
             && now_ms >= until
@@ -826,7 +881,19 @@ impl AppController {
             pre_r,
         );
 
-        let arb_changed = self.arbiter.tick(now_ms, dt_secs, &snap);
+        let prev_wx = self.win_bounds_px[0];
+        let prev_wy = self.win_bounds_px[1];
+        let pre_expand = self.arbiter.expand_spring.value;
+        let pre_split = self.arbiter.split_spring.value;
+        let pre_vol = self.arbiter.vol_expand_spring.value;
+        let pre_vl = self.arbiter.vol_level_spring.value;
+        let pre_gx = self.arbiter.geom_x.value;
+        let pre_gy = self.arbiter.geom_y.value;
+        let pre_gw = self.arbiter.geom_w.value;
+        let pre_gh = self.arbiter.geom_h.value;
+        let pre_gr = self.arbiter.geom_r.value;
+
+        let _ = self.arbiter.tick(now_ms, dt_secs, &snap);
         let visual = self.arbiter.effective_state(now_ms, &snap);
         if visual != pre_visual {
             let (post_rect, post_r) =
@@ -841,6 +908,27 @@ impl AppController {
                 post_r,
             );
             self.dirty = true;
+        }
+        let shape_changed = (self.arbiter.expand_spring.value - pre_expand).abs() > 1e-4
+            || (self.arbiter.split_spring.value - pre_split).abs() > 1e-4
+            || (self.arbiter.vol_expand_spring.value - pre_vol).abs() > 1e-4
+            || (self.arbiter.vol_level_spring.value - pre_vl).abs() > 1e-4
+            || (self.arbiter.geom_x.value - pre_gx).abs() > 0.01
+            || (self.arbiter.geom_y.value - pre_gy).abs() > 0.01
+            || (self.arbiter.geom_w.value - pre_gw).abs() > 0.01
+            || (self.arbiter.geom_h.value - pre_gh).abs() > 0.01
+            || (self.arbiter.geom_r.value - pre_gr).abs() > 0.01;
+        if shape_changed {
+            self.dirty = true;
+        }
+        if self.arbiter.screen_initialized {
+            let cur_wx = self.arbiter.screen_x.value.round() as i32;
+            let cur_wy = self.arbiter.screen_y.value.round() as i32;
+            if cur_wx != prev_wx || cur_wy != prev_wy {
+                self.win_bounds_px[0] = cur_wx;
+                self.win_bounds_px[1] = cur_wy;
+                self.position_dirty = true;
+            }
         }
 
         if visual != IslandVisualState::Expanded && self.note_input_focused {
@@ -859,10 +947,10 @@ impl AppController {
             self.dirty = true;
         }
 
-        self.sync_outside_click_hook();
         self.sync_slow_timer(visual);
 
         if !should_show {
+            self.sync_outside_click_hook();
             self.audio.set_loopback_active(false);
             self.eq_levels = [0.0; EQ_BANDS];
             self.eq_settling = false;
@@ -887,7 +975,14 @@ impl AppController {
             self.cached_app_sessions = self.audio.sessions_snapshot();
         }
 
-        let (hh_mm, ss, date_label, cur_sec) = format_local_clock();
+        let (cur_yr, cur_mo, cur_day, hh_mm, ss, cur_sec) = local_clock_hms();
+        let cal_key = (cur_yr, cur_mo, cur_day, self.home_month_offset);
+        if cal_key != self.cached_cal_key {
+            self.cached_calendar =
+                build_calendar_snapshot(cur_yr, cur_mo, cur_day, self.home_month_offset);
+            self.cached_cal_key = cal_key;
+            self.dirty = true;
+        }
         if hh_mm != self.last_drawn_hh_mm {
             self.dirty = true;
         }
@@ -943,13 +1038,24 @@ impl AppController {
             self.dirty = true;
         }
 
-        if !self.dirty && !arb_changed {
+        if !self.dirty && !self.position_dirty {
+            self.sync_outside_click_hook();
             return;
+        }
+        if !self.dirty && self.position_dirty {
+            let (cw, ch) = (self.win_bounds_px[0], self.win_bounds_px[1]);
+            if let Err(err) = self.renderer.render_position_only(cw, ch) {
+                log_line("ERROR", &format!("render_position_only failed: {}", err));
+                self.dirty = true;
+            } else {
+                self.position_dirty = false;
+                self.sync_outside_click_hook();
+                return;
+            }
         }
 
         self.cached_hh_mm = hh_mm.clone();
         self.cached_ss = ss;
-        self.cached_date_label = date_label;
         self.last_drawn_hh_mm = hh_mm;
         self.last_drawn_sec = cur_sec;
         self.last_cursor_halfsec = halfsec;
@@ -985,7 +1091,10 @@ impl AppController {
             monitor_label: &self.active_monitor.device_name,
             clock_hh_mm: &self.cached_hh_mm,
             clock_ss: &self.cached_ss,
-            date_label: &self.cached_date_label,
+            date_label: &self.cached_calendar.header_label,
+            font_preset: self.cfg.font_preset,
+            calendar: &self.cached_calendar,
+            home_calendar_open: self.home_calendar_open,
             media: &media_snap,
             media_visible: self.arbiter.is_media_visible(&snap),
             eq_bands: self.eq_levels,
@@ -1015,6 +1124,8 @@ impl AppController {
             log_line("ERROR", &format!("render failed (state={:?}): {}", visual, err));
         }
         self.dirty = false;
+        self.position_dirty = false;
+        self.sync_outside_click_hook();
     }
 
     fn apply_seek_at(&self, x_dip: f32, layout: &PillLayout) {
@@ -1048,7 +1159,7 @@ impl AppController {
         let Some(sess) = self.cached_app_sessions.get(idx) else {
             return;
         };
-        let scalar = ((x_dip - (pill.left + 162.0)) / 246.0).clamp(0.0, 1.0);
+        let scalar = ((x_dip - (pill.left + 178.0)) / 306.0).clamp(0.0, 1.0);
         self.audio.set_app_volume(sess.pid, scalar);
         if let Some(s) = self.cached_app_sessions.get_mut(idx) {
             s.volume_pct = (scalar * 100.0).round() as u8;
@@ -1065,7 +1176,7 @@ impl AppController {
             self.cfg.monitor_device = Some(primary.device_name.clone());
             self.active_monitor = primary;
         }
-        self.reposition_host_to_dock(false);
+        self.reposition_host_to_dock(true);
         self.save_cfg();
         self.tray.update_tooltip(&build_tray_tooltip(
             self.arbiter.user_hidden,
@@ -1107,6 +1218,9 @@ impl AppController {
     ) {
         if !matches!(target, HitTarget::NoteInputFocus | HitTarget::NoteAddSubmit) {
             self.blur_note_input(true);
+        }
+        if target != HitTarget::PillBody {
+            self.last_collapsed_click_expand_ms = 0;
         }
 
         match target {
@@ -1212,7 +1326,7 @@ impl AppController {
             }
             HitTarget::TimerModeToggle => {
                 let mode = if let Some(pill) = layout.rects.first()
-                    && x_dip < pill.left + 331.0
+                    && x_dip < pill.left + 389.0
                 {
                     TimerMode::Countdown
                 } else {
@@ -1220,13 +1334,6 @@ impl AppController {
                 };
                 if mode != self.focus.mode {
                     self.focus.set_mode(mode);
-                } else {
-                    let toggled = if self.focus.mode == TimerMode::Countdown {
-                        TimerMode::Stopwatch
-                    } else {
-                        TimerMode::Countdown
-                    };
-                    self.focus.set_mode(toggled);
                 }
             }
             HitTarget::TimerAdjust(delta) => {
@@ -1256,10 +1363,12 @@ impl AppController {
             }
             HitTarget::NoteInputFocus => self.focus_note_input(),
             HitTarget::NoteAddSubmit => {
-                if self.note_draft.trim().is_empty() {
-                    self.focus_note_input();
-                } else {
+                if !self.note_draft.trim().is_empty() {
                     self.submit_note_draft(now_ms);
+                } else if self.note_input_focused {
+                    self.blur_note_input(true);
+                } else {
+                    self.focus_note_input();
                 }
             }
             HitTarget::NoteToggle(idx) => {
@@ -1324,17 +1433,49 @@ impl AppController {
             }
             HitTarget::ToggleEqColor => {
                 self.cfg.eq_color_mode = match self.cfg.eq_color_mode {
+                    EqColorMode::Silver => EqColorMode::Rgb,
                     EqColorMode::Rgb => EqColorMode::Adaptive,
-                    EqColorMode::Adaptive => EqColorMode::Rgb,
+                    EqColorMode::Adaptive => EqColorMode::Silver,
                 };
                 self.save_cfg();
                 self.show_toast(
                     match self.cfg.eq_color_mode {
+                        EqColorMode::Silver => "Equalizer: Monochrome Silver",
                         EqColorMode::Rgb => "Equalizer: RGB",
                         EqColorMode::Adaptive => "Equalizer: Cover Art",
                     },
                     now_ms,
                 );
+            }
+            HitTarget::CycleFontPreset => {
+                self.cfg.font_preset = match self.cfg.font_preset {
+                    FontPreset::SegoeVariable => FontPreset::Inter,
+                    FontPreset::Inter => FontPreset::CascadiaMono,
+                    FontPreset::CascadiaMono => FontPreset::SegoeVariable,
+                };
+                self.renderer.set_font_preset(self.cfg.font_preset);
+                self.save_cfg();
+                self.show_toast(
+                    match self.cfg.font_preset {
+                        FontPreset::SegoeVariable => "Font: Segoe Variable",
+                        FontPreset::Inter => "Font: Inter",
+                        FontPreset::CascadiaMono => "Font: Cascadia Mono",
+                    },
+                    now_ms,
+                );
+            }
+            HitTarget::HomeCalendarToggle => {
+                self.home_calendar_open = !self.home_calendar_open;
+                if !self.home_calendar_open {
+                    self.home_month_offset = 0;
+                }
+            }
+            HitTarget::HomeMonthNav(delta) => {
+                if delta == 0 {
+                    self.home_month_offset = 0;
+                } else {
+                    self.home_month_offset = (self.home_month_offset + delta).clamp(-24, 24);
+                }
             }
         }
         self.dirty = true;
@@ -1425,81 +1566,64 @@ impl AppController {
             self.arbiter.hover_since_ms = None;
         }
 
-        let raw_wx = pt.x - drag.grab_from_host_px[0];
-        let raw_wy = pt.y - drag.grab_from_host_px[1];
-        let local_bounds = drag.pill_local_bounds_px;
+        let grab_from_pill_dip = drag.grab_from_pill_dip;
+        let pill_local_dip = drag.pill_local_dip;
+        let mut dpi_changed = false;
 
         if let Some(mon) = select_monitor_at_point(&self.monitors, [pt.x, pt.y]).cloned()
             && mon.device_name != self.active_monitor.device_name
         {
             let old_dpi = self.active_monitor.dpi;
             self.active_monitor = mon;
-            let new_scale = self.active_monitor.scale();
             if self.active_monitor.dpi != old_dpi {
+                let new_scale = self.active_monitor.scale();
                 let w_px = (HOST_W_DIP * new_scale).round().max(1.0) as i32;
                 let h_px = (HOST_H_DIP * new_scale).round().max(1.0) as i32;
                 self.win_bounds_px[2] = w_px;
                 self.win_bounds_px[3] = h_px;
-                unsafe {
-                    let _ = SetWindowPos(
-                        self.hwnd,
-                        Some(HWND_TOPMOST),
-                        raw_wx,
-                        raw_wy,
-                        w_px,
-                        h_px,
-                        SWP_NOACTIVATE | SWP_NOZORDER,
-                    );
-                }
                 let _ = self
                     .renderer
                     .resize(w_px as u32, h_px as u32, self.active_monitor.dpi);
+                dpi_changed = true;
             }
-            self.frame_period_100ns = refresh_hz_to_period_100ns(query_monitor_refresh_hz(
-                &self.active_monitor.device_name,
-            ));
+            self.update_refresh_period();
         }
 
-        let [target_wx, target_wy] = clamp_drag_host_pos(
-            raw_wx,
-            raw_wy,
-            local_bounds,
-            self.active_monitor.rect_px,
+        let scale = self.active_monitor.scale();
+        let vbounds = virtual_desktop_bounds(&self.monitors);
+        let ([target_wx, target_wy], pill_bounds_px) = resolve_drag_host_origin(
+            [pt.x, pt.y],
+            grab_from_pill_dip,
+            pill_local_dip,
+            scale,
+            vbounds,
         );
-        let pill_bounds_px = [
-            target_wx + local_bounds[0],
-            target_wy + local_bounds[1],
-            target_wx + local_bounds[2],
-            target_wy + local_bounds[3],
-        ];
 
+        let moved = target_wx != self.win_bounds_px[0] || target_wy != self.win_bounds_px[1];
         self.win_bounds_px[0] = target_wx;
         self.win_bounds_px[1] = target_wy;
-        unsafe {
-            let _ = SetWindowPos(
-                self.hwnd,
-                Some(HWND_TOPMOST),
-                target_wx,
-                target_wy,
-                0,
-                0,
-                SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER,
-            );
+        self.arbiter
+            .sync_screen_target(target_wx as f32, target_wy as f32, false);
+        if moved {
+            self.position_dirty = true;
         }
 
         let candidate = snap_dock_from_drag(pill_bounds_px, [pt.x, pt.y], &self.active_monitor);
-        self.drag_snap_preview = match candidate {
+        let next_snap = match candidate {
             DockPosition::Custom { .. } => None,
             edge => Some(edge),
         };
-        self.dirty = true;
+        if next_snap != self.drag_snap_preview || dpi_changed {
+            self.drag_snap_preview = next_snap;
+            self.dirty = true;
+        }
     }
 
     fn finish_pill_drag(&mut self, now_ms: u64) {
         let Some(drag) = self.pill_drag.take() else {
             return;
         };
-        self.drag_snap_preview = None;
+        let had_snap_rim = self.drag_snap_preview.take().is_some();
         if !drag.active_dragging {
             let (_, _, snap) = self.activity_snapshot();
             let (visual, layout) = self.current_visual_and_layout(now_ms, &snap);
@@ -1508,20 +1632,20 @@ impl AppController {
             }
             return;
         }
-        let lb = drag.pill_local_bounds_px;
+        let s = self.active_monitor.scale();
         let pill_bounds_px = [
-            self.win_bounds_px[0] + lb[0],
-            self.win_bounds_px[1] + lb[1],
-            self.win_bounds_px[0] + lb[2],
-            self.win_bounds_px[1] + lb[3],
+            self.win_bounds_px[0] + (drag.pill_local_dip[0] * s).round() as i32,
+            self.win_bounds_px[1] + (drag.pill_local_dip[1] * s).round() as i32,
+            self.win_bounds_px[0] + (drag.pill_local_dip[2] * s).round() as i32,
+            self.win_bounds_px[1] + (drag.pill_local_dip[3] * s).round() as i32,
         ];
         let mut pt = POINT::default();
         let cursor_px = if unsafe { GetCursorPos(&mut pt) }.is_ok() {
             [pt.x, pt.y]
         } else {
             [
-                self.win_bounds_px[0] + drag.pill_local_center_px[0],
-                self.win_bounds_px[1] + drag.pill_local_center_px[1],
+                (pill_bounds_px[0] + pill_bounds_px[2]) / 2,
+                (pill_bounds_px[1] + pill_bounds_px[3]) / 2,
             ]
         };
         let final_dock = snap_dock_from_drag(pill_bounds_px, cursor_px, &self.active_monitor);
@@ -1533,7 +1657,9 @@ impl AppController {
             self.arbiter.user_hidden,
             Some(&self.active_monitor),
         ));
-        self.dirty = true;
+        if had_snap_rim {
+            self.dirty = true;
+        }
     }
 
     fn handle_message(&mut self, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<DeferredModal> {
@@ -1659,11 +1785,33 @@ impl AppController {
                     self.on_frame_tick();
                 }
             }
-            WM_DISPLAYCHANGE | WM_DPICHANGED => {
-                self.refresh_monitors();
-                self.refresh_gamemode();
-                self.dirty = true;
-                self.on_frame_tick();
+            WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
+                if self.pill_drag.is_none() {
+                    self.refresh_monitors();
+                    self.refresh_gamemode();
+                    self.dirty = true;
+                    self.on_frame_tick();
+                } else {
+                    self.update_refresh_period();
+                }
+            }
+            WM_DPICHANGED => {
+                if self.pill_drag.is_none() {
+                    self.refresh_monitors();
+                    self.refresh_gamemode();
+                    self.dirty = true;
+                    self.on_frame_tick();
+                }
+            }
+            WM_CAPTURECHANGED => {
+                self.drag_seek = false;
+                self.drag_volume = false;
+                self.drag_app_vol_idx = None;
+                self.pressed_shelf_drag = None;
+                if self.pill_drag.is_some() {
+                    let now_ms = self.clock.now_ms();
+                    self.finish_pill_drag(now_ms);
+                }
             }
             WM_MOUSEWHEEL => {
                 let delta = ((wparam.0 >> 16) as i16) as f32;
@@ -1694,6 +1842,8 @@ impl AppController {
                     self.mixer_open,
                     self.cached_app_sessions.len(),
                     self.arbiter.vol_expand_spring.value,
+                    self.note_input_focused,
+                    self.home_calendar_open,
                 );
                 if matches!(target, Some(HitTarget::AppVolSlider(_)))
                     && let Some(HitTarget::AppVolSlider(idx)) = target
@@ -1738,7 +1888,6 @@ impl AppController {
                 }
                 if self.pill_drag.is_some() {
                     self.update_pill_drag();
-                    self.on_frame_tick();
                     return None;
                 }
                 let (xd, yd) = pointer_dip(lparam, self.active_monitor.scale());
@@ -1780,6 +1929,8 @@ impl AppController {
                     self.mixer_open,
                     self.cached_app_sessions.len(),
                     self.arbiter.vol_expand_spring.value,
+                    self.note_input_focused,
+                    self.home_calendar_open,
                 );
                 let over_vol_capsule = visual == IslandVisualState::Expanded
                     && self.arbiter.active_tab == IslandTab::NowPlaying
@@ -1793,9 +1944,6 @@ impl AppController {
                 if new_hover != self.hover_target {
                     self.hover_target = new_hover;
                     self.dirty = true;
-                }
-                if self.dirty || self.arbiter.hover_since_ms.is_some() {
-                    self.on_frame_tick();
                 }
             }
             WM_MOUSELEAVE => {
@@ -1827,6 +1975,8 @@ impl AppController {
                     self.mixer_open,
                     self.cached_app_sessions.len(),
                     self.arbiter.vol_expand_spring.value,
+                    self.note_input_focused,
+                    self.home_calendar_open,
                 );
                 if !self.cfg.drag_locked
                     && (matches!(target, Some(HitTarget::PillBody))
@@ -1858,6 +2008,8 @@ impl AppController {
                     self.mixer_open,
                     self.cached_app_sessions.len(),
                     self.arbiter.vol_expand_spring.value,
+                    self.note_input_focused,
+                    self.home_calendar_open,
                 ) {
                     match target {
                         HitTarget::PillBody => {
@@ -1868,22 +2020,17 @@ impl AppController {
                                 let mut pt = POINT::default();
                                 if unsafe { GetCursorPos(&mut pt) }.is_ok() {
                                     let s = self.active_monitor.scale();
-                                    let pcx = (pill.center_x() * s).round() as i32;
-                                    let pcy = (pill.center_y() * s).round() as i32;
-                                    let pb = [
-                                        (pill.left * s).round() as i32,
-                                        (pill.top * s).round() as i32,
-                                        (pill.right * s).round() as i32,
-                                        (pill.bottom * s).round() as i32,
-                                    ];
+                                    let pill_local_dip = [pill.left, pill.top, pill.right, pill.bottom];
+                                    let grab_from_pill_dip = compute_dip_grab_anchor(
+                                        [pt.x, pt.y],
+                                        [self.win_bounds_px[0], self.win_bounds_px[1]],
+                                        pill_local_dip,
+                                        s,
+                                    );
                                     self.pill_drag = Some(PillDragState {
                                         start_cursor_px: [pt.x, pt.y],
-                                        grab_from_host_px: [
-                                            pt.x - self.win_bounds_px[0],
-                                            pt.y - self.win_bounds_px[1],
-                                        ],
-                                        pill_local_center_px: [pcx, pcy],
-                                        pill_local_bounds_px: pb,
+                                        grab_from_pill_dip,
+                                        pill_local_dip,
                                         frozen_dock: self.cfg.dock_position,
                                         active_dragging: false,
                                     });
@@ -2082,7 +2229,9 @@ unsafe extern "system" fn wnd_proc(
             | WM_HOTKEY
             | WM_DEVICECHANGE
             | WM_DISPLAYCHANGE
+            | WM_SETTINGCHANGE
             | WM_DPICHANGED
+            | WM_CAPTURECHANGED
             | WM_MOUSEMOVE
             | WM_MOUSELEAVE
             | WM_MOUSEWHEEL
@@ -2196,7 +2345,7 @@ pub fn run_overlay_app() -> Result<(), String> {
 
         let mut renderer =
             Renderer::new(hwnd, bounds[2] as u32, bounds[3] as u32, active_monitor.dpi)?;
-        renderer.register_app_icons(&cfg.quick_apps);
+        renderer.set_font_preset(cfg.font_preset);
 
         let shelf_drop = ShelfDropGuard::register(hwnd);
         if !shelf_drop.is_registered() {
@@ -2204,7 +2353,8 @@ pub fn run_overlay_app() -> Result<(), String> {
         }
 
         let hwnd_raw = hwnd.0 as isize;
-        let arbiter = Arbiter::new(cfg.user_hidden);
+        let mut arbiter = Arbiter::new(cfg.user_hidden);
+        arbiter.sync_screen_target(bounds[0] as f32, bounds[1] as f32, false);
         let focus = FocusTimer::new(cfg.focus_minutes);
         let shelf = FileShelf::from_config_paths(&cfg.shelf_paths);
         let media = MediaMonitor::start(hwnd_raw);
@@ -2213,9 +2363,11 @@ pub fn run_overlay_app() -> Result<(), String> {
         let notifications = NotificationMonitor::start(hwnd_raw);
         let tray = TrayIcon::add(hwnd, &build_tray_tooltip(cfg.user_hidden, Some(&active_monitor)));
         let fg_hook = ForegroundHook::install(hwnd_raw);
-        let frame_period_100ns =
-            refresh_hz_to_period_100ns(query_monitor_refresh_hz(&active_monitor.device_name));
-        let (init_hh_mm, init_ss, init_date, init_sec) = format_local_clock();
+        let clock = QpcClock::new();
+        let (active_refresh_hz, frame_period_qpc) =
+            query_display_period_qpc(hwnd, &active_monitor, clock.freq_i64);
+        let (init_yr, init_mo, init_day, init_hh_mm, init_ss, init_sec) = local_clock_hms();
+        let init_cal = build_calendar_snapshot(init_yr, init_mo, init_day, 0);
 
         let app_cell = Box::new(RefCell::new(AppController {
             hwnd,
@@ -2227,7 +2379,8 @@ pub fn run_overlay_app() -> Result<(), String> {
             monitors,
             active_monitor,
             win_bounds_px: bounds,
-            frame_period_100ns,
+            frame_period_qpc,
+            active_refresh_hz,
             arbiter,
             focus,
             shelf,
@@ -2246,7 +2399,7 @@ pub fn run_overlay_app() -> Result<(), String> {
             tray,
             _fg_hook: fg_hook,
             renderer,
-            clock: QpcClock::new(),
+            clock,
             hover_tracking: false,
             hover_target: None,
             pressed_shelf_drag: None,
@@ -2266,11 +2419,15 @@ pub fn run_overlay_app() -> Result<(), String> {
             window_shown: false,
             hidden_for_screenshot: false,
             dirty: true,
+            position_dirty: true,
             last_drawn_sec: init_sec,
             last_drawn_hh_mm: String::new(),
             cached_hh_mm: init_hh_mm,
             cached_ss: init_ss,
-            cached_date_label: init_date,
+            cached_cal_key: (init_yr, init_mo, init_day, 0),
+            cached_calendar: init_cal,
+            home_calendar_open: false,
+            home_month_offset: 0,
             last_cursor_halfsec: 0,
             last_collapsed_click_expand_ms: 0,
         }));
@@ -2282,8 +2439,11 @@ pub fn run_overlay_app() -> Result<(), String> {
             let mut app = (*app_ptr).borrow_mut();
             app.refresh_gamemode();
             app.on_frame_tick();
+            log_line(
+                "INFO",
+                &format!("Light Island v2.1 initialized cleanly ({} Hz)", app.active_refresh_hz),
+            );
         }
-        log_line("INFO", "Light Island v2.0 initialized cleanly");
 
         let hi_timer = CreateWaitableTimerExW(
             None,
@@ -2295,6 +2455,10 @@ pub fn run_overlay_app() -> Result<(), String> {
         let _hi_guard = HandleGuard(hi_timer);
 
         let mut msg = MSG::default();
+        let mut next_tick_qpc: i64 = 0;
+        let mut armed_qpc: Option<i64> = None;
+        let mut was_high_rate = false;
+
         'msg_loop: loop {
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                 if msg.message == WM_QUIT {
@@ -2304,39 +2468,81 @@ pub fn run_overlay_app() -> Result<(), String> {
                 DispatchMessageW(&msg);
             }
 
-            let wait_params = if let Ok(app) = (*app_ptr).try_borrow() {
+            let loop_plan = if let Ok(mut app) = (*app_ptr).try_borrow_mut() {
+                let now_qpc = app.clock.now_qpc();
                 let now_ms = app.clock.now_ms();
                 if app.needs_high_rate_tick(now_ms) {
-                    Some(app.frame_period_100ns)
+                    if !was_high_rate {
+                        next_tick_qpc = now_qpc;
+                        was_high_rate = true;
+                        armed_qpc = None;
+                    }
+                    let (due, updated) =
+                        advance_deadline(now_qpc, next_tick_qpc, app.frame_period_qpc);
+                    let post_qpc = if due {
+                        app.on_frame_tick_at(now_qpc);
+                        next_tick_qpc = updated;
+                        armed_qpc = None;
+                        app.clock.now_qpc()
+                    } else {
+                        now_qpc
+                    };
+                    let remaining_qpc = (next_tick_qpc - post_qpc).max(1);
+                    let due_100ns = -((remaining_qpc as f64 * 10_000_000.0) / app.clock.freq)
+                        .round()
+                        .max(1.0) as i64;
+                    Ok((true, Some(due_100ns), next_tick_qpc))
                 } else {
-                    None
+                    if was_high_rate {
+                        was_high_rate = false;
+                        armed_qpc = None;
+                    }
+                    if (app.dirty || app.position_dirty) && app.window_shown && !app.hidden_for_screenshot {
+                        app.on_frame_tick_at(now_qpc);
+                    }
+                    Ok((false, app.static_wake_delay_100ns(now_ms), 0))
                 }
             } else {
-                None
+                Err(())
             };
 
-            if let (Some(ht), Some(period_100ns)) = (hi_timer, wait_params) {
-                let due: i64 = -period_100ns;
-                let _ = SetWaitableTimer(ht, &due, 0, None, None, false);
-                let handles = [ht];
-                let wait_res = MsgWaitForMultipleObjectsEx(
-                    Some(&handles),
-                    u32::MAX,
-                    QS_ALLINPUT,
-                    MWMO_INPUTAVAILABLE,
-                );
-                if wait_res == WAIT_OBJECT_0
-                    && let Ok(mut app) = (*app_ptr).try_borrow_mut()
-                {
-                    app.on_frame_tick();
+            match (hi_timer, loop_plan) {
+                (Some(ht), Ok((true, Some(due_100ns), deadline_qpc))) => {
+                    if armed_qpc != Some(deadline_qpc) {
+                        let _ = SetWaitableTimer(ht, &due_100ns, 0, None, None, false);
+                        armed_qpc = Some(deadline_qpc);
+                    }
+                    let handles = [ht];
+                    let _ = MsgWaitForMultipleObjectsEx(
+                        Some(&handles),
+                        u32::MAX,
+                        QS_ALLINPUT,
+                        MWMO_INPUTAVAILABLE,
+                    );
                 }
-            } else {
-                let _ = MsgWaitForMultipleObjectsEx(
-                    None,
-                    u32::MAX,
-                    QS_ALLINPUT,
-                    MWMO_INPUTAVAILABLE,
-                );
+                (Some(ht), Ok((false, Some(due_100ns), _))) => {
+                    let _ = SetWaitableTimer(ht, &due_100ns, 0, None, None, false);
+                    let handles = [ht];
+                    let wait_res = MsgWaitForMultipleObjectsEx(
+                        Some(&handles),
+                        u32::MAX,
+                        QS_ALLINPUT,
+                        MWMO_INPUTAVAILABLE,
+                    );
+                    if wait_res == WAIT_OBJECT_0
+                        && let Ok(mut app) = (*app_ptr).try_borrow_mut()
+                    {
+                        app.on_frame_tick();
+                    }
+                }
+                _ => {
+                    let _ = MsgWaitForMultipleObjectsEx(
+                        None,
+                        u32::MAX,
+                        QS_ALLINPUT,
+                        MWMO_INPUTAVAILABLE,
+                    );
+                }
             }
         }
 
@@ -2350,7 +2556,7 @@ pub fn run_overlay_app() -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::services::arbiter::IslandVisualState;
-    use crate::ui::renderer::{HOST_W_DIP, compute_pill_layout};
+    use crate::ui::renderer::{EXPANDED_RIGHT_EDGE_DIP, HOST_W_DIP, compute_pill_layout};
 
     #[test]
     fn split_mode_produces_two_disjoint_physical_regions_at_125_dpi() {
@@ -2384,9 +2590,9 @@ mod tests {
 
         let exp_layout = compute_pill_layout(IslandVisualState::Expanded, 1.0, 0.0, HOST_W_DIP);
         let ep = exp_layout.rects[0];
-        let cap_x = ep.left + 450.0 - 138.0;
+        let cap_x = ep.left + EXPANDED_RIGHT_EDGE_DIP - 154.0;
         let v_exp = volume_scalar_from_hit(
-            cap_x + 38.0 + (138.0 - 48.0),
+            cap_x + 38.0 + (154.0 - 48.0),
             IslandVisualState::Expanded,
             &exp_layout,
             false,
@@ -2406,5 +2612,41 @@ mod tests {
         );
         assert!(wx + 28 >= 4, "pill left must stay on screen: {}", wx + 28);
         assert!(wy + 10 >= 4, "pill top must stay on screen: {}", wy + 10);
+    }
+
+    #[test]
+    fn step_deadline_scheduler_under_input_flood_never_starves_or_bursts() {
+        let period = 41_667_i64; // ~240 Hz in 100ns units
+        let mut next_qpc = period;
+        let mut fired = 0u32;
+        // Simulate 1000 Hz mouse-move wakeups (every 10_000 ticks = 1 ms) for 25 ms
+        for ms in 1..=25 {
+            let now = ms * 10_000;
+            let (due, updated_next) = advance_deadline(now, next_qpc, period);
+            if due {
+                fired += 1;
+                next_qpc = updated_next;
+            }
+        }
+        assert!(
+            (5..=6).contains(&fired),
+            "25 ms at 240 Hz under 1000 Hz input flood must fire 5-6 frames, got {fired}"
+        );
+
+        // After a 60 ms stall, scheduler snaps to now + period instead of catch-up burst
+        let stalled_now = 1_000_000_i64;
+        let (due, after_stall) = advance_deadline(stalled_now, period, period);
+        assert!(due);
+        assert_eq!(after_stall, stalled_now + period);
+    }
+
+    #[test]
+    fn refresh_hz_fallback_handles_virtual_and_high_rates() {
+        assert_eq!(sanitize_reported_refresh_hz(0), 60);
+        assert_eq!(sanitize_reported_refresh_hz(1), 60);
+        assert_eq!(sanitize_reported_refresh_hz(144), 144);
+        assert_eq!(sanitize_reported_refresh_hz(240), 240);
+        assert_eq!(sanitize_reported_refresh_hz(360), 360);
+        assert_eq!(refresh_hz_to_period_100ns(240), 41_667);
     }
 }

@@ -33,6 +33,14 @@ pub enum IconId {
     Unlock,
     Gemini,
     ChatGpt,
+    Whatsapp,
+    Spotify,
+    Everything,
+    Google,
+    TaskMgr,
+    Calendar,
+    ChevronLeft,
+    ChevronRight,
     Apps,
     Plus,
     Check,
@@ -74,12 +82,35 @@ impl IconId {
         IconId::Unlock,
         IconId::Gemini,
         IconId::ChatGpt,
+        IconId::Whatsapp,
+        IconId::Spotify,
+        IconId::Everything,
+        IconId::Google,
+        IconId::TaskMgr,
+        IconId::Calendar,
+        IconId::ChevronLeft,
+        IconId::ChevronRight,
         IconId::Apps,
         IconId::Plus,
         IconId::Check,
         IconId::Dismiss,
         IconId::Bell,
     ];
+}
+
+/// Maps stable QuickApp identifiers to unified monochrome 24x24 vector emblems.
+pub fn quick_app_icon_id(id: &str) -> IconId {
+    match id {
+        "everything" => IconId::Everything,
+        "google" => IconId::Google,
+        "gemini" => IconId::Gemini,
+        "chatgpt" => IconId::ChatGpt,
+        "zapfast" => IconId::Whatsapp,
+        "spotifast" => IconId::Spotify,
+        "taskmgr" => IconId::TaskMgr,
+        "screenshot" => IconId::Screenshot,
+        _ => IconId::Apps,
+    }
 }
 
 /// Static primitive emitted by `scripts/gen_icons.py` in a 24x24 coordinate space.
@@ -513,7 +544,7 @@ mod tests {
 
     #[test]
     fn all_icons_parse_without_error_or_nan() {
-        assert_eq!(IconId::ALL.len(), 37);
+        assert_eq!(IconId::ALL.len(), 45);
         for &id in IconId::ALL {
             let shapes = icon_shapes(id);
             assert!(!shapes.is_empty(), "icon {:?} has no shapes", id);
@@ -551,5 +582,22 @@ mod tests {
         assert!(cmds.iter().any(|c| matches!(c, PathCmd::CubicTo { x, y, .. } if (*x - 14.0).abs() < 1e-3 && (*y - 14.0).abs() < 1e-3)));
         // Relative MoveTo (14-2, 14-2.5) = (12, 11.5), then LineTo (+0.5, -0.5) = (12.5, 11.0)
         assert!(cmds.iter().any(|c| matches!(c, PathCmd::LineTo(x, y) if (*x - 12.5).abs() < 1e-3 && (*y - 11.0).abs() < 1e-3)));
+    }
+
+    #[test]
+    fn brand_vector_icons_and_quick_app_mapping_complete() {
+        for (app_id, expected) in [
+            ("everything", IconId::Everything),
+            ("google", IconId::Google),
+            ("gemini", IconId::Gemini),
+            ("chatgpt", IconId::ChatGpt),
+            ("zapfast", IconId::Whatsapp),
+            ("spotifast", IconId::Spotify),
+            ("taskmgr", IconId::TaskMgr),
+            ("screenshot", IconId::Screenshot),
+        ] {
+            assert_eq!(quick_app_icon_id(app_id), expected);
+            assert!(!icon_shapes(expected).is_empty(), "empty shapes for {app_id}");
+        }
     }
 }

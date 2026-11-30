@@ -67,3 +67,21 @@ Written by /aar-loop after each session's After Action Review. Read this file be
 - Actual: Shell Start-Job commands ran inside isolated exebox-* desktops invisible to WinSta0\Default SMTC, and console powershell.exe -WindowStyle Hidden did not supersede paused Brave SMTC; launching msedge.exe --app via agent-desktop published live SMTC + PCM audio at ~6.4 MB RAM while idle loopback consumed ~0s CPU.
 - Why: Windows isolates SMTC discovery to the interactive session desktop, and gating WASAPI loopback avoids continuous audio-buffer polling when the equalizer is not shown.
 - tags: audio,wasapi,smtc,testing
+
+## 2026-11-30 -- When linking x86_64-pc-windows-gnu with LLVM-MinGW clang under WinLibs, pass --sysroot=<MSVCRT mingw64 short path> (BrechtSanders.WinLibs.POSIX.MSVCRT) alongside its 8.3 libgcc/mingw lib paths instead of mixing UCRT crt2.o.
+- Expected: Passing any WinLibs gcc lib dir in RUSTFLAGS would link x86_64-w64-mingw32-clang cleanly.
+- Actual: Picking LLVM-MinGW UCRT sysroot or WinLibs.POSIX.UCRT produced _XcptFilter and -lgcc_eh linker errors under Rust gnu target's -lmsvcrt.
+- Why: LLVM-MinGW's UCRT crt2.o mismatches Rust gnu target's MSVCRT runtime libs, whereas --sysroot pointing to WinLibs POSIX MSVCRT supplies matching MSVCRT CRT + libgcc.
+- tags: rust,windows,linker,mingw
+
+## 2026-11-30 -- Forward DirectWrite IDWriteTextRenderer::DrawInlineObject to inlineobject.Draw(...) with an unaliased renderer pointer, and resolve 'Segoe UI Variable' via IDWriteFactory6 typographic collection vs 'Segoe UI Variable Display' in legacy GDI collections.
+- Expected: SetTrimming with CreateEllipsisTrimmingSign and querying 'Segoe UI Variable' would automatically render '...' and resolve fonts across all DirectWrite paths.
+- Actual: A no-op DrawInlineObject silently omitted trimming ellipses, and non-Factory6 collections only expose 'Segoe UI Variable Display' while Preset selection prioritized an unintended family.
+- Why: DirectWrite draws trimming signs as inline objects via DrawInlineObject, and Windows groups Segoe UI Variable subfamilies differently under GDI vs Typographic models.
+- tags: directwrite,typography,windows,ui
+
+## 2026-11-30 -- Sample post-render QPC (app.clock.now_qpc()) after on_frame_tick_at when computing high-res waitable timer delays, clip full pixmap rows in apply_pill_sdf_clip, sync outside-click hook bounds after render/position commit, and assert >= 4.5:1 WCAG AA contrast in offscreen render tests.
+- Expected: Subtracting pre-frame now_qpc, skipping rows outside pill y0..y1, and picking low-alpha gray text visually would suffice.
+- Actual: Pre-frame QPC subtracted render time twice lowering 240Hz throughput, skipped rows risked mid-morph bleed, and low-alpha gray dates fell to 4.31:1 contrast before offscreen pixel luminance assertions caught it.
+- Why: True high-Hz pacing requires subtracting post-frame QPC from the next deadline, and premultiplied alpha text over #17191E requires measuring real blended RGB against 4.5:1 WCAG luminance.
+- tags: timing,240hz,rendering,wcag,ui

@@ -1,22 +1,27 @@
-use std::collections::{HashMap, VecDeque};
+use crate::config::FontPreset;
+use std::collections::HashMap;
+use std::sync::Arc;
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::DirectWrite::{
-    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_FEATURE, DWRITE_FONT_FEATURE_TAG,
-    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT,
-    DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_NORMAL,
-    DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_GLYPH_RUN, DWRITE_GLYPH_RUN_DESCRIPTION,
-    DWRITE_GRID_FIT_MODE_ENABLED, DWRITE_MATRIX, DWRITE_MEASURING_MODE,
-    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+    DWRITE_AUTOMATIC_FONT_AXES_OPTICAL_SIZE, DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_AXIS_TAG,
+    DWRITE_FONT_AXIS_VALUE, DWRITE_FONT_FAMILY_MODEL_TYPOGRAPHIC, DWRITE_FONT_FEATURE,
+    DWRITE_FONT_FEATURE_TAG, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+    DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_MEDIUM,
+    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_GLYPH_RUN,
+    DWRITE_GLYPH_RUN_DESCRIPTION, DWRITE_GRID_FIT_MODE_ENABLED, DWRITE_MATRIX,
+    DWRITE_MEASURING_MODE, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
     DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC, DWRITE_STRIKETHROUGH, DWRITE_TEXT_ALIGNMENT_CENTER,
     DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
     DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE, DWRITE_TEXT_RANGE, DWRITE_TEXTURE_ALIASED_1x1,
     DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_UNDERLINE,
-    DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory2, IDWriteFactory5,
-    IDWriteFontCollection, IDWriteFontCollection1, IDWriteInMemoryFontFileLoader,
-    IDWriteInlineObject, IDWritePixelSnapping_Impl, IDWriteTextFormat, IDWriteTextLayout,
-    IDWriteTextRenderer, IDWriteTextRenderer_Impl, IDWriteTypography,
+    DWRITE_UNICODE_RANGE, DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory2,
+    IDWriteFactory5, IDWriteFactory6, IDWriteFontCollection, IDWriteFontCollection1,
+    IDWriteFontFallback, IDWriteInMemoryFontFileLoader,
+    IDWriteInlineObject, IDWritePixelSnapping_Impl, IDWriteTextFormat, IDWriteTextFormat1,
+    IDWriteTextLayout, IDWriteTextLayout1, IDWriteTextRenderer, IDWriteTextRenderer_Impl,
+    IDWriteTypography,
 };
-use windows::core::{BOOL, HSTRING, IUnknown, Interface, Ref, Result as WinResult, implement, w};
+use windows::core::{BOOL, HSTRING, IUnknown, Interface, PCWSTR, Ref, Result as WinResult, implement, w};
 
 pub const INTER_REGULAR_TTF: &[u8] = include_bytes!("../../assets/fonts/Inter-Regular.ttf");
 pub const INTER_MEDIUM_TTF: &[u8] = include_bytes!("../../assets/fonts/Inter-Medium.ttf");
@@ -44,39 +49,105 @@ pub enum FontRole {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct FormatKey {
+    preset: FontPreset,
     size_tenths: u16,
     role: FontRole,
     align_x: AlignX,
     center_y: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct RasterKey {
-    text: String,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RasterMeta {
+    preset: FontPreset,
     size_tenths: u16,
     role: FontRole,
     align_x: AlignX,
     center_y: bool,
-    max_w_px: u32,
-    max_h_px: u32,
+    w_px: u32,
+    h_px: u32,
     scale_pct: u16,
+    track_milliem: i16,
 }
 
-const MAX_TEXT_CACHE: usize = 128;
+struct RasterCacheSlot {
+    text: Box<str>,
+    meta: RasterMeta,
+    last_used: u64,
+    raster: Arc<RasterizedText>,
+}
+
+const MAX_TEXT_CACHE: usize = 192;
 
 pub struct FontSystem {
     pub dwrite: IDWriteFactory5,
     dwrite2: IDWriteFactory2,
+    dwrite6: Option<IDWriteFactory6>,
     _mem_loader: Option<IDWriteInMemoryFontFileLoader>,
     custom_collection: Option<IDWriteFontCollection>,
+    typo_collection: Option<IDWriteFontCollection>,
+    fallback: Option<IDWriteFontFallback>,
+    segoe_var_family: Option<&'static str>,
+    has_cascadia_mono: bool,
+    preset: FontPreset,
     pub family_name: String,
     typography: Option<IDWriteTypography>,
     format_cache: HashMap<FormatKey, IDWriteTextFormat>,
-    raster_cache: VecDeque<(RasterKey, RasterizedText)>,
+    raster_cache: HashMap<u64, RasterCacheSlot>,
+    use_seq: u64,
 }
 
 const fn make_tag(b: [u8; 4]) -> DWRITE_FONT_FEATURE_TAG {
     DWRITE_FONT_FEATURE_TAG(u32::from_le_bytes(b))
+}
+
+const fn make_axis_tag(b: [u8; 4]) -> DWRITE_FONT_AXIS_TAG {
+    DWRITE_FONT_AXIS_TAG(u32::from_le_bytes(b))
+}
+
+fn family_usable_in_col(col: &IDWriteFontCollection, name: PCWSTR) -> bool {
+    unsafe {
+        let mut idx = 0u32;
+        let mut exists = BOOL(0);
+        if col.FindFamilyName(name, &mut idx, &mut exists).is_ok()
+            && exists.as_bool()
+            && let Ok(fam) = col.GetFontFamily(idx)
+        {
+            return fam.GetFontCount() > 0;
+        }
+        false
+    }
+}
+
+fn hash_raster_key(text: &str, meta: &RasterMeta) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    let mix = |h: &mut u64, byte: u8| {
+        *h ^= byte as u64;
+        *h = h.wrapping_mul(0x100000001b3);
+    };
+    mix(&mut h, meta.preset as u8);
+    for &b in &meta.size_tenths.to_le_bytes() {
+        mix(&mut h, b);
+    }
+    mix(&mut h, meta.role as u8);
+    mix(&mut h, meta.align_x as u8);
+    mix(&mut h, meta.center_y as u8);
+    for &b in &meta.w_px.to_le_bytes() {
+        mix(&mut h, b);
+    }
+    for &b in &meta.h_px.to_le_bytes() {
+        mix(&mut h, b);
+    }
+    for &b in &meta.scale_pct.to_le_bytes() {
+        mix(&mut h, b);
+    }
+    for &b in &meta.track_milliem.to_le_bytes() {
+        mix(&mut h, b);
+    }
+    mix(&mut h, 0xff);
+    for &b in text.as_bytes() {
+        mix(&mut h, b);
+    }
+    h
 }
 
 impl FontSystem {
@@ -84,65 +155,115 @@ impl FontSystem {
         unsafe {
             let dwrite: IDWriteFactory5 = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)
                 .map_err(|e| format!("DWriteCreateFactory failed: {}", e))?;
+            let dwrite2: IDWriteFactory2 = dwrite
+                .cast()
+                .map_err(|e| format!("IDWriteFactory2 cast failed: {}", e))?;
+            let dwrite6: Option<IDWriteFactory6> = dwrite.cast().ok();
 
-            // Prefer Apple SF Pro Display if installed on user's machine
-            let mut use_sf_pro = false;
-            let mut sys_col: Option<IDWriteFontCollection1> = None;
-            if dwrite.GetSystemFontCollection(false, &mut sys_col, false).is_ok()
-                && let Some(col1) = sys_col
+            let mut typo_col_base: Option<IDWriteFontCollection> = None;
+            let mut segoe_var_family: Option<&'static str> = None;
+            let mut has_cascadia_mono = false;
+
+            if let Some(ref f6) = dwrite6
+                && let Ok(col2) = f6.GetSystemFontCollection(false, DWRITE_FONT_FAMILY_MODEL_TYPOGRAPHIC)
+                && let Ok(base) = col2.cast::<IDWriteFontCollection>()
             {
-                let mut idx = 0u32;
-                let mut exists = windows::core::BOOL(0);
-                if col1.FindFamilyName(w!("SF Pro Display"), &mut idx, &mut exists).is_ok()
-                    && exists.as_bool()
+                if family_usable_in_col(&base, w!("Segoe UI Variable")) {
+                    segoe_var_family = Some("Segoe UI Variable");
+                } else if family_usable_in_col(&base, w!("Segoe UI Variable Display")) {
+                    segoe_var_family = Some("Segoe UI Variable Display");
+                }
+                has_cascadia_mono = family_usable_in_col(&base, w!("Cascadia Mono"));
+                typo_col_base = Some(base);
+            } else {
+                let mut sys_col: Option<IDWriteFontCollection1> = None;
+                if dwrite.GetSystemFontCollection(false, &mut sys_col, false).is_ok()
+                    && let Some(col1) = sys_col
+                    && let Ok(base) = col1.cast::<IDWriteFontCollection>()
                 {
-                    use_sf_pro = true;
+                    if family_usable_in_col(&base, w!("Segoe UI Variable Display")) {
+                        segoe_var_family = Some("Segoe UI Variable Display");
+                    } else if family_usable_in_col(&base, w!("Segoe UI Variable")) {
+                        segoe_var_family = Some("Segoe UI Variable");
+                    }
+                    has_cascadia_mono = family_usable_in_col(&base, w!("Cascadia Mono"));
+                    typo_col_base = Some(base);
                 }
             }
 
             let mut mem_loader = None;
             let mut custom_collection = None;
-            let family_name = if use_sf_pro {
-                "SF Pro Display".to_string()
-            } else {
-                if let Ok(loader) = dwrite.CreateInMemoryFontFileLoader()
-                    && dwrite.RegisterFontFileLoader(&loader).is_ok()
-                {
-                    let loaded_col = (|| -> Option<IDWriteFontCollection> {
-                        let builder = dwrite.CreateFontSetBuilder().ok()?;
-                        let mut loaded_any = false;
-                        for slice in [INTER_REGULAR_TTF, INTER_MEDIUM_TTF, INTER_SEMIBOLD_TTF] {
-                            if let Ok(file) = loader.CreateInMemoryFontFileReference(
-                                &dwrite,
-                                slice.as_ptr() as *const _,
-                                slice.len() as u32,
-                                None,
-                            ) && builder.AddFontFile(&file).is_ok()
-                            {
-                                loaded_any = true;
-                            }
+            if let Ok(loader) = dwrite.CreateInMemoryFontFileLoader()
+                && dwrite.RegisterFontFileLoader(&loader).is_ok()
+            {
+                let loaded_col = (|| -> Option<IDWriteFontCollection> {
+                    let builder = dwrite.CreateFontSetBuilder().ok()?;
+                    let mut loaded_any = false;
+                    for slice in [INTER_REGULAR_TTF, INTER_MEDIUM_TTF, INTER_SEMIBOLD_TTF] {
+                        if let Ok(file) = loader.CreateInMemoryFontFileReference(
+                            &dwrite,
+                            slice.as_ptr() as *const _,
+                            slice.len() as u32,
+                            None,
+                        ) && builder.AddFontFile(&file).is_ok()
+                        {
+                            loaded_any = true;
                         }
-                        if !loaded_any {
-                            return None;
-                        }
-                        let font_set = builder.CreateFontSet().ok()?;
-                        let col1 = dwrite.CreateFontCollectionFromFontSet(&font_set).ok()?;
-                        col1.cast::<IDWriteFontCollection>().ok()
-                    })();
-
-                    if let Some(col_base) = loaded_col {
-                        mem_loader = Some(loader);
-                        custom_collection = Some(col_base);
-                    } else {
-                        let _ = dwrite.UnregisterFontFileLoader(&loader);
                     }
-                }
-                if custom_collection.is_some() {
-                    "Inter".to_string()
+                    if !loaded_any {
+                        return None;
+                    }
+                    let font_set = builder.CreateFontSet().ok()?;
+                    let col1 = dwrite.CreateFontCollectionFromFontSet(&font_set).ok()?;
+                    col1.cast::<IDWriteFontCollection>().ok()
+                })();
+
+                if let Some(col_base) = loaded_col {
+                    mem_loader = Some(loader);
+                    custom_collection = Some(col_base);
                 } else {
-                    "Segoe UI".to_string()
+                    let _ = dwrite.UnregisterFontFileLoader(&loader);
                 }
-            };
+            }
+
+            let fallback = (|| -> Option<IDWriteFontFallback> {
+                let fb_builder = dwrite2.CreateFontFallbackBuilder().ok()?;
+                let range = [DWRITE_UNICODE_RANGE {
+                    first: 0x0020,
+                    last: 0x10FFFF,
+                }];
+                let s_var = if segoe_var_family == Some("Segoe UI Variable Display") {
+                    w!("Segoe UI Variable Display")
+                } else {
+                    w!("Segoe UI Variable")
+                };
+                let s2 = w!("Segoe UI");
+                if segoe_var_family.is_some() {
+                    let fams = [s_var.as_ptr(), s2.as_ptr()];
+                    let _ = fb_builder.AddMapping(
+                        &range,
+                        &fams,
+                        typo_col_base.as_ref(),
+                        w!(""),
+                        w!(""),
+                        1.0,
+                    );
+                } else {
+                    let fams = [s2.as_ptr()];
+                    let _ = fb_builder.AddMapping(
+                        &range,
+                        &fams,
+                        typo_col_base.as_ref(),
+                        w!(""),
+                        w!(""),
+                        1.0,
+                    );
+                }
+                if let Ok(sys_fb) = dwrite2.GetSystemFontFallback() {
+                    let _ = fb_builder.AddMappings(&sys_fb);
+                }
+                fb_builder.CreateFontFallback().ok()
+            })();
 
             let typography = dwrite.CreateTypography().ok();
             if let Some(ref typo) = typography {
@@ -161,20 +282,69 @@ impl FontSystem {
                 }
             }
 
-            let dwrite2: IDWriteFactory2 = dwrite
-                .cast()
-                .map_err(|e| format!("IDWriteFactory2 cast failed: {}", e))?;
-
-            Ok(Self {
+            let mut fs = Self {
                 dwrite,
                 dwrite2,
+                dwrite6,
                 _mem_loader: mem_loader,
                 custom_collection,
-                family_name,
+                typo_collection: typo_col_base,
+                fallback,
+                segoe_var_family,
+                has_cascadia_mono,
+                preset: FontPreset::SegoeVariable,
+                family_name: String::new(),
                 typography,
                 format_cache: HashMap::new(),
-                raster_cache: VecDeque::with_capacity(MAX_TEXT_CACHE),
-            })
+                raster_cache: HashMap::with_capacity(MAX_TEXT_CACHE),
+                use_seq: 0,
+            };
+            fs.family_name = fs.resolve_family_for_preset(FontPreset::SegoeVariable).to_string();
+            Ok(fs)
+        }
+    }
+
+    pub fn active_preset(&self) -> FontPreset {
+        self.preset
+    }
+
+    pub fn set_preset(&mut self, preset: FontPreset) {
+        if self.preset == preset {
+            return;
+        }
+        self.preset = preset;
+        self.family_name = self.resolve_family_for_preset(preset).to_string();
+        self.format_cache.clear();
+        self.raster_cache.clear();
+    }
+
+    fn resolve_family_for_preset(&self, preset: FontPreset) -> &'static str {
+        match preset {
+            FontPreset::SegoeVariable => {
+                if let Some(fam) = self.segoe_var_family {
+                    fam
+                } else if self.custom_collection.is_some() {
+                    "Inter"
+                } else {
+                    "Segoe UI"
+                }
+            }
+            FontPreset::Inter => {
+                if self.custom_collection.is_some() {
+                    "Inter"
+                } else if let Some(fam) = self.segoe_var_family {
+                    fam
+                } else {
+                    "Segoe UI"
+                }
+            }
+            FontPreset::CascadiaMono => {
+                if self.has_cascadia_mono {
+                    "Cascadia Mono"
+                } else {
+                    "Consolas"
+                }
+            }
         }
     }
 
@@ -185,6 +355,12 @@ impl FontSystem {
         align_x: AlignX,
         center_y: bool,
     ) -> Option<IDWriteTextFormat> {
+        let weight_num = match role {
+            FontRole::Regular => 400.0_f32,
+            FontRole::Medium => 500.0_f32,
+            FontRole::SemiBold => 600.0_f32,
+            FontRole::Bold => 700.0_f32,
+        };
         let weight = match role {
             FontRole::Regular => DWRITE_FONT_WEIGHT_NORMAL,
             FontRole::Medium => DWRITE_FONT_WEIGHT_MEDIUM,
@@ -193,18 +369,60 @@ impl FontSystem {
         };
         let fam = HSTRING::from(&self.family_name);
         unsafe {
-            let fmt = self
-                .dwrite
-                .CreateTextFormat(
-                    &fam,
-                    self.custom_collection.as_ref(),
-                    DWRITE_FONT_WEIGHT(weight.0),
-                    DWRITE_FONT_STYLE_NORMAL,
-                    DWRITE_FONT_STRETCH_NORMAL,
-                    size_dip,
-                    w!("en-us"),
-                )
-                .ok()?;
+            let fmt: IDWriteTextFormat = if self.family_name == "Segoe UI Variable"
+                && let Some(ref f6) = self.dwrite6
+                && let Some(ref tcol) = self.typo_collection
+            {
+                let axes = [
+                    DWRITE_FONT_AXIS_VALUE {
+                        axisTag: make_axis_tag(*b"wght"),
+                        value: weight_num,
+                    },
+                    DWRITE_FONT_AXIS_VALUE {
+                        axisTag: make_axis_tag(*b"opsz"),
+                        value: size_dip.clamp(8.0, 36.0),
+                    },
+                ];
+                if let Ok(fmt3) = f6.CreateTextFormat(&fam, tcol, &axes, size_dip, w!("en-us")) {
+                    let _ = fmt3.SetAutomaticFontAxes(DWRITE_AUTOMATIC_FONT_AXES_OPTICAL_SIZE);
+                    fmt3.cast().ok()?
+                } else {
+                    self.dwrite
+                        .CreateTextFormat(
+                            &fam,
+                            Some(tcol),
+                            DWRITE_FONT_WEIGHT(weight.0),
+                            DWRITE_FONT_STYLE_NORMAL,
+                            DWRITE_FONT_STRETCH_NORMAL,
+                            size_dip,
+                            w!("en-us"),
+                        )
+                        .ok()?
+                }
+            } else {
+                let col_opt = if self.family_name == "Inter" {
+                    self.custom_collection.as_ref()
+                } else {
+                    self.typo_collection.as_ref()
+                };
+                self.dwrite
+                    .CreateTextFormat(
+                        &fam,
+                        col_opt,
+                        DWRITE_FONT_WEIGHT(weight.0),
+                        DWRITE_FONT_STYLE_NORMAL,
+                        DWRITE_FONT_STRETCH_NORMAL,
+                        size_dip,
+                        w!("en-us"),
+                    )
+                    .ok()?
+            };
+
+            if let Some(ref fb) = self.fallback
+                && let Ok(fmt1) = fmt.cast::<IDWriteTextFormat1>()
+            {
+                let _ = fmt1.SetFontFallback(fb);
+            }
 
             let tx = match align_x {
                 AlignX::Leading => DWRITE_TEXT_ALIGNMENT_LEADING,
@@ -237,20 +455,37 @@ impl FontSystem {
         max_w: f32,
         max_h: f32,
     ) -> Option<IDWriteTextLayout> {
+        self.create_layout_tracked(text, fmt, max_w, max_h, 0.0)
+    }
+
+    pub fn create_layout_tracked(
+        &self,
+        text: &str,
+        fmt: &IDWriteTextFormat,
+        max_w: f32,
+        max_h: f32,
+        tracking_em: f32,
+    ) -> Option<IDWriteTextLayout> {
         let utf16: Vec<u16> = text.encode_utf16().collect();
         unsafe {
             let layout = self
                 .dwrite
                 .CreateTextLayout(&utf16, fmt, max_w.max(1.0), max_h.max(1.0))
                 .ok()?;
+            let range = DWRITE_TEXT_RANGE {
+                startPosition: 0,
+                length: utf16.len() as u32,
+            };
             if let Some(ref typo) = self.typography {
-                let _ = layout.SetTypography(
-                    typo,
-                    DWRITE_TEXT_RANGE {
-                        startPosition: 0,
-                        length: utf16.len() as u32,
-                    },
-                );
+                let _ = layout.SetTypography(typo, range);
+            }
+            if tracking_em.abs() > 1e-4
+                && let Ok(layout1) = layout.cast::<IDWriteTextLayout1>()
+            {
+                let size_dip = fmt.GetFontSize();
+                let delta = tracking_em * size_dip;
+                let _ = layout1.SetCharacterSpacing(delta * 0.45, delta * 0.55, 0.0, range);
+                let _ = layout1.SetPairKerning(true, range);
             }
             Some(layout)
         }
@@ -259,10 +494,11 @@ impl FontSystem {
 
 impl Drop for FontSystem {
     fn drop(&mut self) {
-        // Release font collection referencing in-memory font files BEFORE unregistering loader.
         self.format_cache.clear();
         self.raster_cache.clear();
+        self.fallback = None;
         self.typography = None;
+        self.typo_collection = None;
         self.custom_collection = None;
         if let Some(loader) = self._mem_loader.take() {
             unsafe {
@@ -281,6 +517,7 @@ pub struct RasterizedText {
 
 struct AlphaTargetCtx<'a> {
     factory2: &'a IDWriteFactory2,
+    renderer_raw: *mut core::ffi::c_void,
     scale: f32,
     width: i32,
     height: i32,
@@ -385,39 +622,45 @@ impl IDWriteTextRenderer_Impl for GlyphAlphaRenderer_Impl {
         Ok(())
     }
 
-    fn DrawUnderline(
-        &self,
-        _ctx: *const core::ffi::c_void,
-        _x: f32,
-        _y: f32,
-        _u: *const DWRITE_UNDERLINE,
-        _eff: Ref<IUnknown>,
-    ) -> WinResult<()> {
+    fn DrawUnderline(&self, _: *const core::ffi::c_void, _: f32, _: f32, _: *const DWRITE_UNDERLINE, _: Ref<IUnknown>) -> WinResult<()> {
         Ok(())
     }
-
-    fn DrawStrikethrough(
-        &self,
-        _ctx: *const core::ffi::c_void,
-        _x: f32,
-        _y: f32,
-        _s: *const DWRITE_STRIKETHROUGH,
-        _eff: Ref<IUnknown>,
-    ) -> WinResult<()> {
+    fn DrawStrikethrough(&self, _: *const core::ffi::c_void, _: f32, _: f32, _: *const DWRITE_STRIKETHROUGH, _: Ref<IUnknown>) -> WinResult<()> {
         Ok(())
     }
-
     fn DrawInlineObject(
         &self,
-        _ctx: *const core::ffi::c_void,
-        _x: f32,
-        _y: f32,
-        _obj: Ref<IDWriteInlineObject>,
-        _sideways: BOOL,
-        _rtl: BOOL,
-        _eff: Ref<IUnknown>,
+        ctx: *const core::ffi::c_void,
+        originx: f32,
+        originy: f32,
+        inlineobject: Ref<IDWriteInlineObject>,
+        issideways: BOOL,
+        isrighttoleft: BOOL,
+        clientdrawingeffect: Ref<IUnknown>,
     ) -> WinResult<()> {
-        Ok(())
+        if ctx.is_null() {
+            return Ok(());
+        }
+        let Some(obj) = inlineobject.as_ref() else {
+            return Ok(());
+        };
+        let renderer_raw = unsafe { (*(ctx as *const AlphaTargetCtx<'_>)).renderer_raw };
+        if renderer_raw.is_null() {
+            return Ok(());
+        }
+        unsafe {
+            let renderer = IDWriteTextRenderer::from_raw_borrowed(&renderer_raw)
+                .ok_or_else(windows::core::Error::empty)?;
+            obj.Draw(
+                Some(ctx),
+                renderer,
+                originx,
+                originy,
+                issideways.as_bool(),
+                isrighttoleft.as_bool(),
+                clientdrawingeffect.as_ref(),
+            )
+        }
     }
 }
 
@@ -430,6 +673,7 @@ impl FontSystem {
         center_y: bool,
     ) -> Option<IDWriteTextFormat> {
         let key = FormatKey {
+            preset: self.preset,
             size_tenths: (size_dip.clamp(6.0, 96.0) * 10.0).round() as u16,
             role,
             align_x,
@@ -453,55 +697,91 @@ impl FontSystem {
         max_w_dip: f32,
         max_h_dip: f32,
         scale: f32,
-    ) -> Option<RasterizedText> {
+    ) -> Option<Arc<RasterizedText>> {
+        self.rasterize_tracked(text, size_dip, role, align_x, center_y, max_w_dip, max_h_dip, scale, 0.0)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn rasterize_tracked(
+        &mut self,
+        text: &str,
+        size_dip: f32,
+        role: FontRole,
+        align_x: AlignX,
+        center_y: bool,
+        max_w_dip: f32,
+        max_h_dip: f32,
+        scale: f32,
+        tracking_em: f32,
+    ) -> Option<Arc<RasterizedText>> {
         if text.is_empty() || max_w_dip <= 0.5 || max_h_dip <= 0.5 {
             return None;
         }
         let scale = scale.clamp(0.5, 4.0);
         let w_px = (max_w_dip * scale).ceil().max(1.0) as u32;
         let h_px = (max_h_dip * scale).ceil().max(1.0) as u32;
-        let key = RasterKey {
-            text: text.to_string(),
+        let meta = RasterMeta {
+            preset: self.preset,
             size_tenths: (size_dip.clamp(6.0, 96.0) * 10.0).round() as u16,
             role,
             align_x,
             center_y,
-            max_w_px: w_px,
-            max_h_px: h_px,
+            w_px,
+            h_px,
             scale_pct: (scale * 100.0).round() as u16,
+            track_milliem: (tracking_em * 1000.0).round().clamp(-200.0, 400.0) as i16,
         };
-        if let Some(pos) = self.raster_cache.iter().position(|(k, _)| k == &key) {
-            if let Some(entry) = self.raster_cache.remove(pos) {
-                self.raster_cache.push_back(entry);
-            }
-            return self.raster_cache.back().map(|(_, v)| v.clone());
+        let hash = hash_raster_key(text, &meta);
+        self.use_seq = self.use_seq.wrapping_add(1);
+        let seq = self.use_seq;
+        if let Some(slot) = self.raster_cache.get_mut(&hash)
+            && slot.meta == meta
+            && slot.text.as_ref() == text
+        {
+            slot.last_used = seq;
+            return Some(Arc::clone(&slot.raster));
         }
 
         let fmt = self.get_or_create_format(size_dip, role, align_x, center_y)?;
-        let layout = self.create_layout(text, &fmt, max_w_dip, max_h_dip)?;
+        let layout = self.create_layout_tracked(text, &fmt, max_w_dip, max_h_dip, tracking_em)?;
         let mut alpha = vec![0u8; (w_px as usize) * (h_px as usize)];
+        let renderer: IDWriteTextRenderer = GlyphAlphaRenderer.into();
         let mut ctx = AlphaTargetCtx {
             factory2: &self.dwrite2,
+            renderer_raw: renderer.as_raw(),
             scale,
             width: w_px as i32,
             height: h_px as i32,
             alpha: &mut alpha,
         };
-        let renderer: IDWriteTextRenderer = GlyphAlphaRenderer.into();
         unsafe {
             layout
                 .Draw(Some(&mut ctx as *mut AlphaTargetCtx<'_> as *const _), &renderer, 0.0, 0.0)
                 .ok()?;
         }
-        let out = RasterizedText {
+        let out = Arc::new(RasterizedText {
             width_px: w_px,
             height_px: h_px,
             alpha,
-        };
-        if self.raster_cache.len() >= MAX_TEXT_CACHE {
-            self.raster_cache.pop_front();
+        });
+        if self.raster_cache.len() >= MAX_TEXT_CACHE
+            && let Some(oldest_key) = self
+                .raster_cache
+                .iter()
+                .min_by_key(|(_, v)| v.last_used)
+                .map(|(k, _)| *k)
+        {
+            self.raster_cache.remove(&oldest_key);
         }
-        self.raster_cache.push_back((key, out.clone()));
+        self.raster_cache.insert(
+            hash,
+            RasterCacheSlot {
+                text: text.into(),
+                meta,
+                last_used: seq,
+                raster: Arc::clone(&out),
+            },
+        );
         Some(out)
     }
 }
@@ -522,7 +802,10 @@ mod tests {
     fn directwrite_loads_embedded_fonts_without_error() {
         let fonts = FontSystem::new().expect("FontSystem should initialize on Windows");
         assert!(
-            matches!(fonts.family_name.as_str(), "Inter" | "SF Pro Display"),
+            matches!(
+                fonts.family_name.as_str(),
+                "Segoe UI Variable" | "Segoe UI Variable Display" | "Inter" | "Segoe UI"
+            ),
             "unexpected fallback family {}",
             fonts.family_name
         );
@@ -545,7 +828,6 @@ mod tests {
         assert!(raster.alpha.iter().any(|&a| a >= 180), "expected solid glyph strokes");
         assert!(raster.alpha.iter().any(|&a| a > 5 && a < 240), "expected smooth grayscale AA edges");
 
-        // Verify baseline origin scales accurately with DPI (2.0x scale -> 80px box -> centered around y=40px)
         let r2 = fonts
             .rasterize_text("A", 14.0, FontRole::SemiBold, AlignX::Center, true, 100.0, 40.0, 2.0)
             .expect("2x rasterize");
@@ -564,5 +846,74 @@ mod tests {
         let cy = (min_y + max_y) / 2;
         assert!((80..=120).contains(&cx), "expected x centered near 100px at 2.0x, got {cx} ({min_x}..{max_x})");
         assert!((26..=54).contains(&cy), "expected y centered near 40px at 2.0x, got {cy} ({min_y}..{max_y})");
+    }
+
+    #[test]
+    fn font_system_resolves_variable_cyrillic_and_clock_tight_bounds() {
+        let mut fonts = FontSystem::new().expect("FontSystem init");
+        assert!(
+            matches!(
+                fonts.family_name.as_str(),
+                "Segoe UI Variable" | "Segoe UI Variable Display"
+            ),
+            "expected native Segoe Variable family, got {}",
+            fonts.family_name
+        );
+        let hero_wide = fonts
+            .rasterize_tracked("16:41", 44.0, FontRole::SemiBold, AlignX::Leading, true, 180.0, 56.0, 1.25, -0.025)
+            .expect("hero clock rasterizes");
+        let cyr = fonts
+            .rasterize_tracked("Понедельник, 30 ноября", 13.0, FontRole::Medium, AlignX::Leading, true, 240.0, 24.0, 1.25, 0.0)
+            .expect("cyrillic calendar header rasterizes");
+        assert!(hero_wide.width_px > 40 && hero_wide.alpha.iter().any(|&a| a >= 200));
+        assert!(cyr.width_px > 60 && cyr.alpha.iter().any(|&a| a >= 180));
+
+        fonts.set_preset(FontPreset::Inter);
+        assert_eq!(fonts.active_preset(), FontPreset::Inter);
+        assert_eq!(fonts.family_name, "Inter");
+        fonts.set_preset(FontPreset::CascadiaMono);
+        assert_eq!(fonts.active_preset(), FontPreset::CascadiaMono);
+        assert!(matches!(fonts.family_name.as_str(), "Cascadia Mono" | "Consolas"));
+        fonts.set_preset(FontPreset::SegoeVariable);
+        assert_eq!(fonts.active_preset(), FontPreset::SegoeVariable);
+    }
+
+    #[test]
+    fn directwrite_truncation_renders_ellipsis_inline_object() {
+        let mut fonts = FontSystem::new().expect("FontSystem init");
+        let truncated = fonts
+            .rasterize_text(
+                "MMMMMMMMMMMMMMMMMMMM",
+                14.0,
+                FontRole::SemiBold,
+                AlignX::Leading,
+                true,
+                68.0,
+                24.0,
+                1.0,
+            )
+            .expect("truncated text rasterizes");
+
+        let w = truncated.width_px as usize;
+        let h = truncated.height_px as usize;
+        let last_ink_x = (0..w)
+            .rev()
+            .find(|&x| (0..h).any(|y| truncated.alpha[y * w + x] >= 80))
+            .expect("expected non-empty ink columns");
+
+        // Ellipsis dots occupy only baseline rows near bottom of glyph box, leaving upper cap rows empty.
+        let (mut min_y, mut max_y) = (usize::MAX, 0usize);
+        for x in last_ink_x.saturating_sub(2)..=last_ink_x {
+            for y in 0..h {
+                if truncated.alpha[y * w + x] >= 80 {
+                    min_y = min_y.min(y);
+                    max_y = max_y.max(y);
+                }
+            }
+        }
+        assert!(
+            max_y >= min_y && (max_y - min_y) <= 4,
+            "expected trailing glyph to be low ellipsis dot (vertical span <= 4px), got y={min_y}..={max_y} at x={last_ink_x}"
+        );
     }
 }

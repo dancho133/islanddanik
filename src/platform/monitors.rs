@@ -201,6 +201,68 @@ pub fn snap_dock_from_drag(
     }
 }
 
+/// Computes bounding `[left, top, right, bottom]` across all active physical monitors.
+pub fn virtual_desktop_bounds(monitors: &[MonitorInfo]) -> [i32; 4] {
+    let Some(first) = monitors.first() else {
+        return [0, 0, 1920, 1080];
+    };
+    let mut out = first.rect_px;
+    for m in monitors.iter().skip(1) {
+        out[0] = out[0].min(m.rect_px[0]);
+        out[1] = out[1].min(m.rect_px[1]);
+        out[2] = out[2].max(m.rect_px[2]);
+        out[3] = out[3].max(m.rect_px[3]);
+    }
+    out
+}
+
+/// Captures cursor offset inside the active pill in DPI-independent DIPs so cross-monitor DPI seams never jump.
+pub fn compute_dip_grab_anchor(
+    cursor_px: [i32; 2],
+    host_origin_px: [i32; 2],
+    pill_local_dip: [f32; 4],
+    scale: f32,
+) -> [f32; 2] {
+    let s = scale.max(0.5);
+    let pill_screen_l = (host_origin_px[0] as f32) + pill_local_dip[0] * s;
+    let pill_screen_t = (host_origin_px[1] as f32) + pill_local_dip[1] * s;
+    [
+        ((cursor_px[0] as f32) - pill_screen_l) / s,
+        ((cursor_px[1] as f32) - pill_screen_t) / s,
+    ]
+}
+
+/// Resolves virtual-desktop clamped `(host_origin_px, pill_bounds_px)` at target scale while keeping cursor anchored.
+pub fn resolve_drag_host_origin(
+    cursor_px: [i32; 2],
+    grab_from_pill_dip: [f32; 2],
+    pill_local_dip: [f32; 4],
+    scale: f32,
+    clamp_bounds_px: [i32; 4],
+) -> ([i32; 2], [i32; 4]) {
+    let s = scale.max(0.5);
+    let local_l_px = (pill_local_dip[0] * s).round() as i32;
+    let local_t_px = (pill_local_dip[1] * s).round() as i32;
+    let local_r_px = (pill_local_dip[2] * s).round() as i32;
+    let local_b_px = (pill_local_dip[3] * s).round() as i32;
+    let pill_w_px = (local_r_px - local_l_px).max(1);
+    let pill_h_px = (local_b_px - local_t_px).max(1);
+
+    let raw_pl = ((cursor_px[0] as f32) - grab_from_pill_dip[0] * s).round() as i32;
+    let raw_pt = ((cursor_px[1] as f32) - grab_from_pill_dip[1] * s).round() as i32;
+    let pad = 4;
+    let min_pl = clamp_bounds_px[0] + pad;
+    let max_pl = (clamp_bounds_px[2] - pad - pill_w_px).max(min_pl);
+    let min_pt = clamp_bounds_px[1] + pad;
+    let max_pt = (clamp_bounds_px[3] - pad - pill_h_px).max(min_pt);
+
+    let pl = raw_pl.clamp(min_pl, max_pl);
+    let pt = raw_pt.clamp(min_pt, max_pt);
+    let host_x = pl - local_l_px;
+    let host_y = pt - local_t_px;
+    ([host_x, host_y], [pl, pt, pl + pill_w_px, pt + pill_h_px])
+}
+
 pub fn select_monitor_at_point<'a>(
     monitors: &'a [MonitorInfo],
     pt_px: [i32; 2],
@@ -401,5 +463,48 @@ mod tests {
         assert_eq!(snap_dock_from_drag([4, 390, 589, 688], [60, 540], &mon), DockPosition::Left);
         assert_eq!(snap_dock_from_drag([1331, 390, 1916, 688], [1880, 540], &mon), DockPosition::Right);
         assert_eq!(snap_dock_from_drag([668, 10, 1253, 308], [960, 30], &mon), DockPosition::TopCenter);
+    }
+
+    #[test]
+    fn virtual_desktop_and_dip_grab_preserve_anchor_across_dpi_change() {
+        let mons = vec![
+            MonitorInfo {
+                device_name: "\\\\.\\DISPLAY2".into(),
+                rect_px: [-1920, 0, 0, 1080],
+                work_px: [-1920, 0, 0, 1080],
+                dpi: 96, // 1.0x
+                is_primary: false,
+            },
+            MonitorInfo {
+                device_name: "\\\\.\\DISPLAY1".into(),
+                rect_px: [0, 0, 3840, 2160],
+                work_px: [0, 0, 3840, 2088],
+                dpi: 144, // 1.5x
+                is_primary: true,
+            },
+        ];
+        assert_eq!(virtual_desktop_bounds(&mons), [-1920, 0, 3840, 2160]);
+
+        let pill_dip = [224.0_f32, 8.0, 360.0, 42.0];
+        let old_scale = 1.0_f32;
+        let start_host_px = [-1400_i32, 0];
+        let start_cursor_px = [-1108_i32, 25]; // 68 DIP right of pill_dip.left, 17 DIP below top
+        let grab_dip = compute_dip_grab_anchor(start_cursor_px, start_host_px, pill_dip, old_scale);
+        assert!((grab_dip[0] - 68.0).abs() < 1e-3);
+        assert!((grab_dip[1] - 17.0).abs() < 1e-3);
+
+        // Moving onto 1.5x display at [600, 40] must keep cursor anchored on same relative pill point
+        let (new_host_px, new_pill_bounds_px) = resolve_drag_host_origin(
+            [600, 40],
+            grab_dip,
+            pill_dip,
+            1.5,
+            virtual_desktop_bounds(&mons),
+        );
+        let rel_dip_x = (600.0 - (new_host_px[0] as f32 + pill_dip[0] * 1.5)) / 1.5;
+        let rel_dip_y = (40.0 - (new_host_px[1] as f32 + pill_dip[1] * 1.5)) / 1.5;
+        assert!((rel_dip_x - grab_dip[0]).abs() < 1.0, "rel_dip_x={rel_dip_x}");
+        assert!((rel_dip_y - grab_dip[1]).abs() < 1.0, "rel_dip_y={rel_dip_y}");
+        assert_eq!(new_pill_bounds_px[0], new_host_px[0] + (pill_dip[0] * 1.5).round() as i32);
     }
 }

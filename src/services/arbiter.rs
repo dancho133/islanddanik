@@ -134,6 +134,9 @@ pub struct Arbiter {
     pub geom_h: SpringScalar,
     pub geom_r: SpringScalar,
     pub geom_initialized: bool,
+    pub screen_x: SpringScalar,
+    pub screen_y: SpringScalar,
+    pub screen_initialized: bool,
 }
 
 impl Arbiter {
@@ -167,7 +170,30 @@ impl Arbiter {
             geom_h: SpringScalar::new(34.0),
             geom_r: SpringScalar::new(17.0),
             geom_initialized: false,
+            screen_x: SpringScalar::new(0.0),
+            screen_y: SpringScalar::new(0.0),
+            screen_initialized: false,
         }
+    }
+
+    pub fn sync_screen_target(&mut self, x_px: f32, y_px: f32, preserve_continuity: bool) {
+        if !preserve_continuity || !self.screen_initialized {
+            self.screen_x = SpringScalar::new(x_px);
+            self.screen_y = SpringScalar::new(y_px);
+            self.screen_initialized = true;
+            return;
+        }
+        self.screen_x.set_target(x_px);
+        self.screen_y.set_target(y_px);
+    }
+
+    pub fn step_screen(&mut self, dt_secs: f32) -> bool {
+        if !self.screen_initialized {
+            return false;
+        }
+        let ax = self.screen_x.step_tuned(dt_secs, 22.0, 0.90, 0.35, 0.8);
+        let ay = self.screen_y.step_tuned(dt_secs, 22.0, 0.90, 0.35, 0.8);
+        ax || ay
     }
 
     pub fn on_notification_event(&mut self, now_ms: u64) {
@@ -388,6 +414,7 @@ impl Arbiter {
         let anim_gw = self.geom_w.step_geom(dt_secs);
         let anim_gh = self.geom_h.step_geom(dt_secs);
         let anim_gr = self.geom_r.step_geom(dt_secs);
+        let anim_sx = self.step_screen(dt_secs);
 
         changed
             || anim_e
@@ -400,6 +427,7 @@ impl Arbiter {
             || anim_gw
             || anim_gh
             || anim_gr
+            || anim_sx
     }
 
     pub fn is_animating(&self) -> bool {
@@ -413,6 +441,9 @@ impl Arbiter {
             || self.geom_w.is_animating_eps(0.08, 0.3)
             || self.geom_h.is_animating_eps(0.08, 0.3)
             || self.geom_r.is_animating_eps(0.08, 0.3)
+            || (self.screen_initialized
+                && (self.screen_x.is_animating_eps(0.35, 0.8)
+                    || self.screen_y.is_animating_eps(0.35, 0.8)))
     }
 }
 
@@ -555,5 +586,29 @@ mod tests {
         arb.tick(1_400, 1.0 / 144.0, &snap);
         assert!(!arb.expanded);
         assert_eq!(arb.effective_state(1_400, &snap), IslandVisualState::VolumeHud);
+    }
+
+    #[test]
+    fn screen_spring_glides_across_monitors_without_teleport() {
+        let mut arb = Arbiter::new(false);
+        arb.sync_screen_target(-1600.0, 24.0, false);
+        assert!((arb.screen_x.value - (-1600.0)).abs() < 1e-4);
+
+        arb.sync_screen_target(704.0, 0.0, true);
+        let mut prev = arb.screen_x.value;
+        for _ in 0..240 {
+            arb.step_screen(1.0 / 144.0);
+            let cur = arb.screen_x.value;
+            assert!(
+                (cur - prev).abs() < 160.0,
+                "single 144Hz frame must not jump discontinuously: prev={prev} cur={cur}"
+            );
+            prev = cur;
+        }
+        assert!(
+            (arb.screen_x.value - 704.0).abs() < 1.0 && !arb.screen_x.is_animating_eps(0.35, 0.8),
+            "screen_x must converge smoothly to target: {}",
+            arb.screen_x.value
+        );
     }
 }
