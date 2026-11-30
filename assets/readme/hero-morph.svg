@@ -1,0 +1,270 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 420" width="880" height="420" role="img" aria-label="Light Island v2.1.1 animated morphing showcase">
+  <defs>
+    <linearGradient id="stageBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#090B0E"/>
+      <stop offset="55%" stop-color="#0E1117"/>
+      <stop offset="100%" stop-color="#090B0E"/>
+    </linearGradient>
+    <linearGradient id="chassisGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1E2025"/>
+      <stop offset="100%" stop-color="#131418"/>
+    </linearGradient>
+    <linearGradient id="rimGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.08"/>
+      <stop offset="28%" stop-color="#FFFFFF" stop-opacity="0.24"/>
+      <stop offset="50%" stop-color="#FFFFFF" stop-opacity="0.46"/>
+      <stop offset="72%" stop-color="#FFFFFF" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.08"/>
+    </linearGradient>
+    <linearGradient id="eqSilver" x1="0" y1="1" x2="0" y2="0">
+      <stop offset="0%" stop-color="#A8B0BE"/>
+      <stop offset="100%" stop-color="#F4F6FA"/>
+    </linearGradient>
+    <filter id="islandShadow" x="-12%" y="-15%" width="124%" height="145%">
+      <feDropShadow dx="0" dy="10" stdDeviation="16" flood-color="#000000" flood-opacity="0.58"/>
+    </filter>
+    <pattern id="bpGrid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <path d="M 24 0 L 0 0 0 24" fill="none" stroke="#FFFFFF" stroke-opacity="0.032" stroke-width="1"/>
+    </pattern>
+  </defs>
+
+  <!-- Smoked obsidian stage -->
+  <rect x="0" y="0" width="880" height="420" rx="18" fill="url(#stageBg)"/>
+  <rect x="0" y="0" width="880" height="420" rx="18" fill="url(#bpGrid)"/>
+  <rect x="0.5" y="0.5" width="879" height="419" rx="18" fill="none" stroke="#FFFFFF" stroke-opacity="0.08"/>
+
+  <!-- Subtle Windows desktop context strip -->
+  <text x="28" y="42" font-family="'Segoe UI Variable','Segoe UI',system-ui,sans-serif" font-size="11.5" font-weight="600" fill="#8A92A2" letter-spacing="0.06em">LIGHT ISLAND · V2.1.1</text>
+  <text x="852" y="42" text-anchor="end" font-family="'Consolas','Cascadia Mono',monospace" font-size="11" fill="#8A92A2">144 / 240 / 360 HZ · 1.24 MB · 7 MB RAM</text>
+
+  <!-- Animated Dynamic Island Shell -->
+  <g filter="url(#islandShadow)">
+    <rect x="372" y="24" width="136" height="36" rx="18" fill="url(#chassisGrad)" stroke="url(#rimGrad)" stroke-width="1.1">
+      <animate attributeName="x" dur="9s" repeatCount="indefinite"
+        values="372; 372; 282; 282; 164; 164; 372; 372"
+        keyTimes="0; 0.21; 0.27; 0.49; 0.55; 0.87; 0.93; 1"
+        calcMode="spline"
+        keySplines="0.4 0 0.2 1; 0.22 1 0.36 1; 0.4 0 0.2 1; 0.22 1 0.36 1; 0.4 0 0.2 1; 0.22 1 0.36 1; 0.4 0 0.2 1"/>
+      <animate attributeName="width" dur="9s" repeatCount="indefinite"
+        values="136; 136; 316; 316; 552; 552; 136; 136"
+        keyTimes="0; 0.21; 0.27; 0.49; 0.55; 0.87; 0.93; 1"
+        calcMode="spline"
+        keySplines="0.4 0 0.2 1; 0.22 1 0.36 1; 0.4 0 0.2 1; 0.22 1 0.36 1; 0.4 0 0.2 1; 0.22 1 0.36 1; 0.4 0 0.2 1"/>
+      <animate attributeName="height" dur="9s" repeatCount="indefinite"
+        values="36; 36; 42; 42; 328; 328; 36; 36"
+        keyTimes="0; 0.21; 0.27; 0.49; 0.55; 0.87; 0.93; 1"
+        calcMode="spline"
+        keySplines="0.4 0 0.2 1; 0.22 1 0.36 1; 0.4 0 0.2 1; 0.22 1 0.36 1; 0.4 0 0.2 1; 0.22 1 0.36 1; 0.4 0 0.2 1"/>
+      <animate attributeName="rx" dur="9s" repeatCount="indefinite"
+        values="18; 18; 21; 21; 36; 36; 18; 18"
+        keyTimes="0; 0.21; 0.27; 0.49; 0.55; 0.87; 0.93; 1"
+        calcMode="spline"
+        keySplines="0.4 0 0.2 1; 0.22 1 0.36 1; 0.4 0 0.2 1; 0.22 1 0.36 1; 0.4 0 0.2 1; 0.22 1 0.36 1; 0.4 0 0.2 1"/>
+    </rect>
+  </g>
+
+  <!-- State 1: Idle Optical Clock -->
+  <g opacity="1">
+    <animate attributeName="opacity" dur="9s" repeatCount="indefinite"
+      values="1; 1; 0; 0; 0; 0; 1; 1"
+      keyTimes="0; 0.20; 0.25; 0.49; 0.55; 0.90; 0.94; 1"/>
+    <text x="440" y="47.5" text-anchor="middle" font-family="'Segoe UI Variable','Segoe UI',system-ui,sans-serif" font-size="16" font-weight="600" fill="#F4F6FA" letter-spacing="-0.02em">19:27</text>
+  </g>
+
+  <!-- State 2: Compact Media + Live 6-Band Silver Equalizer -->
+  <g opacity="0">
+    <animate attributeName="opacity" dur="9s" repeatCount="indefinite"
+      values="0; 0; 1; 1; 0; 0; 0; 0"
+      keyTimes="0; 0.24; 0.28; 0.49; 0.53; 0.88; 0.94; 1"/>
+    <rect x="291" y="31" width="28" height="28" rx="8" fill="#2A2D36" stroke="#FFFFFF" stroke-opacity="0.14"/>
+    <path d="M300 41v8M305 37v16M310 40v10" stroke="#E8EAEE" stroke-width="2.1" stroke-linecap="round"/>
+    <text x="328" y="49" font-family="'Segoe UI Variable','Segoe UI',system-ui,sans-serif" font-size="13" font-weight="600" fill="#F4F6FA">Cinnamon Girl</text>
+    <!-- Live pulsing 6-bar equalizer -->
+    <g transform="translate(546, 45)">
+      <rect x="0" y="-5" width="3.5" height="10" rx="1.75" fill="url(#eqSilver)">
+        <animate attributeName="height" dur="0.55s" repeatCount="indefinite" values="6;16;8;14;6"/>
+        <animate attributeName="y" dur="0.55s" repeatCount="indefinite" values="-3;-8;-4;-7;-3"/>
+      </rect>
+      <rect x="6" y="-8" width="3.5" height="16" rx="1.75" fill="url(#eqSilver)">
+        <animate attributeName="height" dur="0.48s" repeatCount="indefinite" values="14;6;18;9;14"/>
+        <animate attributeName="y" dur="0.48s" repeatCount="indefinite" values="-7;-3;-9;-4.5;-7"/>
+      </rect>
+      <rect x="12" y="-9" width="3.5" height="18" rx="1.75" fill="url(#eqSilver)">
+        <animate attributeName="height" dur="0.62s" repeatCount="indefinite" values="10;19;7;16;10"/>
+        <animate attributeName="y" dur="0.62s" repeatCount="indefinite" values="-5;-9.5;-3.5;-8;-5"/>
+      </rect>
+      <rect x="18" y="-7" width="3.5" height="14" rx="1.75" fill="url(#eqSilver)">
+        <animate attributeName="height" dur="0.51s" repeatCount="indefinite" values="16;8;13;5;16"/>
+        <animate attributeName="y" dur="0.51s" repeatCount="indefinite" values="-8;-4;-6.5;-2.5;-8"/>
+      </rect>
+      <rect x="24" y="-5" width="3.5" height="10" rx="1.75" fill="url(#eqSilver)">
+        <animate attributeName="height" dur="0.59s" repeatCount="indefinite" values="7;15;6;12;7"/>
+        <animate attributeName="y" dur="0.59s" repeatCount="indefinite" values="-3.5;-7.5;-3;-6;-3.5"/>
+      </rect>
+      <rect x="30" y="-4" width="3.5" height="8" rx="1.75" fill="url(#eqSilver)">
+        <animate attributeName="height" dur="0.67s" repeatCount="indefinite" values="5;11;6;14;5"/>
+        <animate attributeName="y" dur="0.67s" repeatCount="indefinite" values="-2.5;-5.5;-3;-7;-2.5"/>
+      </rect>
+    </g>
+  </g>
+
+  <!-- State 3: Expanded 552x328 Smoked Graphite Home Hub -->
+  <g opacity="0">
+    <animate attributeName="opacity" dur="9s" repeatCount="indefinite"
+      values="0; 0; 0; 0; 1; 1; 0; 0"
+      keyTimes="0; 0.21; 0.49; 0.535; 0.58; 0.86; 0.895; 1"/>
+
+    <!-- Header bar & divider -->
+    <g transform="translate(182, 37)">
+      <circle cx="13" cy="13" r="12" fill="#2A2D35" stroke="#FFFFFF" stroke-opacity="0.22"/>
+      <circle cx="13" cy="13" r="5.5" fill="none" stroke="#F4F6FA" stroke-width="1.5"/>
+      <path d="M13 10v3.3l2.2 1.4" fill="none" stroke="#F4F6FA" stroke-width="1.4" stroke-linecap="round"/>
+
+      <path d="M40 11v4M44 8v10M48 10v6M52 11v4" stroke="#B7BECB" stroke-width="1.7" stroke-linecap="round"/>
+      <circle cx="53" cy="7" r="2" fill="#E8EAEE"/>
+      <path d="M72 15v-3a5.5 5.5 0 0 1 11 0v3" fill="none" stroke="#B7BECB" stroke-width="1.5" stroke-linecap="round"/>
+      <rect x="70.5" y="13.5" width="3" height="4.5" rx="1.2" fill="#B7BECB"/>
+      <rect x="81.5" y="13.5" width="3" height="4.5" rx="1.2" fill="#B7BECB"/>
+      <circle cx="106" cy="13.5" r="5.2" fill="none" stroke="#B7BECB" stroke-width="1.5"/>
+      <path d="M106 10.5v3l2 1.2M104 6.8h4" fill="none" stroke="#B7BECB" stroke-width="1.4" stroke-linecap="round"/>
+      <path d="M136 8v6m-3-2l3 3 3-3M131 17h10" fill="none" stroke="#B7BECB" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+      <rect x="157" y="7" width="11" height="12" rx="2.5" fill="none" stroke="#B7BECB" stroke-width="1.4"/>
+
+      <!-- Center handle dots -->
+      <circle cx="250" cy="13" r="1.5" fill="#7C8391"/>
+      <circle cx="258" cy="13" r="1.5" fill="#7C8391"/>
+      <circle cx="266" cy="13" r="1.5" fill="#7C8391"/>
+
+      <!-- Right controls (Capture, Monitor, Pin, Settings, Close) -->
+      <path d="M388 10V8h2M395 8h2v2M388 16v2h2M395 18h2v-2" fill="none" stroke="#B7BECB" stroke-width="1.4" stroke-linecap="round"/>
+      <circle cx="392.5" cy="13" r="2" fill="none" stroke="#B7BECB" stroke-width="1.4"/>
+      <rect x="415" y="8" width="12" height="8.5" rx="1.8" fill="none" stroke="#B7BECB" stroke-width="1.4"/>
+      <path d="M418 19h6" stroke="#B7BECB" stroke-width="1.4" stroke-linecap="round"/>
+      <rect x="444" y="1" width="24" height="24" rx="8" fill="#E8EAEE"/>
+      <path d="M453 10l6-2-2 6-3 1-2.5 2.5" fill="none" stroke="#131418" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M482 10h12M482 16h12" stroke="#C7CDD8" stroke-width="1.5" stroke-linecap="round"/>
+      <circle cx="485" cy="10" r="1.7" fill="#C7CDD8"/>
+      <circle cx="491" cy="16" r="1.7" fill="#C7CDD8"/>
+      <path d="M510 9l7 7M517 9l-7 7" stroke="#C7CDD8" stroke-width="1.6" stroke-linecap="round"/>
+    </g>
+    <rect x="182" y="67" width="516" height="0.8" fill="#FFFFFF" fill-opacity="0.08"/>
+
+    <!-- Hero Clock -->
+    <text x="182" y="122" font-family="'Segoe UI Variable','Segoe UI',Inter,system-ui,-apple-system,sans-serif" font-size="38" font-weight="600" fill="#F4F6FA" letter-spacing="-0.03em">19:27</text>
+
+    <!-- Clickable Date Pill & 7-day Monday-first strip -->
+    <rect x="326" y="74" width="176" height="22" rx="8" fill="#24262D" stroke="#FFFFFF" stroke-opacity="0.11"/>
+    <rect x="334" y="80" width="10" height="9" rx="2" fill="none" stroke="#D2D6DF" stroke-width="1.2"/>
+    <path d="M334 83h10" stroke="#D2D6DF" stroke-width="1.1"/>
+    <text x="351" y="89" font-family="'Segoe UI Variable','Segoe UI',Inter,system-ui,-apple-system,sans-serif" font-size="11.2" font-weight="600" fill="#EEF0F5">Monday, November 30</text>
+
+    <g transform="translate(326, 100)">
+      <rect x="0" y="0" width="24" height="36" rx="8" fill="#E8EAEE"/>
+      <text x="12" y="13" text-anchor="middle" font-family="'Segoe UI Variable','Segoe UI',Inter,system-ui,sans-serif" font-size="8.5" font-weight="600" fill="#262A31">Mo</text>
+      <text x="12" y="28" text-anchor="middle" font-family="'Segoe UI Variable','Segoe UI',Inter,system-ui,sans-serif" font-size="11" font-weight="700" fill="#121317">30</text>
+      <g font-family="'Segoe UI Variable','Segoe UI',Inter,system-ui,sans-serif" text-anchor="middle">
+        <rect x="25.3" y="0" width="24" height="36" rx="8" fill="#1A1C22"/><text x="37.3" y="13" font-size="8.5" fill="#949AA5">Tu</text><text x="37.3" y="28" font-size="11" fill="#DEE1E8">1</text>
+        <rect x="50.6" y="0" width="24" height="36" rx="8" fill="#1A1C22"/><text x="62.6" y="13" font-size="8.5" fill="#949AA5">We</text><text x="62.6" y="28" font-size="11" fill="#DEE1E8">2</text>
+        <rect x="75.9" y="0" width="24" height="36" rx="8" fill="#1A1C22"/><text x="87.9" y="13" font-size="8.5" fill="#949AA5">Th</text><text x="87.9" y="28" font-size="11" fill="#DEE1E8">3</text>
+        <rect x="101.2" y="0" width="24" height="36" rx="8" fill="#1A1C22"/><text x="113.2" y="13" font-size="8.5" fill="#949AA5">Fr</text><text x="113.2" y="28" font-size="11" fill="#DEE1E8">4</text>
+        <rect x="126.5" y="0" width="24" height="36" rx="8" fill="#1A1C22"/><text x="138.5" y="13" font-size="8.5" fill="#949AA5">Sa</text><text x="138.5" y="28" font-size="11" fill="#DEE1E8">5</text>
+        <rect x="151.8" y="0" width="24" height="36" rx="8" fill="#1A1C22"/><text x="163.8" y="13" font-size="8.5" fill="#949AA5">Su</text><text x="163.8" y="28" font-size="11" fill="#DEE1E8">6</text>
+      </g>
+    </g>
+
+    <!-- Top-Right Compact Media Card with animated 6-band equalizer -->
+    <rect x="510" y="74" width="188" height="62" rx="14" fill="#101114" stroke="#FFFFFF" stroke-opacity="0.11"/>
+    <rect x="519" y="83" width="44" height="44" rx="9" fill="#202229"/>
+    <path d="M535 100v10M541 96v18M547 101v8" stroke="#E4E7EE" stroke-width="2" stroke-linecap="round"/>
+    <text x="571" y="99" font-family="'Segoe UI Variable','Segoe UI',Inter,system-ui,sans-serif" font-size="11.5" font-weight="600" fill="#F4F6FA">Cinnamon Girl</text>
+    <text x="571" y="114" font-family="'Segoe UI Variable','Segoe UI',Inter,system-ui,sans-serif" font-size="10.2" fill="#9CA3B2">Lana Del Rey</text>
+    <g transform="translate(658, 121)">
+      <rect x="0" y="-4" width="2.6" height="8" rx="1.3" fill="#E8EAEE">
+        <animate attributeName="height" dur="0.52s" repeatCount="indefinite" values="5;12;7;10;5"/>
+        <animate attributeName="y" dur="0.52s" repeatCount="indefinite" values="-2.5;-6;-3.5;-5;-2.5"/>
+      </rect>
+      <rect x="4.5" y="-6" width="2.6" height="12" rx="1.3" fill="#E8EAEE">
+        <animate attributeName="height" dur="0.44s" repeatCount="indefinite" values="10;4;14;7;10"/>
+        <animate attributeName="y" dur="0.44s" repeatCount="indefinite" values="-5;-2;-7;-3.5;-5"/>
+      </rect>
+      <rect x="9" y="-7" width="2.6" height="14" rx="1.3" fill="#E8EAEE">
+        <animate attributeName="height" dur="0.60s" repeatCount="indefinite" values="7;14;5;12;7"/>
+        <animate attributeName="y" dur="0.60s" repeatCount="indefinite" values="-3.5;-7;-2.5;-6;-3.5"/>
+      </rect>
+      <rect x="13.5" y="-5" width="2.6" height="10" rx="1.3" fill="#E8EAEE">
+        <animate attributeName="height" dur="0.49s" repeatCount="indefinite" values="11;6;9;4;11"/>
+        <animate attributeName="y" dur="0.49s" repeatCount="indefinite" values="-5.5;-3;-4.5;-2;-5.5"/>
+      </rect>
+      <rect x="18" y="-6" width="2.6" height="12" rx="1.3" fill="#D5D9E2">
+        <animate attributeName="height" dur="0.57s" repeatCount="indefinite" values="6;13;5;11;6"/>
+        <animate attributeName="y" dur="0.57s" repeatCount="indefinite" values="-3;-6.5;-2.5;-5.5;-3"/>
+      </rect>
+      <rect x="22.5" y="-3.5" width="2.6" height="7" rx="1.3" fill="#B8C0CE">
+        <animate attributeName="height" dur="0.66s" repeatCount="indefinite" values="4;10;5;8;4"/>
+        <animate attributeName="y" dur="0.66s" repeatCount="indefinite" values="-2;-5;-2.5;-4;-2"/>
+      </rect>
+    </g>
+
+    <!-- Bottom-Left Tasks Checklist -->
+    <text x="182" y="162" font-family="'Segoe UI Variable','Segoe UI',Inter,system-ui,sans-serif" font-size="11.8" font-weight="600" fill="#E4E7EE">Tasks  1/2</text>
+    <rect x="408" y="148" width="22" height="22" rx="7" fill="#24262D" stroke="#FFFFFF" stroke-opacity="0.11"/>
+    <path d="M419 154v10M414 159h10" stroke="#ECEEF2" stroke-width="1.6" stroke-linecap="round"/>
+
+    <rect x="182" y="176" width="220" height="35" rx="10" fill="#24262D" stroke="#FFFFFF" stroke-opacity="0.11"/>
+    <rect x="190" y="185" width="17" height="17" rx="5.5" fill="#101114" stroke="#DCE0E8" stroke-opacity="0.35"/>
+    <text x="215" y="198" font-family="'Segoe UI Variable','Segoe UI',Inter,system-ui,sans-serif" font-size="11.5" font-weight="500" fill="#F2F4F8">144/240 Hz Smooth Pacing</text>
+
+    <rect x="182" y="216" width="220" height="35" rx="10" fill="#24262D" stroke="#FFFFFF" stroke-opacity="0.11"/>
+    <rect x="190" y="225" width="17" height="17" rx="5.5" fill="#E8EAEE"/>
+    <path d="M194.5 233.5l2.8 2.8 5.2-5.4" fill="none" stroke="#131418" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="215" y="238" font-family="'Segoe UI Variable','Segoe UI',Inter,system-ui,sans-serif" font-size="11.5" font-weight="500" fill="#9AA0AC">Monochrome Smoked Graphite</text>
+
+    <!-- Bottom-Right 2x4 Monochrome Keycaps -->
+    <text x="442" y="162" font-family="'Segoe UI Variable','Segoe UI',Inter,system-ui,sans-serif" font-size="11.8" font-weight="600" fill="#B6BCC6">Quick Launch</text>
+    <g font-family="'Segoe UI Variable','Segoe UI',Inter,system-ui,sans-serif" font-size="11.5" font-weight="500" fill="#F0F2F7">
+      <rect x="442" y="176" width="124" height="36" rx="10.5" fill="#24262D" stroke="#FFFFFF" stroke-opacity="0.11"/><text x="476" y="198">Everything</text>
+      <rect x="574" y="176" width="124" height="36" rx="10.5" fill="#24262D" stroke="#FFFFFF" stroke-opacity="0.11"/><text x="608" y="198">Google</text>
+      <rect x="442" y="216" width="124" height="36" rx="10.5" fill="#24262D" stroke="#FFFFFF" stroke-opacity="0.11"/><text x="476" y="238">Gemini</text>
+      <rect x="574" y="216" width="124" height="36" rx="10.5" fill="#24262D" stroke="#FFFFFF" stroke-opacity="0.11"/><text x="608" y="238">ChatGPT</text>
+      <rect x="442" y="256" width="124" height="36" rx="10.5" fill="#2E313A" stroke="#FFFFFF" stroke-opacity="0.32"/><text x="476" y="278">ZapFast</text>
+      <rect x="574" y="256" width="124" height="36" rx="10.5" fill="#24262D" stroke="#FFFFFF" stroke-opacity="0.11"/><text x="608" y="278">Spotifast</text>
+      <rect x="442" y="296" width="124" height="36" rx="10.5" fill="#24262D" stroke="#FFFFFF" stroke-opacity="0.11"/><text x="476" y="318">Task Mgr</text>
+      <rect x="574" y="296" width="124" height="36" rx="10.5" fill="#24262D" stroke="#FFFFFF" stroke-opacity="0.11"/><text x="608" y="318">Capture</text>
+    </g>
+    <!-- Crisp monochrome icons inside Quick Launch -->
+    <g fill="none" stroke="#E8EBF2" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="460" cy="193" r="4.5"/><path d="M463.5 196.5l3 3"/>
+      <path d="M596 191.5a5 5 0 1 0 1 4.2h-4"/>
+      <path d="M461 226.5l1.8 4.8 4.8 1.8-4.8 1.8-1.8 4.8-1.8-4.8-4.8-1.8 4.8-1.8z" fill="#E8EBF2" stroke="none"/>
+      <circle cx="592.5" cy="234" r="4.6"/><circle cx="592.5" cy="234" r="1.8"/>
+      <path d="M455.5 274a5.5 5.5 0 1 1 2 4.2l-2.5.8.8-2.5A5.4 5.4 0 0 1 455.5 274z"/>
+      <path d="M459 272c1.2 1.2 2.4 2.4 3.6 3.2"/>
+      <path d="M587.5 272a7 7 0 0 1 9.5 0M588.8 275a4.8 4.8 0 0 1 7 0M590 278a2.8 2.8 0 0 1 4.4 0"/>
+      <path d="M455 314h3l1.8-4 2.2 8 2-4h3"/>
+      <path d="M587.5 311v-2h2M596 309h2v2M587.5 317v2h2M596 319h2v-2"/><circle cx="592.5" cy="314" r="2.1"/>
+    </g>
+  </g>
+
+  <!-- Animated live phase indicator footer -->
+  <g transform="translate(232, 374)">
+    <rect x="0" y="0" width="416" height="28" rx="14" fill="#14161B" stroke="#FFFFFF" stroke-opacity="0.10"/>
+    <!-- Highlight pill sliding between the 3 phase labels -->
+    <rect x="4" y="3" width="110" height="22" rx="11" fill="#262932" stroke="#FFFFFF" stroke-opacity="0.16">
+      <animate attributeName="x" dur="9s" repeatCount="indefinite"
+        values="4; 4; 120; 120; 258; 258; 4; 4"
+        keyTimes="0; 0.21; 0.27; 0.49; 0.55; 0.87; 0.93; 1"
+        calcMode="spline"
+        keySplines="0.4 0 0.2 1; 0.22 1 0.36 1; 0.4 0 0.2 1; 0.22 1 0.36 1; 0.4 0 0.2 1; 0.22 1 0.36 1; 0.4 0 0.2 1"/>
+      <animate attributeName="width" dur="9s" repeatCount="indefinite"
+        values="110; 110; 134; 134; 154; 154; 110; 110"
+        keyTimes="0; 0.21; 0.27; 0.49; 0.55; 0.87; 0.93; 1"
+        calcMode="spline"
+        keySplines="0.4 0 0.2 1; 0.22 1 0.36 1; 0.4 0 0.2 1; 0.22 1 0.36 1; 0.4 0 0.2 1; 0.22 1 0.36 1; 0.4 0 0.2 1"/>
+    </rect>
+    <g font-family="'Segoe UI Variable','Segoe UI',Inter,system-ui,sans-serif" font-size="11" font-weight="600" text-anchor="middle">
+      <text x="59" y="18" fill="#F2F4F8">Idle Clock</text>
+      <text x="187" y="18" fill="#B8C0CE">Compact Equalizer</text>
+      <text x="335" y="18" fill="#B8C0CE">Home Calendar &amp; To-Do</text>
+    </g>
+  </g>
+</svg>

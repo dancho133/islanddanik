@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 184" width="880" height="184" role="img" aria-label="Light Island feature modules with live vector animation">
+  <defs>
+    <linearGradient id="cardBg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1B1D23"/>
+      <stop offset="100%" stop-color="#131418"/>
+    </linearGradient>
+    <linearGradient id="accentBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#D2D6DF"/>
+      <stop offset="100%" stop-color="#FFFFFF"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Card 1: 144/240/360 Hz Frame Budget -->
+  <rect x="0.5" y="0.5" width="280" height="183" rx="16" fill="url(#cardBg)" stroke="#FFFFFF" stroke-opacity="0.11"/>
+  <text x="20" y="30" font-family="'Segoe UI Variable','Segoe UI',system-ui,sans-serif" font-size="12" font-weight="600" fill="#9AA2B2" letter-spacing="0.05em">FRAME PACING</text>
+  <text x="20" y="64" font-family="'Segoe UI Variable','Segoe UI',system-ui,sans-serif" font-size="28" font-weight="700" fill="#F4F6FA">2.83 <tspan font-size="15" font-weight="500" fill="#9AA2B2">ms / frame</tspan></text>
+  <text x="20" y="88" font-family="'Segoe UI Variable','Segoe UI',system-ui,sans-serif" font-size="12" fill="#B6BECB">Fits inside 144 Hz (6.94 ms) &amp; 240 Hz (4.17 ms)</text>
+  <rect x="20" y="114" width="240" height="10" rx="5" fill="#0F1014" stroke="#FFFFFF" stroke-opacity="0.08"/>
+  <rect x="20" y="114" width="98" height="10" rx="5" fill="url(#accentBar)">
+    <animate attributeName="width" dur="2.6s" repeatCount="indefinite" values="88;112;98;88"/>
+  </rect>
+  <text x="20" y="150" font-family="'Consolas','Cascadia Mono',monospace" font-size="11" fill="#8C93A3">QPC WaitableTimer + DwmTimingInfo</text>
+
+  <!-- Card 2: WASAPI Loopback Spectrum & Rings -->
+  <rect x="299.5" y="0.5" width="280" height="183" rx="16" fill="url(#cardBg)" stroke="#FFFFFF" stroke-opacity="0.11"/>
+  <text x="319" y="30" font-family="'Segoe UI Variable','Segoe UI',system-ui,sans-serif" font-size="12" font-weight="600" fill="#9AA2B2" letter-spacing="0.05em">AUDIO &amp; DEVICES</text>
+  <g transform="translate(324, 94)">
+    <rect x="0" y="-12" width="7" height="24" rx="3.5" fill="#E8EAEE">
+      <animate attributeName="height" dur="0.58s" repeatCount="indefinite" values="10;28;14;24;10"/>
+      <animate attributeName="y" dur="0.58s" repeatCount="indefinite" values="-5;-14;-7;-12;-5"/>
+    </rect>
+    <rect x="13" y="-18" width="7" height="36" rx="3.5" fill="#F4F6FA">
+      <animate attributeName="height" dur="0.49s" repeatCount="indefinite" values="28;12;38;18;28"/>
+      <animate attributeName="y" dur="0.49s" repeatCount="indefinite" values="-14;-6;-19;-9;-14"/>
+    </rect>
+    <rect x="26" y="-15" width="7" height="30" rx="3.5" fill="#D5D9E2">
+      <animate attributeName="height" dur="0.65s" repeatCount="indefinite" values="16;36;12;30;16"/>
+      <animate attributeName="y" dur="0.65s" repeatCount="indefinite" values="-8;-18;-6;-15;-8"/>
+    </rect>
+    <rect x="39" y="-10" width="7" height="20" rx="3.5" fill="#E8EAEE">
+      <animate attributeName="height" dur="0.53s" repeatCount="indefinite" values="24;10;28;14;24"/>
+      <animate attributeName="y" dur="0.53s" repeatCount="indefinite" values="-12;-5;-14;-7;-12"/>
+    </rect>
+    <rect x="52" y="-14" width="7" height="28" rx="3.5" fill="#F4F6FA">
+      <animate attributeName="height" dur="0.61s" repeatCount="indefinite" values="12;32;10;24;12"/>
+      <animate attributeName="y" dur="0.61s" repeatCount="indefinite" values="-6;-16;-5;-12;-6"/>
+    </rect>
+    <rect x="65" y="-8" width="7" height="16" rx="3.5" fill="#B8C0CE">
+      <animate attributeName="height" dur="0.71s" repeatCount="indefinite" values="10;22;8;18;10"/>
+      <animate attributeName="y" dur="0.71s" repeatCount="indefinite" values="-5;-11;-4;-9;-5"/>
+    </rect>
+  </g>
+  <!-- Monochrome Watch Ring -->
+  <circle cx="518" cy="90" r="30" fill="none" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="6"/>
+  <circle cx="518" cy="90" r="30" fill="none" stroke="#F4F6FA" stroke-width="6" stroke-linecap="round"
+    stroke-dasharray="188.5" stroke-dashoffset="30" transform="rotate(-90 518 90)">
+    <animate attributeName="stroke-dashoffset" dur="4s" repeatCount="indefinite" values="55;22;34;55"/>
+  </circle>
+  <text x="518" y="95" text-anchor="middle" font-family="'Segoe UI Variable','Segoe UI',system-ui,sans-serif" font-size="13" font-weight="700" fill="#F4F6FA">84%</text>
+  <text x="319" y="150" font-family="'Consolas','Cascadia Mono',monospace" font-size="11" fill="#8C93A3">Silver / Cover Art / RGB + Bluetooth</text>
+
+  <!-- Card 3: Footprint & Clean Win32 Imports -->
+  <rect x="599.5" y="0.5" width="280" height="183" rx="16" fill="url(#cardBg)" stroke="#FFFFFF" stroke-opacity="0.11"/>
+  <text x="619" y="30" font-family="'Segoe UI Variable','Segoe UI',system-ui,sans-serif" font-size="12" font-weight="600" fill="#9AA2B2" letter-spacing="0.05em">ZERO RUNTIME BLOAT</text>
+  <text x="619" y="64" font-family="'Segoe UI Variable','Segoe UI',Inter,system-ui,sans-serif" font-size="28" font-weight="700" fill="#F4F6FA">6.5 <tspan font-size="15" font-weight="500" fill="#9AA2B2">MB idle RAM</tspan></text>
+  <text x="619" y="88" font-family="'Segoe UI Variable','Segoe UI',Inter,system-ui,sans-serif" font-size="12" fill="#B6BECB">1.24 MB CI .exe · 0 third-party DLLs</text>
+  <g transform="translate(619, 108)">
+    <rect x="0" y="0" width="76" height="22" rx="7" fill="#242730" stroke="#FFFFFF" stroke-opacity="0.12"/>
+    <text x="38" y="14.5" text-anchor="middle" font-family="'Consolas',monospace" font-size="10.5" fill="#E8EAEE">Win32 ULW</text>
+    <rect x="82" y="0" width="84" height="22" rx="7" fill="#242730" stroke="#FFFFFF" stroke-opacity="0.12"/>
+    <text x="124" y="14.5" text-anchor="middle" font-family="'Consolas',monospace" font-size="10.5" fill="#E8EAEE">DirectWrite</text>
+    <rect x="172" y="0" width="68" height="22" rx="7" fill="#242730" stroke="#FFFFFF" stroke-opacity="0.12"/>
+    <text x="206" y="14.5" text-anchor="middle" font-family="'Consolas',monospace" font-size="10.5" fill="#E8EAEE">tiny-skia</text>
+  </g>
+  <text x="619" y="150" font-family="'Consolas','Cascadia Mono',monospace" font-size="11" fill="#8C93A3">67 / 67 verified release unit tests</text>
+</svg>
