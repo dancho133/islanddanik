@@ -1886,9 +1886,9 @@ impl SnowSimState {
         let denom = (SNOW_BINS - 1) as f32;
         for i in 0..SNOW_BINS {
             let u = (i as f32) / denom;
-            let env = (std::f32::consts::PI * u).sin().powf(0.55);
+            let env = (std::f32::consts::PI * u).sin().max(0.0).powf(0.55);
             let ripple = 0.88 + 0.12 * (u * 11.0 + 0.6).sin();
-            let h0 = 0.65 * env * ripple;
+            let h0 = 1.05 * env * ripple;
             sim.height[i] = h0;
             sim.drape[i] = h0 * 0.80;
         }
