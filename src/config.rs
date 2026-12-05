@@ -123,12 +123,12 @@ pub struct QuickAppEntry {
 }
 
 /// Persistent application settings stored under `%LOCALAPPDATA%\LightIsland\settings.json`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
 fn missing_schema_version() -> u32 {
     0
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AppConfig {
     #[serde(default = "missing_schema_version")]
     pub schema_version: u32,
