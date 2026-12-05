@@ -2012,7 +2012,7 @@ impl SnowSimState {
         }
         self.hover_impulse_cd = (self.hover_impulse_cd - dt).max(0.0);
         if hovered && !self.prev_hovered && self.hover_impulse_cd <= 0.0 {
-            self.shake_energy = (self.shake_energy + 0.42).min(1.0);
+            self.shake_energy = (self.shake_energy + 0.68).min(1.0);
             self.hover_impulse_cd = 0.45;
         }
         self.prev_hovered = hovered;
@@ -2028,7 +2028,7 @@ impl SnowSimState {
             for h_bin in &mut self.height[2..(SNOW_BINS - 2)] {
                 let removable = (*h_bin - frost_floor_dip).max(0.0);
                 if removable > 0.05 {
-                    *h_bin -= removable * shed_rate * 0.42;
+                    *h_bin -= removable * shed_rate * 0.85;
                 }
             }
 
