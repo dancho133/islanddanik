@@ -1888,7 +1888,7 @@ impl SnowSimState {
             let u = (i as f32) / denom;
             let env = (std::f32::consts::PI * u).sin().powf(0.55);
             let ripple = 0.88 + 0.12 * (u * 11.0 + 0.6).sin();
-            let h0 = 1.05 * env * ripple;
+            let h0 = 0.65 * env * ripple;
             sim.height[i] = h0;
             sim.drape[i] = h0 * 0.80;
         }
@@ -2067,7 +2067,7 @@ impl SnowSimState {
                 let surface_rel = (pill_top_y_dip(x_dip, rect, rad_dip) - rect.top) - self.sample_height(u_next);
 
                 if y_next >= surface_rel {
-                    let deposit = 0.085 + 0.055 * (p.radius_dip / 2.85);
+                    let deposit = 0.16 + 0.09 * (p.radius_dip / 2.85);
                     self.deposit_snow(u_next, deposit, max_cap_dip);
                     self.total_landed = self.total_landed.saturating_add(1);
 
