@@ -11,6 +11,8 @@ pub struct NoteItem {
     pub text: String,
     pub done: bool,
     pub created_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due_date: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -22,6 +24,15 @@ pub struct NotesStore {
 
 impl NotesStore {
     pub fn add(&mut self, text: &str, now_ms: u64) -> Option<u64> {
+        self.add_for_date(text, None, now_ms)
+    }
+
+    pub fn add_for_date(
+        &mut self,
+        text: &str,
+        due_date: Option<String>,
+        now_ms: u64,
+    ) -> Option<u64> {
         let clean = text.trim();
         if clean.is_empty() {
             return None;
@@ -38,12 +49,40 @@ impl NotesStore {
                 text: clean.chars().take(160).collect(),
                 done: false,
                 created_ms: now_ms,
+                due_date: due_date.filter(|d| !d.trim().is_empty()),
             },
         );
         if self.items.len() > MAX_NOTES {
             self.items.truncate(MAX_NOTES);
         }
         Some(id)
+    }
+
+    pub fn visible_for_date<'a>(
+        &'a self,
+        selected_date: Option<&str>,
+        today_key: &str,
+    ) -> Vec<&'a NoteItem> {
+        let sel = selected_date.unwrap_or(today_key);
+        let is_today = sel == today_key;
+        self.items
+            .iter()
+            .filter(|n| match n.due_date.as_deref() {
+                Some(d) => d == sel,
+                None => is_today,
+            })
+            .collect()
+    }
+
+    pub fn has_pending_on(&self, date_key: &str, today_key: &str) -> bool {
+        let is_today = date_key == today_key;
+        self.items.iter().any(|n| {
+            !n.done
+                && match n.due_date.as_deref() {
+                    Some(d) => d == date_key,
+                    None => is_today,
+                }
+        })
     }
 
     pub fn toggle_done(&mut self, id: u64) -> bool {
@@ -73,10 +112,30 @@ pub fn notes_file_path(app_dir: &Path) -> PathBuf {
 }
 
 pub fn load_notes(path: &Path) -> NotesStore {
-    let Ok(raw) = fs::read_to_string(path) else {
-        return NotesStore::default();
+    let raw = match fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(err) => {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                crate::logging::log_line(
+                    "WARN",
+                    &format!("failed to read notes {:?}, starting empty: {}", path, err),
+                );
+            }
+            return NotesStore::default();
+        }
     };
-    serde_json::from_str(raw.trim_start_matches('\u{FEFF}')).unwrap_or_default()
+    match serde_json::from_str(raw.trim_start_matches('\u{FEFF}')) {
+        Ok(store) => store,
+        Err(err) => {
+            let bak = path.with_extension("json.corrupt.bak");
+            let _ = fs::copy(path, &bak);
+            crate::logging::log_line(
+                "WARN",
+                &format!("failed to parse notes {:?} (backed up to {:?}), starting empty: {}", path, bak, err),
+            );
+            NotesStore::default()
+        }
+    }
 }
 
 pub fn save_notes(path: &Path, store: &NotesStore) -> Result<(), String> {
@@ -140,6 +199,17 @@ mod tests {
 
         assert!(loaded.remove(id2));
         assert!(loaded.items.is_empty());
+
+        // Per-date reminders filtering
+        let mut dated = NotesStore::default();
+        let _ = dated.add_for_date("General task", None, 1);
+        let _ = dated.add_for_date("Today reminder", Some("2026-12-05".into()), 2);
+        let fut = dated.add_for_date("Holiday prep", Some("2026-12-25".into()), 3).unwrap();
+        assert_eq!(dated.visible_for_date(None, "2026-12-05").len(), 2);
+        assert_eq!(dated.visible_for_date(Some("2026-12-25"), "2026-12-05").len(), 1);
+        assert!(dated.has_pending_on("2026-12-25", "2026-12-05"));
+        assert!(dated.toggle_done(fut));
+        assert!(!dated.has_pending_on("2026-12-25", "2026-12-05"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

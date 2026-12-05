@@ -7,8 +7,8 @@ use windows::Win32::Graphics::Gdi::{
     DeleteDC, DeleteObject, GetDC, HGDIOBJ, ReleaseDC, SelectObject,
 };
 use windows::Win32::System::Threading::{
-    AttachThreadInput, OpenProcess, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION,
-    QueryFullProcessImageNameW,
+    AttachThreadInput, GetCurrentThreadId, OpenProcess, PROCESS_NAME_FORMAT,
+    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY,
@@ -37,8 +37,8 @@ pub fn process_basename(path_str: &str) -> String {
 }
 
 fn bgra_to_rgba_premul(pixels: &mut [u8]) {
-    let has_alpha = pixels.chunks_exact(4).any(|px| px[3] != 0);
-    for px in pixels.chunks_exact_mut(4) {
+    let has_alpha = pixels.as_chunks::<4>().0.iter().any(|px| px[3] != 0);
+    for px in pixels.as_chunks_mut::<4>().0 {
         let (b, g, r) = (px[0], px[1], px[2]);
         let a = if has_alpha {
             px[3]
@@ -230,14 +230,12 @@ pub fn focus_existing_window_by_exe(exe_path: &str) -> bool {
         };
         if IsIconic(hwnd).as_bool() {
             let _ = ShowWindow(hwnd, SW_RESTORE);
-        } else {
-            let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
         }
         let fg = GetForegroundWindow();
         let fg_tid = if !fg.0.is_null() {
             GetWindowThreadProcessId(fg, None)
         } else {
-            0
+            GetCurrentThreadId()
         };
         let target_tid = GetWindowThreadProcessId(hwnd, None);
         let attached = fg_tid != 0
@@ -312,6 +310,44 @@ fn shell_open(target: &str, params: Option<&str>) -> Result<(), String> {
     }
 }
 
+/// Quotes a single command-line argument following Win32 `CommandLineToArgvW` / MSVCRT rules.
+pub fn quote_win_arg(arg: &str) -> String {
+    if arg.is_empty() {
+        return "\"\"".to_string();
+    }
+    let needs_quotes = arg
+        .chars()
+        .any(|c| c == ' ' || c == '\t' || c == '"' || c.is_control());
+    if !needs_quotes {
+        return arg.to_string();
+    }
+    let mut out = String::with_capacity(arg.len() + 4);
+    out.push('"');
+    let mut backslashes = 0usize;
+    for ch in arg.chars() {
+        if ch == '\\' {
+            backslashes += 1;
+        } else if ch == '"' {
+            for _ in 0..(backslashes * 2 + 1) {
+                out.push('\\');
+            }
+            out.push('"');
+            backslashes = 0;
+        } else {
+            for _ in 0..backslashes {
+                out.push('\\');
+            }
+            out.push(ch);
+            backslashes = 0;
+        }
+    }
+    for _ in 0..(backslashes * 2) {
+        out.push('\\');
+    }
+    out.push('"');
+    out
+}
+
 pub fn launch_quick_app(entry: &QuickAppEntry) -> Result<(), String> {
     match entry.kind {
         QuickAppKind::BuiltinScreenshot => Ok(()),
@@ -324,12 +360,19 @@ pub fn launch_quick_app(entry: &QuickAppEntry) -> Result<(), String> {
         }
         QuickAppKind::BraveUrl => {
             let url = entry.target.trim();
-            if url.is_empty() || (!url.starts_with("https://") && !url.starts_with("http://")) {
+            if url.is_empty()
+                || (!url.starts_with("https://") && !url.starts_with("http://"))
+                || url
+                    .chars()
+                    .any(|c| c.is_whitespace() || c.is_control() || c == '"')
+                || url.ends_with('\\')
+            {
                 return Err(format!("invalid web URL: {}", url));
             }
             if let Some(brave) = find_brave_executable() {
                 let b_str = brave.to_string_lossy();
-                shell_open(&b_str, Some(url))
+                let params = format!("-- \"{}\"", url);
+                shell_open(&b_str, Some(&params))
             } else {
                 shell_open(url, None)
             }
@@ -351,7 +394,14 @@ pub fn launch_quick_app(entry: &QuickAppEntry) -> Result<(), String> {
             let arg_line = if entry.args.is_empty() {
                 None
             } else {
-                Some(entry.args.join(" "))
+                Some(
+                    entry
+                        .args
+                        .iter()
+                        .map(|a| quote_win_arg(a))
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                )
             };
             shell_open(target, arg_line.as_deref())
         }
@@ -394,5 +444,42 @@ mod tests {
             args: Vec::new(),
         };
         assert!(launch_quick_app(&bad_url).unwrap_err().contains("invalid web URL"));
+
+        let space_url = QuickAppEntry {
+            id: "spaceurl".into(),
+            label: "SpaceUrl".into(),
+            kind: QuickAppKind::BraveUrl,
+            target: "https://example.com/a b".into(),
+            args: Vec::new(),
+        };
+        assert!(launch_quick_app(&space_url).unwrap_err().contains("invalid web URL"));
+
+        let quoted_url = QuickAppEntry {
+            id: "qurl".into(),
+            label: "QuotedUrl".into(),
+            kind: QuickAppKind::BraveUrl,
+            target: r#"https://example.com/"x""#.into(),
+            args: Vec::new(),
+        };
+        assert!(launch_quick_app(&quoted_url).unwrap_err().contains("invalid web URL"));
+
+        let slash_url = QuickAppEntry {
+            id: "slashurl".into(),
+            label: "SlashUrl".into(),
+            kind: QuickAppKind::BraveUrl,
+            target: r"https://example.com\".into(),
+            args: Vec::new(),
+        };
+        assert!(launch_quick_app(&slash_url).unwrap_err().contains("invalid web URL"));
+    }
+
+    #[test]
+    fn quote_win_arg_follows_commandline_to_argv_rules() {
+        assert_eq!(quote_win_arg(""), r#""""#);
+        assert_eq!(quote_win_arg("simple"), "simple");
+        assert_eq!(quote_win_arg("hello world"), r#""hello world""#);
+        assert_eq!(quote_win_arg(r#"a"b"#), r#""a\"b""#);
+        assert_eq!(quote_win_arg(r"C:\my dir\"), r#""C:\my dir\\""#);
+        assert_eq!(quote_win_arg(r#"a\"b"#), r#""a\\\"b""#);
     }
 }

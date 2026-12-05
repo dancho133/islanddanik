@@ -22,6 +22,7 @@ pub const CMD_SCREENSHOT: u32 = 1006;
 pub const CMD_TOGGLE_LOCK: u32 = 1007;
 pub const CMD_RESET_POS: u32 = 1008;
 pub const CMD_TOGGLE_GAMEMODE: u32 = 1009;
+pub const CMD_TOGGLE_SNOWFALL: u32 = 1010;
 pub const CMD_MONITOR_BASE: u32 = 1100;
 
 pub fn build_tray_tooltip(user_hidden: bool, monitor: Option<&MonitorInfo>) -> String {
@@ -40,7 +41,7 @@ fn fill_tip(buf: &mut [u16; 128], text: &str) {
 pub fn load_app_icon() -> HICON {
     unsafe {
         if let Ok(hmod) = GetModuleHandleW(None)
-            && let Ok(icon) = LoadIconW(Some(hmod.into()), PCWSTR(1 as *const u16))
+            && let Ok(icon) = LoadIconW(Some(hmod.into()), PCWSTR(std::ptr::without_provenance::<u16>(1)))
             && !icon.is_invalid()
         {
             return icon;
@@ -111,6 +112,7 @@ impl Drop for TrayIcon {
 }
 
 /// Shows native Win32 context menu at cursor and returns chosen command ID (`0` if cancelled).
+#[allow(clippy::too_many_arguments)]
 pub fn show_context_menu(
     hwnd: HWND,
     user_hidden: bool,
@@ -118,6 +120,7 @@ pub fn show_context_menu(
     idle_show_clock: bool,
     drag_locked: bool,
     auto_hide_fullscreen: bool,
+    snowfall_enabled: bool,
     autostart_enabled: bool,
     monitors: &[MonitorInfo],
     active_device: &str,
@@ -138,6 +141,7 @@ pub fn show_context_menu(
         let lock_lbl = HSTRING::from("Lock Island Position");
         let reset_lbl = HSTRING::from("Reset to Top Center");
         let game_lbl = HSTRING::from("Auto-Hide in Fullscreen");
+        let snow_lbl = HSTRING::from("Winter Snowfall");
         let start_lbl = HSTRING::from("Start with Windows");
         let exit_lbl = HSTRING::from("Exit Light Island");
 
@@ -163,6 +167,12 @@ pub fn show_context_menu(
             MF_STRING | if auto_hide_fullscreen { MF_CHECKED } else { MF_UNCHECKED },
             CMD_TOGGLE_GAMEMODE as usize,
             &game_lbl,
+        );
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING | if snowfall_enabled { MF_CHECKED } else { MF_UNCHECKED },
+            CMD_TOGGLE_SNOWFALL as usize,
+            &snow_lbl,
         );
 
         let sub = CreatePopupMenu().ok();

@@ -1,5 +1,5 @@
 use crate::config::{
-    AppConfig, DockPosition, EqColorMode, FontPreset, QuickAppKind, app_data_dir,
+    AppConfig, DockPosition, EqColorMode, QuickAppKind, ThemeStyle, app_data_dir,
     legacy_app_data_dir, load_config_with_migration, save_config,
 };
 use crate::logging::log_line;
@@ -15,7 +15,7 @@ use crate::platform::screenshot::{begin_area_screenshot, take_last_screenshot_re
 use crate::platform::tray::{
     CMD_EXIT, CMD_MONITOR_BASE, CMD_RESET_POS, CMD_SCREENSHOT, CMD_TOGGLE_AUTOSTART,
     CMD_TOGGLE_CLOCK, CMD_TOGGLE_EXPAND, CMD_TOGGLE_GAMEMODE, CMD_TOGGLE_HIDE, CMD_TOGGLE_LOCK,
-    TrayIcon, build_tray_tooltip, load_app_icon, show_context_menu,
+    CMD_TOGGLE_SNOWFALL, TrayIcon, build_tray_tooltip, load_app_icon, show_context_menu,
 };
 use crate::platform::{
     SENSOR_AUDIO, SENSOR_BATTERY, SENSOR_GAMEMODE, SENSOR_MEDIA, SENSOR_NOTIFICATION,
@@ -26,7 +26,7 @@ use crate::sensors::battery::BatteryMonitor;
 use crate::sensors::media::{MediaCommand, MediaMonitor};
 use crate::sensors::notifications::{NotificationMonitor, ToastNotification};
 use crate::services::arbiter::{ActivitySnapshot, Arbiter, IslandTab, IslandVisualState};
-use crate::services::calendar::{CalendarSnapshot, build_calendar_snapshot};
+use crate::services::calendar::{CalendarSnapshot, build_calendar_snapshot, date_key, short_date_label};
 use crate::services::clipboard::{
     ClipboardHistory, read_clipboard_text_if_allowed, write_clipboard_text,
 };
@@ -36,8 +36,9 @@ use crate::services::shelf::{
 };
 use crate::services::timer::{FocusPhase, FocusTimer, TimerMode};
 use crate::ui::renderer::{
-    EXPANDED_RIGHT_EDGE_DIP, HOST_H_DIP, HOST_W_DIP, HitTarget, PillLayout, RenderFrameData,
-    Renderer, SEEK_W_DIP, SEEK_X_DIP, compute_docked_layout, compute_target_rect, hit_test,
+    HOST_H_DIP, HOST_W_DIP, HitTarget, PillLayout, RenderFrameData, Renderer, SEEK_W_DIP,
+    SEEK_X_DIP, compute_docked_layout, compute_target_rect, filter_notes_for_date, hit_test,
+    volume_track_rect,
 };
 use std::cell::RefCell;
 use std::mem::size_of;
@@ -45,7 +46,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicI32, AtomicIsize, AtomicU32, Ordering};
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, POINT,
-    WAIT_OBJECT_0, WPARAM,
+    WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{DWM_TIMING_INFO, DwmGetCompositionTimingInfo};
 use windows::Win32::Graphics::Gdi::{DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW};
@@ -71,16 +72,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DestroyWindow, DispatchMessageW, GWL_EXSTYLE, GWLP_USERDATA, GetCursorPos, GetForegroundWindow,
     GetWindowLongPtrW, GetWindowLongW, HHOOK, HWND_TOPMOST, IDC_ARROW, KillTimer,
     LoadCursorW, MA_NOACTIVATE, MSG, MSLLHOOKSTRUCT, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx,
-    PM_NOREMOVE, PM_REMOVE, PeekMessageW, PostMessageW, PostQuitMessage, QS_ALLINPUT,
-    RegisterClassExW, RegisterWindowMessageW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetTimer,
-    SetWindowLongPtrW, SetWindowLongW, SetWindowPos, SetWindowsHookExW, ShowWindow,
-    TranslateMessage, UnhookWindowsHookEx, WA_INACTIVE, WH_MOUSE_LL, WM_ACTIVATE, WM_APP,
-    WM_CAPTURECHANGED, WM_CHAR, WM_CLIPBOARDUPDATE, WM_DESTROY, WM_DEVICECHANGE, WM_DISPLAYCHANGE,
-    WM_DPICHANGED, WM_DROPFILES, WM_HOTKEY, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT,
-    WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    PM_NOREMOVE, PM_REMOVE, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PeekMessageW,
+    PostMessageW, PostQuitMessage, QS_ALLINPUT, RegisterClassExW,
+    RegisterWindowMessageW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
+    SetWindowLongW, SetWindowPos, SetWindowsHookExW, ShowWindow, TranslateMessage,
+    UnhookWindowsHookEx, WA_INACTIVE, WH_MOUSE_LL, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CHAR,
+    WM_CLIPBOARDUPDATE, WM_DESTROY, WM_DEVICECHANGE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DROPFILES,
+    WM_HOTKEY, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_POWERBROADCAST, WM_QUIT, WM_RBUTTONUP,
+    WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{HSTRING, w};
 
@@ -283,20 +285,8 @@ pub fn volume_scalar_from_hit(
     vol_expand_t: f32,
 ) -> Option<f32> {
     let pill = layout.rects.first()?;
-    if visual == IslandVisualState::VolumeHud {
-        let bar_x = pill.left + 44.0;
-        let bar_w = (pill.width() - 92.0).max(40.0);
-        return Some(((x_dip - bar_x) / bar_w).clamp(0.0, 1.0));
-    }
-    if visual == IslandVisualState::Expanded && !mixer_open && vol_expand_t > 0.15 {
-        let ve = vol_expand_t.clamp(0.0, 1.0);
-        let cap_w = 42.0 + (154.0 - 42.0) * ve;
-        let cap_x = pill.left + EXPANDED_RIGHT_EDGE_DIP - cap_w;
-        let track_w = (cap_w - 48.0).max(16.0);
-        let track_x = cap_x + 38.0;
-        return Some(((x_dip - track_x) / track_w).clamp(0.0, 1.0));
-    }
-    None
+    let track = volume_track_rect(*pill, visual, mixer_open, vol_expand_t)?;
+    Some(((x_dip - track.left) / track.width().max(1.0)).clamp(0.0, 1.0))
 }
 
 struct HandleGuard(Option<HANDLE>);
@@ -359,6 +349,7 @@ struct MenuSnapshot {
     idle_show_clock: bool,
     drag_locked: bool,
     auto_hide_fullscreen: bool,
+    snowfall_enabled: bool,
     monitors: Vec<MonitorInfo>,
     active_device: String,
 }
@@ -399,6 +390,7 @@ struct AppController {
     clipboard: ClipboardHistory,
     monitors: Vec<MonitorInfo>,
     active_monitor: MonitorInfo,
+    last_applied_dpi: u32,
     win_bounds_px: [i32; 4],
     frame_period_qpc: i64,
     active_refresh_hz: u32,
@@ -437,6 +429,7 @@ struct AppController {
     slow_timer_active: bool,
     battery_poll_tick_ms: u64,
     mixer_poll_tick_ms: u64,
+    device_refresh_at_ms: Option<u64>,
     window_shown: bool,
     hidden_for_screenshot: bool,
     dirty: bool,
@@ -447,6 +440,7 @@ struct AppController {
     cached_ss: String,
     cached_cal_key: (i32, u32, u32, i32),
     cached_calendar: CalendarSnapshot,
+    selected_date: Option<(i32, u32, u32)>,
     home_calendar_open: bool,
     home_month_offset: i32,
     last_cursor_halfsec: u64,
@@ -567,10 +561,37 @@ impl AppController {
         if text.is_empty() {
             return;
         }
-        if self.notes.add(&text, now_ms).is_some() {
+        let today = (
+            self.cached_calendar.today_year,
+            self.cached_calendar.today_month,
+            self.cached_calendar.today_day,
+        );
+        let due_date = if self.arbiter.active_tab == IslandTab::Home {
+            self.selected_date
+                .filter(|&d| d != today)
+                .map(|(y, m, d)| date_key(y, m, d))
+        } else {
+            None
+        };
+        let is_dated = due_date.is_some();
+        if self.notes.add_for_date(&text, due_date, now_ms).is_some() {
             self.note_draft.clear();
             self.save_notes_disk();
-            self.show_toast("Task Added", now_ms);
+            self.show_toast(
+                if is_dated { "Reminder Added" } else { "Task Added" },
+                now_ms,
+            );
+        }
+    }
+
+    fn visible_note_ids(&self) -> Vec<u64> {
+        if self.arbiter.active_tab == IslandTab::Home {
+            filter_notes_for_date(&self.notes.items, &self.cached_calendar, self.selected_date)
+                .into_iter()
+                .map(|n| n.id)
+                .collect()
+        } else {
+            self.notes.items.iter().map(|n| n.id).collect()
         }
     }
 
@@ -626,8 +647,10 @@ impl AppController {
     }
 
     fn sync_outside_click_hook(&mut self) {
-        let should_hook =
-            self.arbiter.expanded && !self.arbiter.user_hidden && !self.arbiter.game_hidden;
+        let should_hook = self.arbiter.expanded
+            && !self.arbiter.pinned
+            && !self.arbiter.user_hidden
+            && !self.arbiter.game_hidden;
         if should_hook {
             let scale = self.active_monitor.scale();
             let dock = self
@@ -665,7 +688,10 @@ impl AppController {
     }
 
     fn sync_slow_timer(&mut self, visual: IslandVisualState) {
-        let need_slow = visual != IslandVisualState::Hidden && !self.hidden_for_screenshot;
+        let need_slow = !self.arbiter.user_hidden
+            && !self.hidden_for_screenshot
+            && (visual != IslandVisualState::Hidden
+                || (self.arbiter.game_hidden && self.cfg.auto_hide_fullscreen));
         if need_slow == self.slow_timer_active {
             return;
         }
@@ -686,6 +712,12 @@ impl AppController {
         self.frame_period_qpc = period_qpc;
     }
 
+    fn needs_ambient_tick(&self) -> bool {
+        self.window_shown
+            && !self.hidden_for_screenshot
+            && (self.cfg.snowfall_enabled || self.cfg.theme_style.is_animated())
+    }
+
     fn needs_high_rate_tick(&self, now_ms: u64) -> bool {
         if !self.window_shown || self.hidden_for_screenshot {
             return false;
@@ -702,7 +734,7 @@ impl AppController {
         }
         let (_, audio_snap, snap) = self.activity_snapshot();
         let visual = self.arbiter.effective_state(now_ms, &snap);
-        if snap.media_playing
+        snap.media_playing
             && !audio_snap.muted
             && ((matches!(visual, IslandVisualState::Compact | IslandVisualState::Split)
                 && self.arbiter.is_media_visible(&snap))
@@ -711,10 +743,6 @@ impl AppController {
                         self.arbiter.active_tab,
                         IslandTab::Home | IslandTab::NowPlaying
                     )))
-        {
-            return true;
-        }
-        false
     }
 
     fn static_wake_delay_100ns(&self, now_ms: u64) -> Option<i64> {
@@ -723,6 +751,7 @@ impl AppController {
             self.arbiter.volume_hud_until_ms,
             self.arbiter.notification_until_ms,
             self.toast.as_ref().map(|(_, u)| *u),
+            self.device_refresh_at_ms,
         ]
         .into_iter()
         .flatten()
@@ -748,7 +777,7 @@ impl AppController {
         let (_, _, snap) = self.activity_snapshot();
         let visual = self.arbiter.effective_state(now_ms, &snap);
         let old_bounds = self.win_bounds_px;
-        let old_scale = self.active_monitor.scale();
+        let old_scale = (self.last_applied_dpi.max(48) as f32) / 96.0;
 
         let new_bounds = self.active_monitor.host_bounds_for_dock(
             self.cfg.dock_position,
@@ -769,6 +798,8 @@ impl AppController {
                 self.active_monitor.dpi,
             ) {
                 log_line("WARN", &err);
+            } else {
+                self.last_applied_dpi = self.active_monitor.dpi;
             }
         }
 
@@ -854,6 +885,12 @@ impl AppController {
         {
             self.toast = None;
             self.dirty = true;
+        }
+        if let Some(due) = self.device_refresh_at_ms
+            && now_ms >= due
+        {
+            self.device_refresh_at_ms = None;
+            self.battery.trigger_refresh();
         }
 
         if self.focus.tick(now_ms) {
@@ -1096,7 +1133,11 @@ impl AppController {
             clock_ss: &self.cached_ss,
             date_label: &self.cached_calendar.header_label,
             font_preset: self.cfg.font_preset,
+            clock_font_preset: self.cfg.clock_font_preset,
+            theme_style: self.cfg.theme_style,
+            snowfall_enabled: self.cfg.snowfall_enabled,
             calendar: &self.cached_calendar,
+            selected_date: self.selected_date,
             home_calendar_open: self.home_calendar_open,
             media: &media_snap,
             media_visible: self.arbiter.is_media_visible(&snap),
@@ -1375,14 +1416,14 @@ impl AppController {
                 }
             }
             HitTarget::NoteToggle(idx) => {
-                if let Some(id) = self.notes.items.get(idx).map(|n| n.id)
+                if let Some(&id) = self.visible_note_ids().get(idx)
                     && self.notes.toggle_done(id)
                 {
                     self.save_notes_disk();
                 }
             }
             HitTarget::NoteDelete(idx) => {
-                if let Some(id) = self.notes.items.get(idx).map(|n| n.id)
+                if let Some(&id) = self.visible_note_ids().get(idx)
                     && self.notes.remove(id)
                 {
                     self.save_notes_disk();
@@ -1450,20 +1491,40 @@ impl AppController {
                     now_ms,
                 );
             }
-            HitTarget::CycleFontPreset => {
-                self.cfg.font_preset = match self.cfg.font_preset {
-                    FontPreset::SegoeVariable => FontPreset::Inter,
-                    FontPreset::Inter => FontPreset::CascadiaMono,
-                    FontPreset::CascadiaMono => FontPreset::SegoeVariable,
+            HitTarget::SetClockFont(preset) => {
+                self.cfg.clock_font_preset = preset;
+                self.save_cfg();
+                self.show_toast(format!("Clock Font: {}", preset.display_name()), now_ms);
+            }
+            HitTarget::SetUiFont(preset) => {
+                self.cfg.font_preset = preset;
+                self.renderer.set_font_preset(preset);
+                self.save_cfg();
+                self.show_toast(format!("UI Font: {}", preset.display_name()), now_ms);
+            }
+            HitTarget::CycleThemeStyle => {
+                self.cfg.theme_style = match self.cfg.theme_style {
+                    ThemeStyle::Obsidian => ThemeStyle::Frost,
+                    ThemeStyle::Frost => ThemeStyle::Aurora,
+                    ThemeStyle::Aurora => ThemeStyle::Prism,
+                    ThemeStyle::Prism => ThemeStyle::Obsidian,
                 };
-                self.renderer.set_font_preset(self.cfg.font_preset);
                 self.save_cfg();
                 self.show_toast(
-                    match self.cfg.font_preset {
-                        FontPreset::SegoeVariable => "Font: Segoe Variable",
-                        FontPreset::Inter => "Font: Inter",
-                        FontPreset::CascadiaMono => "Font: Cascadia Mono",
+                    match self.cfg.theme_style {
+                        ThemeStyle::Obsidian => "Theme: Pure Obsidian",
+                        ThemeStyle::Frost => "Theme: Winter Frost",
+                        ThemeStyle::Aurora => "Theme: Northern Aurora",
+                        ThemeStyle::Prism => "Theme: Obsidian Prism",
                     },
+                    now_ms,
+                );
+            }
+            HitTarget::ToggleSnowfall => {
+                self.cfg.snowfall_enabled = !self.cfg.snowfall_enabled;
+                self.save_cfg();
+                self.show_toast(
+                    if self.cfg.snowfall_enabled { "Snowfall: On" } else { "Snowfall: Off" },
                     now_ms,
                 );
             }
@@ -1476,9 +1537,45 @@ impl AppController {
             HitTarget::HomeMonthNav(delta) => {
                 if delta == 0 {
                     self.home_month_offset = 0;
+                    self.selected_date = None;
                 } else {
                     self.home_month_offset = (self.home_month_offset + delta).clamp(-24, 24);
                 }
+            }
+            HitTarget::SelectWeekDay(idx) => {
+                if let Some(wd) = self.cached_calendar.week_strip.get(idx as usize).copied() {
+                    self.selected_date = if wd.is_today {
+                        None
+                    } else {
+                        Some((wd.year, wd.month, wd.day))
+                    };
+                    if !wd.is_today {
+                        self.show_toast(short_date_label(wd.year, wd.month, wd.day), now_ms);
+                    }
+                }
+            }
+            HitTarget::SelectCalCell(idx) => {
+                if let Some(cell) = self.cached_calendar.grid.get(idx as usize).copied() {
+                    self.selected_date = if cell.is_today {
+                        None
+                    } else {
+                        Some((cell.year, cell.month, cell.day))
+                    };
+                    if !cell.in_month {
+                        let cell_ym = cell.year * 12 + (cell.month as i32) - 1;
+                        let view_ym =
+                            self.cached_calendar.view_year * 12 + (self.cached_calendar.view_month as i32) - 1;
+                        let step = (cell_ym - view_ym).clamp(-1, 1);
+                        self.home_month_offset = (self.home_month_offset + step).clamp(-24, 24);
+                    }
+                    if !cell.is_today {
+                        self.show_toast(short_date_label(cell.year, cell.month, cell.day), now_ms);
+                    }
+                }
+            }
+            HitTarget::SelectToday => {
+                self.selected_date = None;
+                self.home_month_offset = 0;
             }
         }
         self.dirty = true;
@@ -1491,6 +1588,7 @@ impl AppController {
             idle_show_clock: self.cfg.idle_show_clock,
             drag_locked: self.cfg.drag_locked,
             auto_hide_fullscreen: self.cfg.auto_hide_fullscreen,
+            snowfall_enabled: self.cfg.snowfall_enabled,
             monitors: self.monitors.clone(),
             active_device: self.active_monitor.device_name.clone(),
         }
@@ -1522,6 +1620,9 @@ impl AppController {
         } else if cmd == CMD_TOGGLE_GAMEMODE {
             self.cfg.auto_hide_fullscreen = !self.cfg.auto_hide_fullscreen;
             self.refresh_gamemode();
+            self.save_cfg();
+        } else if cmd == CMD_TOGGLE_SNOWFALL {
+            self.cfg.snowfall_enabled = !self.cfg.snowfall_enabled;
             self.save_cfg();
         } else if cmd == CMD_TOGGLE_AUTOSTART {
             let next = !is_autostart_enabled();
@@ -1584,9 +1685,12 @@ impl AppController {
                 let h_px = (HOST_H_DIP * new_scale).round().max(1.0) as i32;
                 self.win_bounds_px[2] = w_px;
                 self.win_bounds_px[3] = h_px;
-                let _ = self
-                    .renderer
-                    .resize(w_px as u32, h_px as u32, self.active_monitor.dpi);
+                if self.renderer
+                    .resize(w_px as u32, h_px as u32, self.active_monitor.dpi)
+                    .is_ok()
+                {
+                    self.last_applied_dpi = self.active_monitor.dpi;
+                }
                 dpi_changed = true;
             }
             self.update_refresh_period();
@@ -1667,7 +1771,10 @@ impl AppController {
 
     fn handle_message(&mut self, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<DeferredModal> {
         match msg {
-            WM_TIMER if wparam.0 == TIMER_SLOW => self.on_frame_tick(),
+            WM_TIMER if wparam.0 == TIMER_SLOW => {
+                self.refresh_gamemode();
+                self.on_frame_tick();
+            }
             WM_APP_SENSOR => {
                 let now_ms = self.clock.now_ms();
                 match wparam.0 {
@@ -1757,15 +1864,16 @@ impl AppController {
                     self.note_draft.pop();
                     self.dirty = true;
                     self.on_frame_tick();
-                } else if vk == b'V' as u16 && unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0 {
-                    if let Some(clip) = read_clipboard_text_if_allowed(self.hwnd) {
-                        let clean: String = clip.split_whitespace().collect::<Vec<_>>().join(" ");
-                        for ch in clean.chars().take(120usize.saturating_sub(self.note_draft.chars().count())) {
-                            self.note_draft.push(ch);
-                        }
-                        self.dirty = true;
-                        self.on_frame_tick();
+                } else if vk == b'V' as u16
+                    && unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0
+                    && let Some(clip) = read_clipboard_text_if_allowed(self.hwnd)
+                {
+                    let clean: String = clip.split_whitespace().collect::<Vec<_>>().join(" ");
+                    for ch in clean.chars().take(120usize.saturating_sub(self.note_draft.chars().count())) {
+                        self.note_draft.push(ch);
                     }
+                    self.dirty = true;
+                    self.on_frame_tick();
                 }
             }
             WM_CHAR if self.note_input_focused => {
@@ -1840,7 +1948,7 @@ impl AppController {
                     self.arbiter.active_tab,
                     snap.shelf_count,
                     self.cfg.quick_apps.len(),
-                    self.notes.items.len(),
+                    self.visible_note_ids().len(),
                     self.clipboard.entries().len(),
                     self.mixer_open,
                     self.cached_app_sessions.len(),
@@ -1927,7 +2035,7 @@ impl AppController {
                     self.arbiter.active_tab,
                     snap.shelf_count,
                     self.cfg.quick_apps.len(),
-                    self.notes.items.len(),
+                    self.visible_note_ids().len(),
                     self.clipboard.entries().len(),
                     self.mixer_open,
                     self.cached_app_sessions.len(),
@@ -1952,11 +2060,14 @@ impl AppController {
             WM_MOUSELEAVE => {
                 self.hover_tracking = false;
                 self.hover_target = None;
-                self.drag_seek = false;
-                self.drag_volume = false;
-                self.drag_app_vol_idx = None;
-                self.pressed_shelf_drag = None;
-                self.arbiter.on_pointer_leave();
+                let captured = self.drag_seek
+                    || self.drag_volume
+                    || self.drag_app_vol_idx.is_some()
+                    || self.pill_drag.is_some();
+                if !captured {
+                    self.pressed_shelf_drag = None;
+                    self.arbiter.on_pointer_leave();
+                }
                 self.dirty = true;
                 self.on_frame_tick();
             }
@@ -1973,7 +2084,7 @@ impl AppController {
                     self.arbiter.active_tab,
                     snap.shelf_count,
                     self.cfg.quick_apps.len(),
-                    self.notes.items.len(),
+                    self.visible_note_ids().len(),
                     self.clipboard.entries().len(),
                     self.mixer_open,
                     self.cached_app_sessions.len(),
@@ -2006,7 +2117,7 @@ impl AppController {
                     self.arbiter.active_tab,
                     snap.shelf_count,
                     self.cfg.quick_apps.len(),
-                    self.notes.items.len(),
+                    self.visible_note_ids().len(),
                     self.clipboard.entries().len(),
                     self.mixer_open,
                     self.cached_app_sessions.len(),
@@ -2092,6 +2203,9 @@ impl AppController {
                     unsafe {
                         let _ = ReleaseCapture();
                     }
+                    if !self.hover_tracking {
+                        self.arbiter.on_pointer_leave();
+                    }
                 }
                 let now_ms = self.clock.now_ms();
                 if self.pill_drag.is_some() {
@@ -2107,7 +2221,19 @@ impl AppController {
             WM_RBUTTONUP => return Some(DeferredModal::OpenMenu(self.menu_snapshot())),
             WM_DEVICECHANGE => {
                 if matches!(wparam.0, 0x0007 | 0x8000 | 0x8004) {
-                    self.battery.trigger_refresh();
+                    self.device_refresh_at_ms = Some(self.clock.now_ms().saturating_add(300));
+                }
+            }
+            WM_POWERBROADCAST => {
+                let ev = wparam.0 as u32;
+                if ev == PBT_APMRESUMEAUTOMATIC || ev == PBT_APMRESUMESUSPEND {
+                    self.refresh_monitors();
+                    self.update_refresh_period();
+                    self.audio.trigger_rebind();
+                    self.device_refresh_at_ms = Some(self.clock.now_ms().saturating_add(250));
+                    self.refresh_gamemode();
+                    self.dirty = true;
+                    self.on_frame_tick();
                 }
             }
             WM_APP_SHELF_DRAG_OVER => {
@@ -2206,6 +2332,7 @@ unsafe extern "system" fn wnd_proc(
                 snap.idle_show_clock,
                 snap.drag_locked,
                 snap.auto_hide_fullscreen,
+                snap.snowfall_enabled,
                 is_autostart_enabled(),
                 &snap.monitors,
                 &snap.active_device,
@@ -2222,6 +2349,9 @@ unsafe extern "system" fn wnd_proc(
         None => {}
     }
 
+    if msg == WM_POWERBROADCAST {
+        return LRESULT(1);
+    }
     if matches!(
         msg,
         WM_TIMER
@@ -2372,6 +2502,7 @@ pub fn run_overlay_app() -> Result<(), String> {
         let (init_yr, init_mo, init_day, init_hh_mm, init_ss, init_sec) = local_clock_hms();
         let init_cal = build_calendar_snapshot(init_yr, init_mo, init_day, 0);
 
+        let initial_dpi = active_monitor.dpi;
         let app_cell = Box::new(RefCell::new(AppController {
             hwnd,
             cfg,
@@ -2381,6 +2512,7 @@ pub fn run_overlay_app() -> Result<(), String> {
             clipboard: ClipboardHistory::default(),
             monitors,
             active_monitor,
+            last_applied_dpi: initial_dpi,
             win_bounds_px: bounds,
             frame_period_qpc,
             active_refresh_hz,
@@ -2419,6 +2551,7 @@ pub fn run_overlay_app() -> Result<(), String> {
             slow_timer_active: false,
             battery_poll_tick_ms: 0,
             mixer_poll_tick_ms: 0,
+            device_refresh_at_ms: None,
             window_shown: false,
             hidden_for_screenshot: false,
             dirty: true,
@@ -2429,6 +2562,7 @@ pub fn run_overlay_app() -> Result<(), String> {
             cached_ss: init_ss,
             cached_cal_key: (init_yr, init_mo, init_day, 0),
             cached_calendar: init_cal,
+            selected_date: None,
             home_calendar_open: false,
             home_month_offset: 0,
             last_cursor_halfsec: 0,
@@ -2474,15 +2608,26 @@ pub fn run_overlay_app() -> Result<(), String> {
             let loop_plan = if let Ok(mut app) = (*app_ptr).try_borrow_mut() {
                 let now_qpc = app.clock.now_qpc();
                 let now_ms = app.clock.now_ms();
-                if app.needs_high_rate_tick(now_ms) {
+                let hi_rate = app.needs_high_rate_tick(now_ms);
+                let ambient = !hi_rate && app.needs_ambient_tick();
+                if hi_rate || ambient {
+                    let target_period = if hi_rate {
+                        app.frame_period_qpc
+                    } else {
+                        // Cap ambient shimmer + snowfall to smooth 60 Hz when idle so CPU stays negligible.
+                        (app.clock.freq_i64 / 60).max(1)
+                    };
                     if !was_high_rate {
                         next_tick_qpc = now_qpc;
                         was_high_rate = true;
                         armed_qpc = None;
                     }
                     let (due, updated) =
-                        advance_deadline(now_qpc, next_tick_qpc, app.frame_period_qpc);
+                        advance_deadline(now_qpc, next_tick_qpc, target_period);
                     let post_qpc = if due {
+                        if ambient {
+                            app.dirty = true;
+                        }
                         app.on_frame_tick_at(now_qpc);
                         next_tick_qpc = updated;
                         armed_qpc = None;
@@ -2516,14 +2661,18 @@ pub fn run_overlay_app() -> Result<(), String> {
                         armed_qpc = Some(deadline_qpc);
                     }
                     let handles = [ht];
-                    let _ = MsgWaitForMultipleObjectsEx(
+                    let wait_res = MsgWaitForMultipleObjectsEx(
                         Some(&handles),
                         u32::MAX,
                         QS_ALLINPUT,
                         MWMO_INPUTAVAILABLE,
                     );
+                    if wait_res == WAIT_OBJECT_0 {
+                        armed_qpc = None;
+                    }
                 }
                 (Some(ht), Ok((false, Some(due_100ns), _))) => {
+                    armed_qpc = None;
                     let _ = SetWaitableTimer(ht, &due_100ns, 0, None, None, false);
                     let handles = [ht];
                     let wait_res = MsgWaitForMultipleObjectsEx(
@@ -2533,6 +2682,28 @@ pub fn run_overlay_app() -> Result<(), String> {
                         MWMO_INPUTAVAILABLE,
                     );
                     if wait_res == WAIT_OBJECT_0
+                        && let Ok(mut app) = (*app_ptr).try_borrow_mut()
+                    {
+                        app.on_frame_tick();
+                    }
+                }
+                (None, Ok((true, _, _))) => {
+                    let _ = MsgWaitForMultipleObjectsEx(
+                        None,
+                        4,
+                        QS_ALLINPUT,
+                        MWMO_INPUTAVAILABLE,
+                    );
+                }
+                (None, Ok((false, Some(due_100ns), _))) => {
+                    let timeout_ms = ((-due_100ns) / 10_000).clamp(4, 5_000) as u32;
+                    let wait_res = MsgWaitForMultipleObjectsEx(
+                        None,
+                        timeout_ms,
+                        QS_ALLINPUT,
+                        MWMO_INPUTAVAILABLE,
+                    );
+                    if wait_res == WAIT_TIMEOUT
                         && let Ok(mut app) = (*app_ptr).try_borrow_mut()
                     {
                         app.on_frame_tick();
@@ -2559,7 +2730,9 @@ pub fn run_overlay_app() -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::services::arbiter::IslandVisualState;
-    use crate::ui::renderer::{EXPANDED_RIGHT_EDGE_DIP, HOST_W_DIP, compute_pill_layout};
+    use crate::ui::renderer::{
+        EXPANDED_RIGHT_EDGE_DIP, HOST_W_DIP, VOL_CAPSULE_MAX_W_DIP, compute_pill_layout,
+    };
 
     #[test]
     fn split_mode_produces_two_disjoint_physical_regions_at_125_dpi() {
@@ -2593,9 +2766,9 @@ mod tests {
 
         let exp_layout = compute_pill_layout(IslandVisualState::Expanded, 1.0, 0.0, HOST_W_DIP);
         let ep = exp_layout.rects[0];
-        let cap_x = ep.left + EXPANDED_RIGHT_EDGE_DIP - 154.0;
+        let cap_x = ep.left + EXPANDED_RIGHT_EDGE_DIP - VOL_CAPSULE_MAX_W_DIP;
         let v_exp = volume_scalar_from_hit(
-            cap_x + 38.0 + (154.0 - 48.0),
+            cap_x + 38.0 + (VOL_CAPSULE_MAX_W_DIP - 50.0),
             IslandVisualState::Expanded,
             &exp_layout,
             false,

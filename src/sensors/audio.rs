@@ -68,6 +68,7 @@ const SUBFORMAT_COMMON_TAIL: [u8; 8] = [0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B
 pub enum SampleFormat {
     Float32,
     Pcm16,
+    Pcm24Packed,
     Pcm24In32,
     Pcm32,
 }
@@ -91,6 +92,7 @@ pub unsafe fn parse_wave_format(pwfx: *const WAVEFORMATEX) -> Option<(SampleForm
             Some((SampleFormat::Float32, channels, rate))
         }
         WAVE_FORMAT_PCM_TAG if wfx.wBitsPerSample == 16 => Some((SampleFormat::Pcm16, channels, rate)),
+        WAVE_FORMAT_PCM_TAG if wfx.wBitsPerSample == 24 => Some((SampleFormat::Pcm24Packed, channels, rate)),
         WAVE_FORMAT_PCM_TAG if wfx.wBitsPerSample == 32 => Some((SampleFormat::Pcm32, channels, rate)),
         WAVE_FORMAT_EXTENSIBLE_TAG if wfx.cbSize >= 22 => {
             let ext = unsafe { std::ptr::read_unaligned(pwfx as *const WAVEFORMATEXTENSIBLE) };
@@ -104,6 +106,7 @@ pub unsafe fn parse_wave_format(pwfx: *const WAVEFORMATEX) -> Option<(SampleForm
             } else if sub.data1 == 0x0000_0001 {
                 match wfx.wBitsPerSample {
                     16 => Some((SampleFormat::Pcm16, channels, rate)),
+                    24 => Some((SampleFormat::Pcm24Packed, channels, rate)),
                     32 => {
                         let valid = unsafe { ext.Samples.wValidBitsPerSample };
                         if valid == 24 {
@@ -136,6 +139,7 @@ pub fn decode_frames_to_mono(
     }
     let bps = match fmt {
         SampleFormat::Pcm16 => 2,
+        SampleFormat::Pcm24Packed => 3,
         SampleFormat::Float32 | SampleFormat::Pcm24In32 | SampleFormat::Pcm32 => 4,
     };
     let frame_stride = channels * bps;
@@ -156,6 +160,10 @@ pub fn decode_frames_to_mono(
                 SampleFormat::Pcm16 => {
                     let v = i16::from_le_bytes([bytes[off], bytes[off + 1]]);
                     (v as f32) / 32768.0
+                }
+                SampleFormat::Pcm24Packed => {
+                    let v = i32::from_le_bytes([0, bytes[off], bytes[off + 1], bytes[off + 2]]) >> 8;
+                    (v as f32) / 8_388_608.0
                 }
                 SampleFormat::Pcm24In32 => {
                     let v = i32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]]);
@@ -297,8 +305,7 @@ impl SpectrumAnalyzer {
             let mut sum_sq = 0.0_f32;
             let mut max_mag = 0.0_f32;
             let count = (b1 - b0 + 1) as f32;
-            for bin in b0..=b1 {
-                let (re, im) = self.fft_buf[bin];
+            for &(re, im) in &self.fft_buf[b0..=b1] {
                 let mag = (re * re + im * im).sqrt() * norm;
                 sum_sq += mag * mag;
                 if mag > max_mag {
@@ -488,13 +495,12 @@ fn enumerate_sessions(session_mgr: Option<&IAudioSessionManager2>) -> Vec<AppAud
             let mut name = friendly_process_name(pid);
             if name.starts_with("App #")
                 && let Ok(pw) = ctrl2.GetDisplayName()
+                && !pw.is_null()
             {
-                if !pw.is_null() {
-                    let s = pw.to_string().unwrap_or_default();
-                    CoTaskMemFree(Some(pw.0 as _));
-                    if !s.trim().is_empty() && !s.starts_with('@') {
-                        name = s;
-                    }
+                let s = pw.to_string().unwrap_or_default();
+                CoTaskMemFree(Some(pw.0 as _));
+                if !s.trim().is_empty() && !s.starts_with('@') {
+                    name = s;
                 }
             }
             out.push(AppAudioSession {
@@ -544,6 +550,35 @@ fn mutate_app_session(session_mgr: Option<&IAudioSessionManager2>, target_pid: u
 }
 
 fn bind_default_endpoint(
+    enum_opt: &Option<IMMDeviceEnumerator>,
+    vol_cb: &IAudioEndpointVolumeCallback,
+    state_bg: &Arc<Mutex<AudioSnapshot>>,
+    pending_rebind: &Arc<AtomicBool>,
+    hwnd_raw: isize,
+    emit_hud: bool,
+) -> Option<(IMMDevice, IAudioEndpointVolume, Option<IAudioSessionManager2>)> {
+    let bound = bind_default_endpoint_inner(
+        enum_opt,
+        vol_cb,
+        state_bg,
+        pending_rebind,
+        hwnd_raw,
+        emit_hud,
+    );
+    if bound.is_none() {
+        let mut g = state_bg.lock().unwrap_or_else(|e| e.into_inner());
+        let was_avail = g.available;
+        g.available = false;
+        drop(g);
+        pending_rebind.store(false, Ordering::Relaxed);
+        if was_avail {
+            post_sensor_wake(hwnd_raw, SENSOR_AUDIO);
+        }
+    }
+    bound
+}
+
+fn bind_default_endpoint_inner(
     enum_opt: &Option<IMMDeviceEnumerator>,
     vol_cb: &IAudioEndpointVolumeCallback,
     state_bg: &Arc<Mutex<AudioSnapshot>>,
@@ -624,12 +659,23 @@ fn run_loopback_worker(
     let mut silent_polls = 0u32;
     let mut is_started = false;
 
-    while !shutdown.load(Ordering::Relaxed) {
+    while !shutdown.load(Ordering::Acquire) {
         // Park completely with 0% CPU when visualizer is paused, muted, dismissed, or hidden.
+        // Release `gate.0` before calling blocking COM `Stop()` / `Reset()`, then re-check under lock.
         let active = {
             let (lock, cv) = &*gate;
-            let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
-            while !*g && !shutdown.load(Ordering::Relaxed) {
+            loop {
+                let state_now = {
+                    let g = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    if *g || shutdown.load(Ordering::Acquire) {
+                        Some(*g)
+                    } else {
+                        None
+                    }
+                };
+                if let Some(a) = state_now {
+                    break a;
+                }
                 if is_started {
                     if let Some((ref client, _, _, _, _)) = bound {
                         unsafe {
@@ -643,12 +689,18 @@ fn run_loopback_worker(
                 current_bands = [0.0; EQ_BANDS];
                 publish_bands(&eq_bands, &current_bands);
                 silent_polls = 0;
-                g = cv.wait(g).unwrap_or_else(|e| e.into_inner());
+
+                let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+                while !*g && !shutdown.load(Ordering::Acquire) {
+                    g = cv.wait(g).unwrap_or_else(|e| e.into_inner());
+                }
+                if *g || shutdown.load(Ordering::Acquire) {
+                    break *g;
+                }
             }
-            *g
         };
 
-        if shutdown.load(Ordering::Relaxed) || !active {
+        if shutdown.load(Ordering::Acquire) || !active {
             break;
         }
 
@@ -670,18 +722,20 @@ fn run_loopback_worker(
                 publish_bands(&eq_bands, &current_bands);
                 let (lock, cv) = &*gate;
                 let g = lock.lock().unwrap_or_else(|e| e.into_inner());
-                let _ = cv.wait_timeout(g, Duration::from_millis(250));
+                if *g && !shutdown.load(Ordering::Acquire) {
+                    let _ = cv.wait_timeout(g, Duration::from_millis(250));
+                }
                 continue;
             }
-        } else if !is_started {
-            if let Some((ref client, _, _, _, _)) = bound {
-                if unsafe { client.Reset().and_then(|_| client.Start()) }.is_ok() {
-                    is_started = true;
-                    silent_polls = 0;
-                } else {
-                    bound = None;
-                    is_started = false;
-                }
+        } else if !is_started
+            && let Some((ref client, _, _, _, _)) = bound
+        {
+            if unsafe { client.Reset().and_then(|_| client.Start()) }.is_ok() {
+                is_started = true;
+                silent_polls = 0;
+            } else {
+                bound = None;
+                is_started = false;
             }
         }
 
@@ -719,6 +773,7 @@ fn run_loopback_worker(
                 } else if num_frames > 0 {
                     let bps = match fmt {
                         SampleFormat::Pcm16 => 2,
+                        SampleFormat::Pcm24Packed => 3,
                         SampleFormat::Float32 | SampleFormat::Pcm24In32 | SampleFormat::Pcm32 => 4,
                     };
                     let total_bytes = (num_frames as usize) * (channels as usize) * bps;
@@ -764,7 +819,7 @@ fn run_loopback_worker(
 
         let (lock, cv) = &*gate;
         let g = lock.lock().unwrap_or_else(|e| e.into_inner());
-        if *g && !shutdown.load(Ordering::Relaxed) {
+        if *g && !shutdown.load(Ordering::Acquire) {
             let _ = cv.wait_timeout(g, Duration::from_millis(10));
         }
     }
@@ -960,6 +1015,10 @@ impl AudioMonitor {
         let _ = self.tx.send(AudioCommand::SetVolumeScalar(scalar));
     }
 
+    pub fn trigger_rebind(&self) {
+        let _ = self.tx.send(AudioCommand::RebindDefaultDevice);
+    }
+
     pub fn toggle_mute(&self) {
         let _ = self.tx.send(AudioCommand::ToggleMute);
     }
@@ -979,7 +1038,10 @@ impl AudioMonitor {
 
 impl Drop for AudioMonitor {
     fn drop(&mut self) {
-        self.loopback_shutdown.store(true, Ordering::Relaxed);
+        {
+            let _g = self.loopback_gate.0.lock().unwrap_or_else(|e| e.into_inner());
+            self.loopback_shutdown.store(true, Ordering::Release);
+        }
         self.loopback_gate.1.notify_all();
         let _ = self.tx.send(AudioCommand::Shutdown);
         if let Some(j) = self.loopback_join.take() {
@@ -1067,5 +1129,13 @@ mod tests {
         decode_frames_to_mono(&f32_stereo, 1, 2, SampleFormat::Float32, &mut out);
         assert_eq!(out.len(), 1);
         assert!((out[0] - 0.6).abs() < 1e-4);
+
+        // 24-bit packed stereo: (+0.5, +0.25) -> mono +0.375
+        let half_24 = (4_194_304_i32 << 8).to_le_bytes();
+        let qtr_24 = (2_097_152_i32 << 8).to_le_bytes();
+        let packed24 = vec![half_24[1], half_24[2], half_24[3], qtr_24[1], qtr_24[2], qtr_24[3]];
+        decode_frames_to_mono(&packed24, 1, 2, SampleFormat::Pcm24Packed, &mut out);
+        assert_eq!(out.len(), 1);
+        assert!((out[0] - 0.375).abs() < 1e-4);
     }
 }

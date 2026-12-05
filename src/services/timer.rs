@@ -66,11 +66,23 @@ impl FocusTimer {
     }
 
     pub fn set_minutes(&mut self, minutes: u32) {
+        let prev_total_ms = (self.duration_secs as u64) * 1000;
         self.duration_secs = minutes.clamp(1, 180) * 60;
-        if self.phase == FocusPhase::Idle || self.phase == FocusPhase::Completed {
-            self.remaining_ms = (self.duration_secs as u64) * 1000;
-            self.phase = FocusPhase::Idle;
-            self.last_tick_ms = None;
+        let new_total_ms = (self.duration_secs as u64) * 1000;
+        match self.phase {
+            FocusPhase::Idle | FocusPhase::Completed => {
+                self.remaining_ms = new_total_ms;
+                self.phase = FocusPhase::Idle;
+                self.last_tick_ms = None;
+            }
+            FocusPhase::Running | FocusPhase::Paused => {
+                let elapsed_ms = prev_total_ms.saturating_sub(self.remaining_ms);
+                self.remaining_ms = new_total_ms.saturating_sub(elapsed_ms).min(new_total_ms);
+                if self.remaining_ms == 0 {
+                    self.phase = FocusPhase::Completed;
+                    self.last_tick_ms = None;
+                }
+            }
         }
     }
 
@@ -84,8 +96,10 @@ impl FocusTimer {
             }
             FocusPhase::Running => {
                 let _ = self.tick(now_ms);
-                self.phase = FocusPhase::Paused;
-                self.last_tick_ms = None;
+                if self.phase == FocusPhase::Running {
+                    self.phase = FocusPhase::Paused;
+                    self.last_tick_ms = None;
+                }
             }
             FocusPhase::Paused => {
                 self.phase = FocusPhase::Running;
@@ -217,5 +231,27 @@ mod tests {
         assert_eq!(t.formatted_remaining(), "00:05");
         t.reset();
         assert_eq!(t.formatted_remaining(), "00:00");
+    }
+
+    #[test]
+    fn focus_timer_toggle_after_expiration_stays_completed_and_set_minutes_preserves_progress() {
+        let mut t = FocusTimer::new(1);
+        t.toggle(1_000);
+        // Simulate wake from sleep 90s later; toggling must complete rather than overwrite Completed -> Paused.
+        t.toggle(91_000);
+        assert_eq!(t.phase, FocusPhase::Completed);
+        assert_eq!(t.formatted_remaining(), "00:00");
+
+        let mut p = FocusTimer::new(25);
+        p.toggle(1_000);
+        p.tick(1_000 + 10 * 60_000);
+        p.set_minutes(15);
+        assert_eq!(p.phase, FocusPhase::Running);
+        assert_eq!(p.remaining_ms, 5 * 60_000);
+        assert!((p.progress() - (10.0 / 15.0)).abs() < 1e-3);
+
+        p.set_minutes(5);
+        assert_eq!(p.phase, FocusPhase::Completed);
+        assert_eq!(p.remaining_ms, 0);
     }
 }

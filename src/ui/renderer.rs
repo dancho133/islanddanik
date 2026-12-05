@@ -1,10 +1,10 @@
-use crate::config::{DockPosition, EqColorMode, FontPreset, QuickAppEntry};
+use crate::config::{DockPosition, EqColorMode, FontPreset, QuickAppEntry, ThemeStyle};
 use crate::sensors::audio::{AppAudioSession, AudioSnapshot};
 use crate::sensors::battery::DeviceBattery;
 use crate::sensors::media::{CoverArt, MediaSnapshot};
 use crate::sensors::notifications::ToastNotification;
 use crate::services::arbiter::{Arbiter, IslandTab, IslandVisualState};
-use crate::services::calendar::{CalendarSnapshot, day_label};
+use crate::services::calendar::{CalendarSnapshot, date_key, day_label, short_date_label};
 use crate::services::clipboard::ClipEntry;
 use crate::services::notes::NoteItem;
 use crate::services::shelf::ShelfItem;
@@ -14,8 +14,9 @@ use crate::ui::icons::{IconId, PathCmd, ShapePrim, parse_svg_path, quick_app_ico
 use crate::ui::icons_data::icon_shapes;
 use std::collections::HashMap;
 use std::mem::size_of;
+use std::sync::Arc;
 use tiny_skia::{
-    Color, FillRule, Paint, Path, PathBuilder, Pixmap, PixmapMut, SpreadMode, Stroke, Transform,
+    Color, FillRule, Mask, Paint, Path, PathBuilder, Pixmap, PixmapMut, SpreadMode, Stroke, Transform,
 };
 use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT, SIZE};
 use windows::Win32::Graphics::Gdi::{
@@ -24,7 +25,8 @@ use windows::Win32::Graphics::Gdi::{
     HBITMAP, HDC, HGDIOBJ, ReleaseDC, SelectObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    ULW_ALPHA, UPDATELAYEREDWINDOWINFO, UpdateLayeredWindow, UpdateLayeredWindowIndirect,
+    SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, ULW_ALPHA, UPDATELAYEREDWINDOWINFO,
+    UpdateLayeredWindow, UpdateLayeredWindowIndirect,
 };
 
 pub const HOST_W_DIP: f32 = 584.0;
@@ -38,6 +40,41 @@ pub const EXPANDED_R_DIP: f32 = 36.0;
 pub const EXPANDED_RIGHT_EDGE_DIP: f32 = EXPANDED_W_DIP - 22.0;
 pub const SEEK_X_DIP: f32 = 22.0;
 pub const SEEK_W_DIP: f32 = 508.0;
+pub const VOL_CAPSULE_MIN_W_DIP: f32 = 82.0;
+pub const VOL_CAPSULE_MAX_W_DIP: f32 = 160.0;
+pub const VOL_TRACK_VISIBLE_T: f32 = 0.20;
+
+fn volume_capsule_rect(pill: DipRect, vol_expand_t: f32) -> (DipRect, f32) {
+    let ve = vol_expand_t.clamp(0.0, 1.0);
+    let cap_w = lerp(VOL_CAPSULE_MIN_W_DIP, VOL_CAPSULE_MAX_W_DIP, ve);
+    let cap_x = pill.left + EXPANDED_RIGHT_EDGE_DIP - cap_w;
+    (DipRect::from_xywh(cap_x, pill.top + 206.0, cap_w, 48.0), ve)
+}
+
+/// Shared track geometry for both Volume HUD and Now Playing expandable volume slider.
+pub fn volume_track_rect(
+    pill: DipRect,
+    visual: IslandVisualState,
+    mixer_open: bool,
+    vol_expand_t: f32,
+) -> Option<DipRect> {
+    match visual {
+        IslandVisualState::VolumeHud => {
+            let bar_w = (pill.width() - 92.0).max(40.0);
+            Some(DipRect::from_xywh(pill.left + 44.0, pill.center_y() - 3.0, bar_w, 6.0))
+        }
+        IslandVisualState::Expanded if !mixer_open => {
+            let (cap_r, ve) = volume_capsule_rect(pill, vol_expand_t);
+            if ve > 0.12 && cap_r.width() > 96.0 {
+                let track_w = (cap_r.width() - 50.0).max(16.0);
+                Some(DipRect::from_xywh(cap_r.left + 38.0, pill.top + 227.5, track_w, 5.0))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DipRect {
@@ -134,9 +171,15 @@ pub enum HitTarget {
     ToggleAutoHide,
     ToggleAutostart,
     ToggleEqColor,
-    CycleFontPreset,
+    SetClockFont(FontPreset),
+    SetUiFont(FontPreset),
+    CycleThemeStyle,
+    ToggleSnowfall,
     HomeCalendarToggle,
     HomeMonthNav(i32),
+    SelectWeekDay(u8),
+    SelectCalCell(u8),
+    SelectToday,
     ResetPosition,
 }
 
@@ -280,9 +323,11 @@ pub fn compute_docked_layout(
     let r = arbiter.geom_r.value.clamp(12.0, 42.0);
 
     if state == IslandVisualState::Split && arbiter.expand_spring.value < 0.08 && arbiter.split_spring.value > 0.02 {
-        let gap = lerp(0.0, SPLIT_GAP_DIP, arbiter.split_spring.value.clamp(0.0, 1.0));
-        let main_w = (w - gap) * 0.73;
-        let badge_w = (w - gap - main_w).max(58.0);
+        let gap = lerp(0.0, SPLIT_GAP_DIP, arbiter.split_spring.value.clamp(0.0, 1.0))
+            .min((w - 2.0).max(0.0));
+        let avail = (w - gap).max(0.0);
+        let badge_w = (avail * 0.27).max(58.0_f32.min(avail * 0.45)).min(avail);
+        let main_w = (avail - badge_w).max(0.0);
         let rects = match dock {
             DockPosition::Right => vec![
                 DipRect::from_xywh(x + badge_w + gap, y, main_w, h),
@@ -303,6 +348,7 @@ pub fn compute_docked_layout(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn expanded_hit_regions(
     pill: DipRect,
     tab: IslandTab,
@@ -320,7 +366,7 @@ pub fn expanded_hit_regions(
     let y0 = pill.top;
     let mut regions = Vec::new();
 
-    // Header Left: 6 Monochrome Tabs (28x26, gap 5 -> x0+18 .. x0+211)
+    // Header Left: 6 Monochrome Tabs (28x26, gap 5 -> x0+20 .. x0+213)
     for (i, t) in [
         IslandTab::Home,
         IslandTab::NowPlaying,
@@ -333,12 +379,12 @@ pub fn expanded_hit_regions(
     .enumerate()
     {
         regions.push(HitRegion {
-            rect: DipRect::from_xywh(x0 + 18.0 + (i as f32) * 33.0, y0 + 12.0, 28.0, 26.0),
+            rect: DipRect::from_xywh(x0 + 20.0 + (i as f32) * 33.0, y0 + 13.0, 28.0, 26.0),
             target: HitTarget::Tab(*t),
         });
     }
 
-    // Header Right: Screenshot, Display, Pin, Settings, Hide/Close (26x26, gap 5 -> x0+384 .. x0+534)
+    // Header Right: Screenshot, Display, Pin, Settings, Hide/Close (26x26, gap 5 -> x0+382 .. x0+532)
     for (i, tgt) in [
         HitTarget::ScreenshotTrigger,
         HitTarget::CycleMonitor,
@@ -350,7 +396,7 @@ pub fn expanded_hit_regions(
     .enumerate()
     {
         regions.push(HitRegion {
-            rect: DipRect::from_xywh(x0 + 384.0 + (i as f32) * 31.0, y0 + 12.0, 26.0, 26.0),
+            rect: DipRect::from_xywh(x0 + 382.0 + (i as f32) * 31.0, y0 + 13.0, 26.0, 26.0),
             target: *tgt,
         });
     }
@@ -359,37 +405,79 @@ pub fn expanded_hit_regions(
         IslandTab::Home => {
             // Top Date Header Pill toggles inline 7x6 Month Calendar grid
             regions.push(HitRegion {
-                rect: DipRect::from_xywh(x0 + 162.0, y0 + 48.0, 176.0, 22.0),
+                rect: DipRect::from_xywh(x0 + 162.0, y0 + 50.0, 176.0, 22.0),
                 target: HitTarget::HomeCalendarToggle,
             });
+            // Interactive 7-day Monday-first week strip
+            for i in 0..7u8 {
+                regions.push(HitRegion {
+                    rect: DipRect::from_xywh(x0 + 162.0 + (i as f32) * 25.3, y0 + 75.0, 24.0, 38.0),
+                    target: HitTarget::SelectWeekDay(i),
+                });
+            }
             // Top-Right Compact Media / Status Chip
             regions.push(HitRegion {
-                rect: DipRect::from_xywh(x0 + 346.0, y0 + 48.0, 188.0, 64.0),
+                rect: DipRect::from_xywh(x0 + 346.0, y0 + 50.0, 186.0, 63.0),
                 target: HitTarget::Tab(IslandTab::NowPlaying),
             });
 
             if home_calendar_open {
                 regions.push(HitRegion {
-                    rect: DipRect::from_xywh(x0 + 232.0, y0 + 124.0, 24.0, 24.0),
+                    rect: DipRect::from_xywh(x0 + 232.0, y0 + 125.0, 24.0, 22.0),
                     target: HitTarget::HomeMonthNav(-1),
                 });
                 regions.push(HitRegion {
-                    rect: DipRect::from_xywh(x0 + 260.0, y0 + 124.0, 46.0, 24.0),
+                    rect: DipRect::from_xywh(x0 + 260.0, y0 + 125.0, 46.0, 22.0),
                     target: HitTarget::HomeMonthNav(0),
                 });
                 regions.push(HitRegion {
-                    rect: DipRect::from_xywh(x0 + 310.0, y0 + 124.0, 24.0, 24.0),
+                    rect: DipRect::from_xywh(x0 + 310.0, y0 + 125.0, 24.0, 22.0),
                     target: HitTarget::HomeMonthNav(1),
                 });
-                for i in 0..notes_len.min(3) {
+                // Clickable 7x6 month day grid
+                for idx in 0..42u8 {
+                    let col = (idx % 7) as f32;
+                    let row = (idx / 7) as f32;
                     regions.push(HitRegion {
                         rect: DipRect::from_xywh(
-                            x0 + 346.0,
-                            y0 + 152.0 + (i as f32) * 40.0,
-                            188.0,
-                            34.0,
+                            x0 + 18.0 + col * 45.0,
+                            y0 + 168.0 + row * 23.0,
+                            43.0,
+                            21.0,
                         ),
+                        target: HitTarget::SelectCalCell(idx),
+                    });
+                }
+                // Right pane selected-day agenda & quick-add reminder
+                regions.push(HitRegion {
+                    rect: DipRect::from_xywh(x0 + 510.0, y0 + 124.0, 24.0, 22.0),
+                    target: HitTarget::NoteAddSubmit,
+                });
+                let max_cal_rows = if note_input_focused {
+                    regions.push(HitRegion {
+                        rect: DipRect::from_xywh(x0 + 346.0, y0 + 150.0, 188.0, 30.0),
+                        target: HitTarget::NoteInputFocus,
+                    });
+                    2
+                } else if notes_len == 0 {
+                    regions.push(HitRegion {
+                        rect: DipRect::from_xywh(x0 + 346.0, y0 + 152.0, 188.0, 36.0),
+                        target: HitTarget::NoteInputFocus,
+                    });
+                    0
+                } else {
+                    3
+                };
+                let start_y = if note_input_focused { y0 + 186.0 } else { y0 + 152.0 };
+                for i in 0..notes_len.min(max_cal_rows) {
+                    let ry = start_y + (i as f32) * 40.0;
+                    regions.push(HitRegion {
+                        rect: DipRect::from_xywh(x0 + 346.0, ry, 160.0, 34.0),
                         target: HitTarget::NoteToggle(i),
+                    });
+                    regions.push(HitRegion {
+                        rect: DipRect::from_xywh(x0 + 510.0, ry, 24.0, 34.0),
+                        target: HitTarget::NoteDelete(i),
                     });
                 }
                 regions.push(HitRegion {
@@ -397,27 +485,31 @@ pub fn expanded_hit_regions(
                     target: HitTarget::HomeCalendarToggle,
                 });
             } else {
-                // Left column: inline To-Do checklist + quick-add button
+                // Left column: inline date-filtered To-Do checklist + Today reset + quick-add
                 regions.push(HitRegion {
-                    rect: DipRect::from_xywh(x0 + 244.0, y0 + 125.0, 22.0, 22.0),
+                    rect: DipRect::from_xywh(x0 + 194.0, y0 + 126.0, 44.0, 22.0),
+                    target: HitTarget::SelectToday,
+                });
+                regions.push(HitRegion {
+                    rect: DipRect::from_xywh(x0 + 244.0, y0 + 126.0, 22.0, 22.0),
                     target: HitTarget::NoteAddSubmit,
                 });
                 let max_visible = if note_input_focused {
                     regions.push(HitRegion {
-                        rect: DipRect::from_xywh(x0 + 18.0, y0 + 150.0, 248.0, 32.0),
+                        rect: DipRect::from_xywh(x0 + 18.0, y0 + 152.0, 248.0, 32.0),
                         target: HitTarget::NoteInputFocus,
                     });
                     3
                 } else if notes_len == 0 {
                     regions.push(HitRegion {
-                        rect: DipRect::from_xywh(x0 + 18.0, y0 + 150.0, 248.0, 36.0),
+                        rect: DipRect::from_xywh(x0 + 18.0, y0 + 152.0, 248.0, 36.0),
                         target: HitTarget::NoteInputFocus,
                     });
                     0
                 } else {
                     4
                 };
-                let start_y = if note_input_focused { y0 + 188.0 } else { y0 + 150.0 };
+                let start_y = if note_input_focused { y0 + 190.0 } else { y0 + 152.0 };
                 for i in 0..notes_len.min(max_visible) {
                     let ry = start_y + (i as f32) * 39.0;
                     regions.push(HitRegion {
@@ -430,16 +522,16 @@ pub fn expanded_hit_regions(
                     });
                 }
 
-                // Right column: 2x4 Monochrome Brand Keycaps Grid
+                // Right column: 2x4 Monochrome Glass Keycaps Grid
                 for i in 0..quick_apps_len.min(8) {
                     let col = (i % 2) as f32;
                     let row = (i / 2) as f32;
                     regions.push(HitRegion {
                         rect: DipRect::from_xywh(
-                            x0 + 278.0 + col * 132.0,
-                            y0 + 150.0 + row * 40.0,
-                            124.0,
-                            36.0,
+                            x0 + 280.0 + col * 129.0,
+                            y0 + 152.0 + row * 39.0,
+                            123.0,
+                            35.0,
                         ),
                         target: HitTarget::QuickApp(i),
                     });
@@ -478,34 +570,35 @@ pub fn expanded_hit_regions(
                 }
             } else {
                 regions.push(HitRegion {
-                    rect: DipRect::from_xywh(x0 + 22.0, y0 + 216.0, 82.0, 38.0),
+                    rect: DipRect::from_xywh(x0 + 22.0, y0 + 206.0, 108.0, 48.0),
                     target: HitTarget::Tab(IslandTab::Devices),
                 });
                 regions.push(HitRegion {
-                    rect: DipRect::from_xywh(x0 + 112.0, y0 + 216.0, 38.0, 38.0),
+                    rect: DipRect::from_xywh(x0 + 136.0, y0 + 206.0, 48.0, 48.0),
                     target: HitTarget::ToggleMixer,
                 });
                 regions.push(HitRegion {
-                    rect: DipRect::from_xywh(x0 + 206.0, y0 + 214.0, 40.0, 40.0),
+                    rect: DipRect::from_xywh(x0 + 202.0, y0 + 207.0, 46.0, 46.0),
                     target: HitTarget::PrevTrack,
                 });
                 regions.push(HitRegion {
-                    rect: DipRect::from_xywh(x0 + 252.0, y0 + 210.0, 48.0, 48.0),
+                    rect: DipRect::from_xywh(x0 + 251.0, y0 + 204.0, 52.0, 52.0),
                     target: HitTarget::PlayPause,
                 });
                 regions.push(HitRegion {
-                    rect: DipRect::from_xywh(x0 + 306.0, y0 + 214.0, 40.0, 40.0),
+                    rect: DipRect::from_xywh(x0 + 306.0, y0 + 207.0, 46.0, 46.0),
                     target: HitTarget::NextTrack,
                 });
-                let cap_w = lerp(42.0, 154.0, vol_expand_t.clamp(0.0, 1.0));
-                let cap_x = x0 + EXPANDED_RIGHT_EDGE_DIP - cap_w;
+                let (cap_r, ve) = volume_capsule_rect(pill, vol_expand_t);
                 regions.push(HitRegion {
-                    rect: DipRect::from_xywh(cap_x, y0 + 214.0, 36.0, 40.0),
+                    rect: DipRect::from_xywh(cap_r.left, pill.top + 206.0, 36.0, 48.0),
                     target: HitTarget::VolumeMute,
                 });
-                if vol_expand_t > 0.20 && cap_w > 64.0 {
+                if ve > VOL_TRACK_VISIBLE_T
+                    && let Some(track) = volume_track_rect(pill, IslandVisualState::Expanded, false, ve)
+                {
                     regions.push(HitRegion {
-                        rect: DipRect::from_xywh(cap_x + 38.0, y0 + 216.0, (cap_w - 44.0).max(20.0), 36.0),
+                        rect: DipRect::from_xywh(track.left, pill.top + 208.0, track.width() + 4.0, 44.0),
                         target: HitTarget::VolumeBar,
                     });
                 }
@@ -599,36 +692,62 @@ pub fn expanded_hit_regions(
         IslandTab::Settings => {
             for i in 0..4u8 {
                 regions.push(HitRegion {
-                    rect: DipRect::from_xywh(x0 + 18.0 + (i as f32) * 94.0, y0 + 72.0, 86.0, 30.0),
+                    rect: DipRect::from_xywh(x0 + 18.0 + (i as f32) * 58.0, y0 + 50.0, 54.0, 26.0),
                     target: HitTarget::SetDock(i),
                 });
             }
             regions.push(HitRegion {
-                rect: DipRect::from_xywh(x0 + 402.0, y0 + 72.0, 132.0, 30.0),
+                rect: DipRect::from_xywh(x0 + 252.0, y0 + 50.0, 82.0, 26.0),
                 target: HitTarget::ResetPosition,
             });
+            regions.push(HitRegion {
+                rect: DipRect::from_xywh(x0 + 340.0, y0 + 50.0, 194.0, 26.0),
+                target: HitTarget::CycleMonitor,
+            });
 
-            let rows = [
+            let toggles = [
                 HitTarget::ToggleDragLock,
                 HitTarget::ToggleIdleClock,
                 HitTarget::ToggleIdleSeconds,
                 HitTarget::ToggleAutoHide,
                 HitTarget::ToggleAutostart,
-                HitTarget::ToggleEqColor,
-                HitTarget::CycleFontPreset,
-                HitTarget::CycleMonitor,
+                HitTarget::ToggleSnowfall,
             ];
-            for (idx, tgt) in rows.iter().enumerate() {
-                let col = (idx % 2) as f32;
-                let row = (idx / 2) as f32;
+            for (idx, tgt) in toggles.iter().enumerate() {
+                let col = (idx % 3) as f32;
+                let row = (idx / 3) as f32;
                 regions.push(HitRegion {
                     rect: DipRect::from_xywh(
-                        x0 + 18.0 + col * 262.0,
-                        y0 + 114.0 + row * 40.0,
-                        254.0,
-                        34.0,
+                        x0 + 18.0 + col * 174.0,
+                        y0 + 82.0 + row * 31.0,
+                        168.0,
+                        27.0,
                     ),
                     target: *tgt,
+                });
+            }
+
+            regions.push(HitRegion {
+                rect: DipRect::from_xywh(x0 + 18.0, y0 + 146.0, 254.0, 28.0),
+                target: HitTarget::CycleThemeStyle,
+            });
+            regions.push(HitRegion {
+                rect: DipRect::from_xywh(x0 + 280.0, y0 + 146.0, 254.0, 28.0),
+                target: HitTarget::ToggleEqColor,
+            });
+
+            // 3x3 Clock Display Font selector grid + 3x3 UI Font selector grid
+            for (idx, &preset) in FontPreset::ALL.iter().enumerate() {
+                let col = (idx % 3) as f32;
+                let row = (idx / 3) as f32;
+                let fy = y0 + 206.0 + row * 33.0;
+                regions.push(HitRegion {
+                    rect: DipRect::from_xywh(x0 + 24.0 + col * 82.0, fy, 78.0, 29.0),
+                    target: HitTarget::SetClockFont(preset),
+                });
+                regions.push(HitRegion {
+                    rect: DipRect::from_xywh(x0 + 286.0 + col * 82.0, fy, 78.0, 29.0),
+                    target: HitTarget::SetUiFont(preset),
                 });
             }
         }
@@ -697,9 +816,16 @@ pub fn hit_test(
         if mute_r.contains(x_dip, y_dip) {
             return Some(HitTarget::VolumeMute);
         }
-        let bar_r = DipRect::from_xywh(pill.left + 40.0, pill.top + 4.0, (pill.width() - 84.0).max(40.0), pill.height() - 8.0);
-        if bar_r.contains(x_dip, y_dip) {
-            return Some(HitTarget::VolumeBar);
+        if let Some(track) = volume_track_rect(pill, state, false, 1.0) {
+            let bar_r = DipRect::from_xywh(
+                track.left - 4.0,
+                pill.top + 4.0,
+                track.width() + 8.0,
+                pill.height() - 8.0,
+            );
+            if bar_r.contains(x_dip, y_dip) {
+                return Some(HitTarget::VolumeBar);
+            }
         }
     }
     if layout.rects.iter().any(|r| r.contains(x_dip, y_dip)) {
@@ -730,7 +856,11 @@ pub struct RenderFrameData<'a> {
     pub clock_ss: &'a str,
     pub date_label: &'a str,
     pub font_preset: FontPreset,
+    pub clock_font_preset: FontPreset,
+    pub theme_style: ThemeStyle,
+    pub snowfall_enabled: bool,
     pub calendar: &'a CalendarSnapshot,
+    pub selected_date: Option<(i32, u32, u32)>,
     pub home_calendar_open: bool,
     pub media: &'a MediaSnapshot,
     pub media_visible: bool,
@@ -908,7 +1038,7 @@ fn rounded_rect_path(rect: DipRect, r_in: f32) -> Option<Path> {
         return pb.finish();
     }
     // Smooth continuous squircle approximation
-    let k = 0.55228475_f32 * r;
+    let k = 0.552_284_8_f32 * r;
     let (l, t, ri, b) = (rect.left, rect.top, rect.right, rect.bottom);
     pb.move_to(l + r, t);
     pb.line_to(ri - r, t);
@@ -950,7 +1080,7 @@ fn bgra_pixmap_for_order(w: u32, h: u32, bgra_premul: &[u8], dst_is_bgra: bool) 
         return Pixmap::from_vec(bgra_premul.to_vec(), tiny_skia::IntSize::from_wh(w, h)?);
     }
     let mut rgba = Vec::with_capacity(bgra_premul.len());
-    for px in bgra_premul.chunks_exact(4) {
+    for px in bgra_premul.as_chunks::<4>().0 {
         rgba.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
     }
     Pixmap::from_vec(rgba, tiny_skia::IntSize::from_wh(w, h)?)
@@ -1247,7 +1377,7 @@ fn fill_rr_bordered_fast(
             if ca == 255 {
                 let start = row_off + (sx0 as usize) * 4;
                 let end = row_off + (sx1 as usize) * 4;
-                for px_bytes in data[start..end].chunks_exact_mut(4) {
+                for px_bytes in data[start..end].as_chunks_mut::<4>().0 {
                     px_bytes.copy_from_slice(&solid_px);
                 }
             } else {
@@ -1309,7 +1439,176 @@ fn fill_circle_fast(
     fill_rr_bordered_fast(pixmap, scale, rect, r_dip, r, g, b, alpha, None, clip_px, is_bgra);
 }
 
+/// Borderless macOS Control Center / Apple Music frosted glass card:
+/// vertical top-to-bottom luminance gradient + delicate upper-edge specular catchlight, zero harsh wireframe border.
+#[allow(clippy::too_many_arguments)]
+fn fill_glass_surface_fast(
+    pixmap: &mut PixmapMut<'_>,
+    scale: f32,
+    rect: DipRect,
+    radius: f32,
+    top_rgb: [u8; 3],
+    bot_rgb: [u8; 3],
+    alpha: f32,
+    top_glint_alpha: f32,
+    clip_px: [i32; 4],
+    is_bgra: bool,
+) {
+    let ca = (alpha.clamp(0.0, 1.0) * 255.0).round() as u32;
+    if ca == 0 {
+        return;
+    }
+    let l = rect.left * scale;
+    let t = rect.top * scale;
+    let ri = rect.right * scale;
+    let bt = rect.bottom * scale;
+    let hw = (ri - l) * 0.5;
+    let hh = (bt - t) * 0.5;
+    if hw <= 0.05 || hh <= 0.05 {
+        return;
+    }
+    let rad = (radius.clamp(0.0, rect.width().min(rect.height()) * 0.5) * scale).min(hw).min(hh);
+    let mx = (l + ri) * 0.5;
+    let my = (t + bt) * 0.5;
+    let ix = (hw - rad).max(0.0);
+    let iy = (hh - rad).max(0.0);
+    let h_span = (bt - t).max(1.0);
+
+    let pm_w = pixmap.width() as i32;
+    let pm_h = pixmap.height() as i32;
+    let clip_x0 = clip_px[0].clamp(0, pm_w);
+    let clip_y0 = clip_px[1].clamp(0, pm_h);
+    let clip_x1 = clip_px[2].clamp(clip_x0, pm_w);
+    let clip_y1 = clip_px[3].clamp(clip_y0, pm_h);
+    let x_min = (l.floor() as i32).max(clip_x0);
+    let x_max = (ri.ceil() as i32).min(clip_x1);
+    let y_min = (t.floor() as i32).max(clip_y0);
+    let y_max = (bt.ceil() as i32).min(clip_y1);
+    if x_min >= x_max || y_min >= y_max {
+        return;
+    }
+
+    let stride = (pm_w as usize) * 4;
+    let data = pixmap.data_mut();
+    let top_band = (rad.max(4.0 * scale) * 1.15).min(hh * 1.05).max(2.0);
+    let glint_a = top_glint_alpha.clamp(0.0, 0.75);
+
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    fn shade_glass_px(
+        dst: &mut [u8],
+        sd: f32,
+        ca: u32,
+        r_u8: u8,
+        g_u8: u8,
+        b_u8: u8,
+        glint_f: f32,
+        scale: f32,
+        is_bgra: bool,
+    ) {
+        let fill_cov = (0.5 - sd).clamp(0.0, 1.0);
+        let fa = ((fill_cov * ca as f32).round() as u32).min(255);
+        if fa == 0 {
+            return;
+        }
+        let spec = if glint_f > 0.004 && sd <= 0.45 && sd >= -1.4 * scale {
+            let edge_band = (1.0 - (sd + 0.35 * scale).abs() / (0.85 * scale)).clamp(0.0, 1.0);
+            edge_band * glint_f * fill_cov
+        } else {
+            0.0
+        };
+        let (c0, c1, c2) = order_rgb(is_bgra, r_u8, g_u8, b_u8);
+        let sa = ((fa as f32 + spec * (255.0 - fa as f32)).round() as u32).min(255);
+        let spec_u = (spec * 255.0).round() as u32;
+        let inv_s = 255_u32.saturating_sub(spec_u);
+        let s0 = (spec_u + fast_div255(fast_div255(c0 as u32 * fa) * inv_s)).min(255);
+        let s1 = (spec_u + fast_div255(fast_div255(c1 as u32 * fa) * inv_s)).min(255);
+        let s2 = (spec_u + fast_div255(fast_div255(c2 as u32 * fa) * inv_s)).min(255);
+        blend_premul_pixel(dst, s0, s1, s2, sa);
+    }
+
+    for py in y_min..y_max {
+        let pfy = (py as f32) + 0.5;
+        let yf = ((pfy - t) / h_span).clamp(0.0, 1.0);
+        let r_row = lerp(top_rgb[0] as f32, bot_rgb[0] as f32, yf).round().clamp(0.0, 255.0) as u8;
+        let g_row = lerp(top_rgb[1] as f32, bot_rgb[1] as f32, yf).round().clamp(0.0, 255.0) as u8;
+        let b_row = lerp(top_rgb[2] as f32, bot_rgb[2] as f32, yf).round().clamp(0.0, 255.0) as u8;
+        let vt = if pfy < my {
+            (1.0 - (pfy - t) / top_band).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let glint_f = vt * vt * glint_a;
+
+        let dy = (pfy - my).abs() - iy;
+        let oy = dy.max(0.0);
+        let row_off = (py as usize) * stride;
+        let in_top_glint = pfy <= t + 1.5 * scale && glint_f > 0.004;
+        let (sx0, sx1) = if !in_top_glint && pfy >= t + rad + 1.0 && pfy <= bt - rad - 1.0 {
+            ((l + 1.0).ceil() as i32, (ri - 1.0).floor() as i32)
+        } else if !in_top_glint && pfy >= t + 1.0 && pfy <= bt - 1.0 {
+            ((l + rad + 1.0).ceil() as i32, (ri - rad - 1.0).floor() as i32)
+        } else {
+            (x_max, x_min)
+        };
+        let sx0 = sx0.clamp(x_min, x_max);
+        let sx1 = sx1.clamp(sx0, x_max);
+
+        for px in x_min..sx0 {
+            let pfx = (px as f32) + 0.5;
+            let dx = (pfx - mx).abs() - ix;
+            let sd = if dx <= 0.0 || oy == 0.0 {
+                dx.max(dy) - rad
+            } else {
+                (dx * dx + oy * oy).sqrt() - rad
+            };
+            let off = row_off + (px as usize) * 4;
+            shade_glass_px(&mut data[off..off + 4], sd, ca, r_row, g_row, b_row, glint_f, scale, is_bgra);
+        }
+        if sx1 > sx0 {
+            let (c0, c1, c2) = order_rgb(is_bgra, r_row, g_row, b_row);
+            let s0 = fast_div255(c0 as u32 * ca);
+            let s1 = fast_div255(c1 as u32 * ca);
+            let s2 = fast_div255(c2 as u32 * ca);
+            let inv = 255 - ca;
+            for px in sx0..sx1 {
+                let off = row_off + (px as usize) * 4;
+                data[off] = (s0 + fast_div255(data[off] as u32 * inv)).min(255) as u8;
+                data[off + 1] = (s1 + fast_div255(data[off + 1] as u32 * inv)).min(255) as u8;
+                data[off + 2] = (s2 + fast_div255(data[off + 2] as u32 * inv)).min(255) as u8;
+                data[off + 3] = (ca + fast_div255(data[off + 3] as u32 * inv)).min(255) as u8;
+            }
+        }
+        for px in sx1..x_max {
+            let pfx = (px as f32) + 0.5;
+            let dx = (pfx - mx).abs() - ix;
+            let sd = if dx <= 0.0 || oy == 0.0 {
+                dx.max(dy) - rad
+            } else {
+                (dx * dx + oy * oy).sqrt() - rad
+            };
+            let off = row_off + (px as usize) * 4;
+            shade_glass_px(&mut data[off..off + 4], sd, ca, r_row, g_row, b_row, glint_f, scale, is_bgra);
+        }
+    }
+}
+
 fn apply_pill_sdf_clip(pixmap: &mut PixmapMut<'_>, scale: f32, pill: DipRect, radius: f32) {
+    if !scale.is_finite()
+        || scale <= 0.0
+        || !pill.left.is_finite()
+        || !pill.top.is_finite()
+        || !pill.right.is_finite()
+        || !pill.bottom.is_finite()
+        || !radius.is_finite()
+    {
+        return;
+    }
+    let pm_w = pixmap.width() as i32;
+    let pm_h = pixmap.height() as i32;
+    if pm_w <= 0 || pm_h <= 0 {
+        return;
+    }
     let l = pill.left * scale;
     let t = pill.top * scale;
     let r = pill.right * scale;
@@ -1324,23 +1623,23 @@ fn apply_pill_sdf_clip(pixmap: &mut PixmapMut<'_>, scale: f32, pill: DipRect, ra
     let my = (t + b) * 0.5;
     let ix = (hw - rad).max(0.0);
     let iy = (hh - rad).max(0.0);
-    let pm_w = pixmap.width() as i32;
-    let pm_h = pixmap.height() as i32;
     let stride = (pm_w as usize) * 4;
     let data = pixmap.data_mut();
 
-    let x0 = (l - 1.0).floor().max(0.0) as i32;
-    let x1 = (r + 1.0).ceil().min(pm_w as f32) as i32;
-    let y0 = (t - 1.0).floor().max(0.0) as i32;
-    let y1 = (b + 1.0).ceil().min(pm_h as f32) as i32;
+    let (pm_wf, pm_hf) = (pm_w as f32, pm_h as f32);
+    let x0 = (l - 1.0).floor().clamp(0.0, pm_wf) as i32;
+    let x1 = (r + 1.0).ceil().clamp(x0 as f32, pm_wf) as i32;
+    let y0 = (t - 1.0).floor().clamp(0.0, pm_hf) as i32;
+    let y1 = (b + 1.0).ceil().clamp(y0 as f32, pm_hf) as i32;
     let sh_dy = 2.0 * scale;
     let sh_spread = 7.0 * scale;
-    let sx_sh_min = (l - sh_spread - 2.0).floor().max(0.0) as i32;
-    let sx_sh_max = (r + sh_spread + 2.0).ceil().min(pm_w as f32) as i32;
-    let sy_min = (t - sh_spread - 2.0).floor().max(0.0) as i32;
-    let sy_max = (b + sh_dy + sh_spread + 2.0).ceil().min(pm_h as f32) as i32;
+    let sx_sh_min = (l - sh_spread - 2.0).floor().clamp(0.0, pm_wf) as i32;
+    let sx_sh_max = (r + sh_spread + 2.0).ceil().clamp(sx_sh_min as f32, pm_wf) as i32;
+    let sy_min = (t - sh_spread - 2.0).floor().clamp(0.0, pm_hf) as i32;
+    let sy_max = (b + sh_dy + sh_spread + 2.0).ceil().clamp(sy_min as f32, pm_hf) as i32;
 
     #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
     fn exact_shadow_alpha(
         pfx: f32,
         pfy: f32,
@@ -1405,7 +1704,10 @@ fn apply_pill_sdf_clip(pixmap: &mut PixmapMut<'_>, scale: f32, pill: DipRect, ra
             continue;
         }
         let (sx0, sx1) = if pfy >= t + rad + 1.0 && pfy <= b - rad - 1.0 {
-            ((l + 1.0).ceil() as i32, (r - 1.0).floor() as i32)
+            (
+                (l + 1.0).ceil().clamp(x0 as f32, x1 as f32) as i32,
+                (r - 1.0).floor().clamp(x0 as f32, x1 as f32) as i32,
+            )
         } else {
             (x1, x0)
         };
@@ -1438,15 +1740,144 @@ fn apply_pill_sdf_clip(pixmap: &mut PixmapMut<'_>, scale: f32, pill: DipRect, ra
     }
 }
 
+/// Returns tasks/reminders visible on the chosen date (`None` = Today, including timeless tasks).
+pub fn filter_notes_for_date<'a>(
+    notes: &'a [NoteItem],
+    calendar: &CalendarSnapshot,
+    selected_date: Option<(i32, u32, u32)>,
+) -> Vec<&'a NoteItem> {
+    let today_k = date_key(calendar.today_year, calendar.today_month, calendar.today_day);
+    let sel_k = selected_date.map(|(y, m, d)| date_key(y, m, d));
+    let target = sel_k.as_deref().unwrap_or(&today_k);
+    let viewing_today = target == today_k;
+    notes
+        .iter()
+        .filter(|n| match n.due_date.as_deref() {
+            Some(d) => d == target,
+            None => viewing_today,
+        })
+        .collect()
+}
+
+/// True if the calendar day `(year, month, day)` has at least one incomplete task/reminder.
+pub fn has_pending_for_ymd(
+    notes: &[NoteItem],
+    calendar: &CalendarSnapshot,
+    year: i32,
+    month: u32,
+    day: u32,
+) -> bool {
+    let k = date_key(year, month, day);
+    let is_today = year == calendar.today_year && month == calendar.today_month && day == calendar.today_day;
+    notes.iter().any(|n| {
+        !n.done
+            && match n.due_date.as_deref() {
+                Some(d) => d == k,
+                None => is_today,
+            }
+    })
+}
+
+#[derive(Clone, Copy)]
+struct SnowSeed {
+    x0: f32,
+    y0: f32,
+    speed: f32,
+    drift: f32,
+    sway_freq: f32,
+    sway_amp: f32,
+    phase: f32,
+    radius_dip: f32,
+    alpha: f32,
+    depth: u8,
+    /// 0 = falling from above onto top snowcap, 1 = left perimeter, 2 = right perimeter
+    zone: u8,
+}
+
+// 24 volumetric 3D-shaded parallax snowflakes (~1 KB in .rodata, 0 heap allocs/frame).
+// Flakes fall from above onto the snowcap and drift beside the outer edges — never over interior text.
+const SNOW_SEEDS: [SnowSeed; 24] = [
+    // Top-landing flakes (falling onto the Dynamic Island ridge)
+    SnowSeed { x0: 0.08, y0: 0.14, speed: 0.145, drift: 0.010, sway_freq: 1.05, sway_amp: 0.025, phase: 0.3, radius_dip: 1.75, alpha: 0.62, depth: 0, zone: 0 },
+    SnowSeed { x0: 0.18, y0: 0.58, speed: 0.185, drift: -0.008, sway_freq: 1.25, sway_amp: 0.030, phase: 1.2, radius_dip: 2.35, alpha: 0.80, depth: 1, zone: 0 },
+    SnowSeed { x0: 0.27, y0: 0.32, speed: 0.220, drift: 0.012, sway_freq: 1.40, sway_amp: 0.032, phase: 2.4, radius_dip: 2.95, alpha: 0.92, depth: 2, zone: 0 },
+    SnowSeed { x0: 0.36, y0: 0.79, speed: 0.155, drift: 0.007, sway_freq: 0.98, sway_amp: 0.024, phase: 3.1, radius_dip: 1.85, alpha: 0.66, depth: 0, zone: 0 },
+    SnowSeed { x0: 0.45, y0: 0.09, speed: 0.195, drift: -0.011, sway_freq: 1.18, sway_amp: 0.028, phase: 4.3, radius_dip: 2.55, alpha: 0.84, depth: 1, zone: 0 },
+    SnowSeed { x0: 0.55, y0: 0.46, speed: 0.235, drift: 0.009, sway_freq: 1.36, sway_amp: 0.034, phase: 5.1, radius_dip: 3.15, alpha: 0.95, depth: 2, zone: 0 },
+    SnowSeed { x0: 0.64, y0: 0.88, speed: 0.160, drift: -0.006, sway_freq: 1.08, sway_amp: 0.022, phase: 0.9, radius_dip: 1.90, alpha: 0.68, depth: 0, zone: 0 },
+    SnowSeed { x0: 0.73, y0: 0.24, speed: 0.205, drift: 0.014, sway_freq: 1.28, sway_amp: 0.030, phase: 1.9, radius_dip: 2.65, alpha: 0.86, depth: 1, zone: 0 },
+    SnowSeed { x0: 0.82, y0: 0.63, speed: 0.228, drift: -0.010, sway_freq: 1.34, sway_amp: 0.033, phase: 2.8, radius_dip: 3.05, alpha: 0.93, depth: 2, zone: 0 },
+    SnowSeed { x0: 0.91, y0: 0.41, speed: 0.175, drift: 0.008, sway_freq: 1.12, sway_amp: 0.026, phase: 3.9, radius_dip: 2.25, alpha: 0.76, depth: 1, zone: 0 },
+    SnowSeed { x0: 0.31, y0: 0.67, speed: 0.190, drift: -0.009, sway_freq: 1.22, sway_amp: 0.027, phase: 4.8, radius_dip: 2.40, alpha: 0.80, depth: 1, zone: 0 },
+    SnowSeed { x0: 0.68, y0: 0.15, speed: 0.215, drift: 0.011, sway_freq: 1.32, sway_amp: 0.031, phase: 5.7, radius_dip: 2.85, alpha: 0.90, depth: 2, zone: 0 },
+    // Left perimeter parallax flakes
+    SnowSeed { x0: 0.18, y0: 0.12, speed: 0.085, drift: 0.00, sway_freq: 1.05, sway_amp: 0.90, phase: 0.6, radius_dip: 1.70, alpha: 0.60, depth: 0, zone: 1 },
+    SnowSeed { x0: 0.48, y0: 0.44, speed: 0.110, drift: 0.00, sway_freq: 1.22, sway_amp: 1.15, phase: 1.7, radius_dip: 2.45, alpha: 0.82, depth: 1, zone: 1 },
+    SnowSeed { x0: 0.72, y0: 0.76, speed: 0.132, drift: 0.00, sway_freq: 1.35, sway_amp: 1.25, phase: 2.9, radius_dip: 3.00, alpha: 0.92, depth: 2, zone: 1 },
+    SnowSeed { x0: 0.34, y0: 0.91, speed: 0.095, drift: 0.00, sway_freq: 1.15, sway_amp: 0.95, phase: 4.0, radius_dip: 2.15, alpha: 0.74, depth: 1, zone: 1 },
+    SnowSeed { x0: 0.60, y0: 0.28, speed: 0.125, drift: 0.00, sway_freq: 1.30, sway_amp: 1.10, phase: 5.2, radius_dip: 2.80, alpha: 0.88, depth: 2, zone: 1 },
+    SnowSeed { x0: 0.25, y0: 0.61, speed: 0.088, drift: 0.00, sway_freq: 0.98, sway_amp: 0.85, phase: 3.4, radius_dip: 1.80, alpha: 0.62, depth: 0, zone: 1 },
+    // Right perimeter parallax flakes
+    SnowSeed { x0: 0.22, y0: 0.20, speed: 0.088, drift: 0.00, sway_freq: 1.08, sway_amp: 0.90, phase: 1.1, radius_dip: 1.75, alpha: 0.62, depth: 0, zone: 2 },
+    SnowSeed { x0: 0.52, y0: 0.55, speed: 0.114, drift: 0.00, sway_freq: 1.24, sway_amp: 1.15, phase: 2.2, radius_dip: 2.50, alpha: 0.84, depth: 1, zone: 2 },
+    SnowSeed { x0: 0.76, y0: 0.84, speed: 0.136, drift: 0.00, sway_freq: 1.38, sway_amp: 1.25, phase: 3.5, radius_dip: 3.05, alpha: 0.93, depth: 2, zone: 2 },
+    SnowSeed { x0: 0.38, y0: 0.05, speed: 0.098, drift: 0.00, sway_freq: 1.16, sway_amp: 0.95, phase: 4.6, radius_dip: 2.20, alpha: 0.76, depth: 1, zone: 2 },
+    SnowSeed { x0: 0.64, y0: 0.37, speed: 0.128, drift: 0.00, sway_freq: 1.32, sway_amp: 1.10, phase: 5.5, radius_dip: 2.85, alpha: 0.89, depth: 2, zone: 2 },
+    SnowSeed { x0: 0.29, y0: 0.70, speed: 0.092, drift: 0.00, sway_freq: 1.02, sway_amp: 0.85, phase: 0.4, radius_dip: 1.85, alpha: 0.64, depth: 0, zone: 2 },
+];
+
+#[inline(always)]
+fn theme_body_endpoints(style: ThemeStyle) -> ([f32; 3], [f32; 3]) {
+    match style {
+        ThemeStyle::Obsidian => ([4.3, 4.3, 6.4], [7.4, 7.4, 9.6]),
+        ThemeStyle::Frost => ([6.0, 7.0, 11.0], [11.0, 13.0, 19.0]),
+        ThemeStyle::Aurora => ([4.0, 6.0, 9.0], [8.0, 12.0, 15.0]),
+        ThemeStyle::Prism => ([5.0, 5.0, 8.0], [10.0, 11.0, 16.0]),
+    }
+}
+
+#[inline(always)]
+fn theme_rim_rgb(style: ThemeStyle, angle_rad: f32, phase_rad: f32) -> (f32, f32, f32) {
+    let t = (angle_rad + phase_rad).rem_euclid(std::f32::consts::TAU);
+    match style {
+        ThemeStyle::Prism => {
+            // Smooth multi-hue Apple-Intelligence-inspired pastel spectrum: cyan -> violet -> rose -> amber -> mint
+            let r = (0.56 + 0.42 * (t + 0.0).cos()) * 255.0;
+            let g = (0.56 + 0.42 * (t + 2.094_395).cos()) * 255.0;
+            let b = (0.62 + 0.36 * (t + 4.188_79).cos()) * 255.0;
+            (r.clamp(70.0, 255.0), g.clamp(70.0, 255.0), b.clamp(95.0, 255.0))
+        }
+        ThemeStyle::Aurora => {
+            let s = 0.5 + 0.5 * (t * 2.0).sin();
+            let u = 0.5 + 0.5 * (t + 1.4).cos();
+            let r = lerp(52.0, 154.0, u);
+            let g = lerp(228.0, 185.0, s);
+            let b = lerp(188.0, 252.0, u);
+            (r, g, b)
+        }
+        ThemeStyle::Frost => {
+            let s = 0.5 + 0.5 * (t * 2.0).cos();
+            let r = lerp(168.0, 236.0, s);
+            let g = lerp(212.0, 245.0, s);
+            let b = lerp(252.0, 255.0, s);
+            (r, g, b)
+        }
+        ThemeStyle::Obsidian => (230.0, 233.0, 240.0),
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct CornerStripKey {
     w_px16: i32,
     h_px16: i32,
     x_sub16: i16,
     y_sub16: i16,
+    r_clip16: i16,
+    b_clip16: i16,
     rad_tenths: i32,
     scale_pct: u16,
     snap_active: bool,
+    theme_style: ThemeStyle,
     is_bgra: bool,
 }
 
@@ -1467,12 +1898,14 @@ pub struct RenderAssets {
     scale: f32,
     is_bgra: bool,
     icon_cache: HashMap<IconId, Vec<CachedIconPrim>>,
-    icon_raster_cache: HashMap<(IconId, u16, u16), RasterizedIcon>,
+    icon_raster_cache: HashMap<(IconId, u16, u16), Arc<RasterizedIcon>>,
     corner_cache: Vec<CachedCornerStrips>,
     cover_pixmap: Option<(String, Pixmap)>,
     cover_palette: Option<([u8; 3], [u8; 3])>,
     notif_avatar_pixmap: Option<(u64, u32, u32, usize, Pixmap)>,
     active_clip_px: [i32; 4],
+    clip_mask: Option<Mask>,
+    clip_mask_rect: [i32; 4],
 }
 
 pub struct Renderer {
@@ -1508,6 +1941,8 @@ impl Renderer {
                 cover_palette: None,
                 notif_avatar_pixmap: None,
                 active_clip_px: [0, 0, i32::MAX, i32::MAX],
+                clip_mask: None,
+                clip_mask_rect: [0, 0, 0, 0],
             },
         })
     }
@@ -1533,6 +1968,8 @@ impl Renderer {
                 cover_palette: None,
                 notif_avatar_pixmap: None,
                 active_clip_px: [0, 0, i32::MAX, i32::MAX],
+                clip_mask: None,
+                clip_mask_rect: [0, 0, 0, 0],
             },
         })
     }
@@ -1556,6 +1993,8 @@ impl Renderer {
             if size_changed {
                 self.prev_dirty_px = None;
                 self.layered_ready = false;
+                self.assets.clip_mask = None;
+                self.assets.clip_mask_rect = [0, 0, 0, 0];
                 if !s.bits_ptr.is_null() {
                     let len = (w as usize) * (h as usize) * 4;
                     unsafe {
@@ -1689,7 +2128,11 @@ impl Renderer {
                 )
             };
             let _ = ReleaseDC(None, screen_dc);
-            ulw_res.map_err(|e| format!("UpdateLayeredWindow failed: {}", e))?;
+            if let Err(e) = ulw_res {
+                self.layered_ready = false;
+                self.prev_dirty_px = None;
+                return Err(format!("UpdateLayeredWindow failed: {}", e));
+            }
         }
         self.prev_dirty_px = curr_dirty;
         self.layered_ready = true;
@@ -1697,24 +2140,21 @@ impl Renderer {
     }
 
     /// Commits a pure screen-coordinate translation for the layered window without redrawing or re-uploading pixels.
-    pub fn render_position_only(&self, dst_x_px: i32, dst_y_px: i32) -> Result<(), String> {
+    pub fn render_position_only(&mut self, dst_x_px: i32, dst_y_px: i32) -> Result<(), String> {
         if self.surface.is_none() || self.hwnd.0.is_null() {
             return Ok(());
         }
         unsafe {
-            let pt_dst = POINT { x: dst_x_px, y: dst_y_px };
-            let res = UpdateLayeredWindow(
+            SetWindowPos(
                 self.hwnd,
                 None,
-                Some(&pt_dst),
-                None,
-                None,
-                None,
-                COLORREF(0),
-                None,
-                ULW_ALPHA,
-            );
-            res.map_err(|e| format!("UpdateLayeredWindow position commit failed: {}", e))?;
+                dst_x_px,
+                dst_y_px,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+            .map_err(|e| format!("SetWindowPos layered move failed: {}", e))?;
         }
         Ok(())
     }
@@ -1749,7 +2189,7 @@ pub fn hsv_to_rgb(h_deg: f32, s: f32, v: f32) -> (u8, u8, u8) {
 
 /// Extracts two vibrant cover-art colors from premultiplied BGRA artwork for iPhone-style adaptive waveforms.
 pub fn extract_cover_palette(art: &CoverArt) -> ([u8; 3], [u8; 3]) {
-    const FALLBACK: ([u8; 3], [u8; 3]) = ([56, 189, 248], [129, 140, 248]);
+    const FALLBACK: ([u8; 3], [u8; 3]) = ([168, 174, 186], [238, 240, 246]);
     if art.bgra_premul.len() < 4 {
         return FALLBACK;
     }
@@ -1759,7 +2199,7 @@ pub fn extract_cover_palette(art: &CoverArt) -> ([u8; 3], [u8; 3]) {
     let mut hue_b = [0.0_f32; 12];
     let step = if art.width * art.height > 4096 { 3 } else { 1 };
 
-    for px in art.bgra_premul.chunks_exact(4).step_by(step) {
+    for px in art.bgra_premul.as_chunks::<4>().0.iter().step_by(step) {
         let a = px[3];
         if a < 32 {
             continue;
@@ -1819,9 +2259,9 @@ pub fn extract_cover_palette(art: &CoverArt) -> ([u8; 3], [u8; 3]) {
         boost_rgb(ranked[1].0)
     } else {
         [
-            c1[0].saturating_add(36).min(255),
-            c1[1].saturating_add(42).min(255),
-            c1[2].saturating_add(48).min(255),
+            c1[0].saturating_add(36),
+            c1[1].saturating_add(42),
+            c1[2].saturating_add(48),
         ]
     };
     (c1, c2)
@@ -1863,7 +2303,7 @@ pub fn eq_bar_color(
             (r, g, b)
         }
         EqColorMode::Rgb => {
-            let base_hue = ((now_ms as f32) * 0.055) % 360.0;
+            let base_hue = (((now_ms as f64) * 0.055) % 360.0) as f32;
             let spread = 300.0 / (count.max(2) as f32);
             let hue = (base_hue + (idx as f32) * spread) % 360.0;
             let val = if playing {
@@ -1874,7 +2314,7 @@ pub fn eq_bar_color(
             hsv_to_rgb(hue, 0.88, val)
         }
         EqColorMode::Adaptive => {
-            let (c1, c2) = palette.unwrap_or(([56, 189, 248], [129, 140, 248]));
+            let (c1, c2) = palette.unwrap_or(([168, 174, 186], [238, 240, 246]));
             let t = (idx as f32) / ((count.max(2) - 1) as f32);
             let boost = if playing { 0.88 + 0.12 * amp.clamp(0.0, 1.0) } else { 0.58 };
             let r = (lerp(c1[0] as f32, c2[0] as f32, t) * boost).round().clamp(0.0, 255.0) as u8;
@@ -1922,20 +2362,70 @@ impl RenderAssets {
         }
     }
 
-    fn get_or_rasterize_icon(&mut self, id: IconId, size_dip: f32) -> Option<RasterizedIcon> {
+    fn sync_clip_mask(&mut self, pm_w: u32, pm_h: u32) {
+        let x0 = self.active_clip_px[0].clamp(0, pm_w as i32);
+        let y0 = self.active_clip_px[1].clamp(0, pm_h as i32);
+        let x1 = self.active_clip_px[2].clamp(x0, pm_w as i32);
+        let y1 = self.active_clip_px[3].clamp(y0, pm_h as i32);
+        let clamped = [x0, y0, x1, y1];
+        if clamped == [0, 0, pm_w as i32, pm_h as i32] {
+            self.clip_mask_rect = clamped;
+            return;
+        }
+        let recreate = self
+            .clip_mask
+            .as_ref()
+            .is_none_or(|m| m.width() != pm_w || m.height() != pm_h);
+        if recreate {
+            self.clip_mask = Mask::new(pm_w, pm_h);
+            self.clip_mask_rect = [0, 0, 0, 0];
+        }
+        if self.clip_mask_rect == clamped {
+            return;
+        }
+        if let Some(mask) = self.clip_mask.as_mut() {
+            mask.clear();
+            let stride = pm_w as usize;
+            let ux0 = x0 as usize;
+            let ux1 = x1 as usize;
+            if ux0 < ux1 {
+                let data = mask.data_mut();
+                for y in (y0 as usize)..(y1 as usize) {
+                    let row = y * stride;
+                    data[row + ux0..row + ux1].fill(255);
+                }
+            }
+            self.clip_mask_rect = clamped;
+        }
+    }
+
+    fn active_clip_mask(&self, pm_w: u32, pm_h: u32) -> Option<&Mask> {
+        let x0 = self.active_clip_px[0].clamp(0, pm_w as i32);
+        let y0 = self.active_clip_px[1].clamp(0, pm_h as i32);
+        let x1 = self.active_clip_px[2].clamp(x0, pm_w as i32);
+        let y1 = self.active_clip_px[3].clamp(y0, pm_h as i32);
+        let clamped = [x0, y0, x1, y1];
+        if clamped == [0, 0, pm_w as i32, pm_h as i32] {
+            return None;
+        }
+        self.clip_mask
+            .as_ref()
+            .filter(|m| m.width() == pm_w && m.height() == pm_h && self.clip_mask_rect == clamped)
+    }
+
+    fn get_or_rasterize_icon(&mut self, id: IconId, size_dip: f32) -> Option<Arc<RasterizedIcon>> {
         let size_tenths = (size_dip.clamp(6.0, 64.0) * 10.0).round() as u16;
         let scale_pct = (self.scale.clamp(0.5, 4.0) * 100.0).round() as u16;
         let key = (id, size_tenths, scale_pct);
         if let Some(cached) = self.icon_raster_cache.get(&key) {
-            return Some(cached.clone());
+            return Some(Arc::clone(cached));
         }
         let prims = self.icon_cache.get(&id)?;
         let px_dim = ((size_dip * self.scale).ceil().max(4.0) as u32) + 2;
         let mut tmp = Pixmap::new(px_dim, px_dim)?;
         let s = (size_dip / 24.0) * self.scale;
         let xf = Transform::from_row(s, 0.0, 0.0, s, 1.0, 1.0);
-        let mut paint = Paint::default();
-        paint.anti_alias = true;
+        let mut paint = Paint { anti_alias: true, ..Paint::default() };
         for prim in prims {
             match prim {
                 CachedIconPrim::Path { path, fill_opacity, stroke_opacity, stroke_width, round } => {
@@ -1973,16 +2463,17 @@ impl RenderAssets {
                 }
             }
         }
-        let alpha: Vec<u8> = tmp.data().chunks_exact(4).map(|p| p[3]).collect();
-        let entry = RasterizedIcon { size_px: px_dim, alpha };
+        let alpha: Vec<u8> = tmp.data().as_chunks::<4>().0.iter().map(|p| p[3]).collect();
+        let entry = Arc::new(RasterizedIcon { size_px: px_dim, alpha });
         if self.icon_raster_cache.len() >= 128 {
             self.icon_raster_cache.clear();
         }
-        self.icon_raster_cache.insert(key, entry.clone());
+        self.icon_raster_cache.insert(key, Arc::clone(&entry));
         Some(entry)
     }
 
     #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
     fn fill_rr(
         &self,
         pm: &mut PixmapMut<'_>,
@@ -1997,6 +2488,7 @@ impl RenderAssets {
     }
 
     #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
     fn fill_circle(
         &self,
         pm: &mut PixmapMut<'_>,
@@ -2038,7 +2530,7 @@ impl RenderAssets {
         );
     }
 
-    /// Unified monochrome Tier-1/2/3 surface card rendered in a single zero-allocation SDF pass.
+    /// Borderless Apple Control Center / macOS frosted glass card rendered in a single zero-allocation SDF pass.
     #[allow(clippy::too_many_arguments)]
     fn draw_surface_card(
         &self,
@@ -2051,38 +2543,45 @@ impl RenderAssets {
         alpha: f32,
     ) {
         if active {
-            fill_rr_bordered_fast(
+            let (top_rgb, bot_rgb, glint) = if hovered {
+                ([252, 253, 255], [226, 230, 238], 0.36)
+            } else {
+                ([245, 247, 251], [216, 220, 228], 0.30)
+            };
+            fill_glass_surface_fast(
                 pm,
                 self.scale,
                 rect,
                 radius,
-                232,
-                234,
-                238,
+                top_rgb,
+                bot_rgb,
                 0.96 * alpha,
-                Some((255, 255, 255, 0.55 * alpha, 0.85)),
+                glint * alpha,
                 self.active_clip_px,
                 self.is_bgra,
             );
             return;
         }
-        let (r, g, b, fill_a, border_a) = if recessed {
-            (16, 17, 20, if hovered { 0.86 } else { 0.72 }, if hovered { 0.24 } else { 0.08 })
+        let (top_rgb, bot_rgb, fill_a, glint_a) = if recessed {
+            if hovered {
+                ([25, 27, 34], [17, 18, 24], 0.86, 0.13)
+            } else {
+                ([15, 16, 21], [10, 11, 15], 0.72, 0.055)
+            }
         } else if hovered {
-            (46, 49, 58, 0.94, 0.34)
+            ([42, 45, 55], [26, 28, 36], 0.94, 0.21)
         } else {
-            (36, 38, 45, 0.88, 0.11)
+            ([27, 29, 36], [17, 18, 24], 0.88, 0.105)
         };
-        fill_rr_bordered_fast(
+        fill_glass_surface_fast(
             pm,
             self.scale,
             rect,
             radius,
-            r,
-            g,
-            b,
+            top_rgb,
+            bot_rgb,
             fill_a * alpha,
-            Some((255, 255, 255, border_a * alpha, 0.85)),
+            glint_a * alpha,
             self.active_clip_px,
             self.is_bgra,
         );
@@ -2094,9 +2593,11 @@ impl RenderAssets {
         rect: DipRect,
         radius: f32,
         snap_active: bool,
+        theme_style: ThemeStyle,
     ) {
         let scale = self.scale;
         let is_bgra = self.is_bgra;
+        let (top_rgb, bot_rgb) = theme_body_endpoints(theme_style);
         let l = rect.left * scale;
         let t = rect.top * scale;
         let r = rect.right * scale;
@@ -2147,6 +2648,8 @@ impl RenderAssets {
             sh_dy: f32,
             sh_spread: f32,
             snap_active: bool,
+            top_rgb: [f32; 3],
+            bot_rgb: [f32; 3],
             is_bgra: bool,
             dst: &mut [u8],
         ) {
@@ -2188,9 +2691,9 @@ impl RenderAssets {
             let dark_a = body_a + sh_cov * (1.0 - body_cov);
             let (base_pre_r, base_pre_g, base_pre_b) = if body_a > 0.001 {
                 (
-                    lerp(30.0, 19.0, y_frac) * body_a,
-                    lerp(32.0, 20.0, y_frac) * body_a,
-                    lerp(37.0, 24.0, y_frac) * body_a,
+                    lerp(top_rgb[0], bot_rgb[0], y_frac) * body_a,
+                    lerp(top_rgb[1], bot_rgb[1], y_frac) * body_a,
+                    lerp(top_rgb[2], bot_rgb[2], y_frac) * body_a,
                 )
             } else {
                 (0.0, 0.0, 0.0)
@@ -2202,30 +2705,30 @@ impl RenderAssets {
                 (238.0_f32, 241.0_f32, 246.0_f32, (outer + inner).min(1.0))
             } else {
                 let base_line =
-                    (0.45 * scale + 0.45 - (sd + 0.25 * scale).abs()).clamp(0.0, 1.0) * 0.12;
-                let spec = if pfy < t + rad * 0.72 {
-                    let tf = (1.0 - (pfy - t) / (rad * 0.72).max(2.0)).clamp(0.0, 1.0);
+                    (0.42 * scale + 0.42 - (sd + 0.25 * scale).abs()).clamp(0.0, 1.0) * 0.095;
+                let spec = if pfy < t + rad * 0.68 {
+                    let tf = (1.0 - (pfy - t) / (rad * 0.68).max(2.0)).clamp(0.0, 1.0);
                     let hx = ((pfx - mx).abs() / (hw - rad * 0.25).max(2.0)).min(1.0);
                     let hf = 1.0 - hx * hx;
-                    (0.55 * scale + 0.45 - (sd + 0.35 * scale).abs()).clamp(0.0, 1.0)
+                    (0.50 * scale + 0.42 - (sd + 0.32 * scale).abs()).clamp(0.0, 1.0)
                         * tf
                         * hf
-                        * 0.24
+                        * 0.16
                 } else {
                     0.0
                 };
-                (230.0_f32, 233.0_f32, 240.0_f32, (base_line + spec).min(1.0))
+                (234.0_f32, 237.0_f32, 242.0_f32, (base_line + spec).min(1.0))
             };
 
             let src_a = (rim_a + dark_a * (1.0 - rim_a)).clamp(0.0, 1.0);
             if src_a <= 0.002 {
                 return;
             }
-            let out_r = (rim_r * rim_a + base_pre_r * (1.0 - rim_a)).round().min(255.0) as u8;
-            let out_g = (rim_g * rim_a + base_pre_g * (1.0 - rim_a)).round().min(255.0) as u8;
-            let out_b = (rim_b * rim_a + base_pre_b * (1.0 - rim_a)).round().min(255.0) as u8;
+            let au8 = (src_a * 255.0).round().clamp(0.0, 255.0) as u8;
+            let out_r = ((rim_r * rim_a + base_pre_r * (1.0 - rim_a)).round().clamp(0.0, 255.0) as u8).min(au8);
+            let out_g = ((rim_g * rim_a + base_pre_g * (1.0 - rim_a)).round().clamp(0.0, 255.0) as u8).min(au8);
+            let out_b = ((rim_b * rim_a + base_pre_b * (1.0 - rim_a)).round().clamp(0.0, 255.0) as u8).min(au8);
             let (c0, c1, c2) = order_rgb(is_bgra, out_r, out_g, out_b);
-            let au8 = (src_a * 255.0).round().min(255.0) as u8;
 
             if dst[3] == 0 {
                 dst[0] = c0;
@@ -2249,9 +2752,12 @@ impl RenderAssets {
             h_px16: ((b - t) * 16.0).round() as i32,
             x_sub16: ((l - x_min as f32) * 16.0).round() as i16,
             y_sub16: ((t - y_min as f32) * 16.0).round() as i16,
+            r_clip16: ((x_max as f32 - r) * 16.0).round() as i16,
+            b_clip16: ((y_max as f32 - b) * 16.0).round() as i16,
             rad_tenths: (rad * 10.0).round() as i32,
             scale_pct: (scale * 100.0).round() as u16,
             snap_active,
+            theme_style,
             is_bgra,
         };
         let cached_idx = if can_use_corners {
@@ -2301,7 +2807,7 @@ impl RenderAssets {
                         let off = (ly * cw + lx) * 4;
                         shade_edge_pixel(
                             px, pfy, mx, my, t, h_span, hw, ix, iy, rad, scale, sh_dy, sh_spread,
-                            snap_active, is_bgra, &mut dst_buf[off..off + 4],
+                            snap_active, top_rgb, bot_rgb, is_bgra, &mut dst_buf[off..off + 4],
                         );
                         let sp = [dst_buf[off], dst_buf[off + 1], dst_buf[off + 2], dst_buf[off + 3]];
                         if sp[3] > 0 {
@@ -2349,15 +2855,15 @@ impl RenderAssets {
                     let off = row_off + (px as usize) * 4;
                     shade_edge_pixel(
                         px, pfy, mx, my, t, h_span, hw, ix, iy, rad, scale, sh_dy, sh_spread,
-                        snap_active, is_bgra, &mut data[off..off + 4],
+                        snap_active, top_rgb, bot_rgb, is_bgra, &mut data[off..off + 4],
                     );
                 }
 
-                // Fast row-pattern Bayer dithered fill for straight interior smoked charcoal (#1E2025 -> #131418)
+                // Fast row-pattern Bayer dithered fill for deep obsidian chassis gradient
                 let yf = ((pfy - t) / h_span).clamp(0.0, 1.0);
-                let base_r = lerp(30.0, 19.0, yf) * 0.945;
-                let base_g = lerp(32.0, 20.0, yf) * 0.945;
-                let base_b = lerp(37.0, 24.0, yf) * 0.945;
+                let base_r = lerp(top_rgb[0], bot_rgb[0], yf) * 0.945;
+                let base_g = lerp(top_rgb[1], bot_rgb[1], yf) * 0.945;
+                let base_b = lerp(top_rgb[2], bot_rgb[2], yf) * 0.945;
                 let bayer_row = &BAYER_4X4[(py & 3) as usize];
                 let mut pat16 = [0u8; 16];
                 for phase in 0..4 {
@@ -2397,7 +2903,7 @@ impl RenderAssets {
                     let off = row_off + (px as usize) * 4;
                     shade_edge_pixel(
                         px, pfy, mx, my, t, h_span, hw, ix, iy, rad, scale, sh_dy, sh_spread,
-                        snap_active, is_bgra, &mut data[off..off + 4],
+                        snap_active, top_rgb, bot_rgb, is_bgra, &mut data[off..off + 4],
                     );
                 }
             } else {
@@ -2408,8 +2914,451 @@ impl RenderAssets {
                     let off = row_off + (px as usize) * 4;
                     shade_edge_pixel(
                         px, pfy, mx, my, t, h_span, hw, ix, iy, rad, scale, sh_dy, sh_spread,
-                        snap_active, is_bgra, &mut data[off..off + 4],
+                        snap_active, top_rgb, bot_rgb, is_bgra, &mut data[off..off + 4],
                     );
+                }
+            }
+        }
+    }
+
+    /// Renders an animated iridescent glass sheen + luminous chromatic perimeter rim inside pill bounds.
+    fn draw_theme_iridescence(
+        &self,
+        pixmap: &mut PixmapMut<'_>,
+        rect: DipRect,
+        radius: f32,
+        theme_style: ThemeStyle,
+        now_ms: u64,
+    ) {
+        if !theme_style.is_animated() {
+            return;
+        }
+        let scale = self.scale;
+        let is_bgra = self.is_bgra;
+        let l = rect.left * scale;
+        let t = rect.top * scale;
+        let r = rect.right * scale;
+        let b = rect.bottom * scale;
+        let hw = (r - l) * 0.5;
+        let hh = (b - t) * 0.5;
+        if hw < 4.0 || hh < 4.0 {
+            return;
+        }
+        let rad = (radius.clamp(2.0, rect.width().min(rect.height()) * 0.5) * scale).max(1.0);
+        let mx = (l + r) * 0.5;
+        let my = (t + b) * 0.5;
+        let ix = (hw - rad).max(0.0);
+        let iy = (hh - rad).max(0.0);
+        let pm_w = pixmap.width() as i32;
+        let pm_h = pixmap.height() as i32;
+        let x0 = l.floor().clamp(0.0, pm_w as f32) as i32;
+        let x1 = r.ceil().clamp(x0 as f32, pm_w as f32) as i32;
+        let y0 = t.floor().clamp(0.0, pm_h as f32) as i32;
+        let y1 = b.ceil().clamp(y0 as f32, pm_h as f32) as i32;
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+
+        // Build 256-entry angular chromatic LUT once per pill (zero trig inside pixel loops).
+        let phase = ((now_ms % 120_000) as f32) * 0.001 * 0.58;
+        let mut lut = [(0u8, 0u8, 0u8); 256];
+        for (idx, slot) in lut.iter_mut().enumerate() {
+            let theta = (idx as f32) * (std::f32::consts::TAU / 256.0);
+            let (rr, gg, bb) = theme_rim_rgb(theme_style, theta, phase);
+            *slot = (rr as u8, gg as u8, bb as u8);
+        }
+
+        #[inline(always)]
+        fn pseudo_angle_idx(dx: f32, dy: f32) -> usize {
+            let ax = dx.abs();
+            let ay = dy.abs();
+            let sum = ax + ay;
+            if sum <= 1e-4 {
+                return 0;
+            }
+            let p = if dx >= 0.0 {
+                if dy >= 0.0 { ay / sum } else { 4.0 - ay / sum }
+            } else if dy >= 0.0 {
+                2.0 - ay / sum
+            } else {
+                2.0 + ay / sum
+            };
+            ((p * 64.0) as usize) & 255
+        }
+
+        let rim_inner = -2.2 * scale;
+        let rim_outer = 0.65 * scale;
+        let sheen_h = (b - t) * 0.28;
+        let sheen_peak_a = match theme_style {
+            ThemeStyle::Prism => 0.070_f32,
+            ThemeStyle::Aurora => 0.080_f32,
+            ThemeStyle::Frost => 0.060_f32,
+            ThemeStyle::Obsidian => 0.0,
+        };
+        let rim_peak_a = match theme_style {
+            ThemeStyle::Prism => 0.44_f32,
+            ThemeStyle::Aurora => 0.46_f32,
+            ThemeStyle::Frost => 0.38_f32,
+            ThemeStyle::Obsidian => 0.0,
+        };
+
+        let rim_band = (2.8 * scale).ceil() as i32;
+        let cap_lx = ((l + rad + 2.0 * scale).ceil() as i32).clamp(x0, x1);
+        let cap_rx = ((r - rad - 2.0 * scale).floor() as i32).clamp(cap_lx, x1);
+        let top_rim_y = ((t + 3.0 * scale).ceil() as i32).clamp(y0, y1);
+        let bot_rim_y = ((b - 3.0 * scale).floor() as i32).clamp(top_rim_y, y1);
+        let top_cap_y = ((t + rad + 2.0 * scale).ceil() as i32).clamp(y0, y1);
+        let bot_cap_y = ((b - rad - 2.0 * scale).floor() as i32).clamp(top_cap_y, y1);
+
+        let stride = (pm_w as usize) * 4;
+        let data = pixmap.data_mut();
+        for py in y0..y1 {
+            let pfy = (py as f32) + 0.5;
+            let row_off = (py as usize) * stride;
+            let top_frac = (1.0 - (pfy - t) / sheen_h.max(2.0)).clamp(0.0, 1.0);
+            let sheen_row_a = top_frac * top_frac * sheen_peak_a;
+
+            #[inline(always)]
+            #[allow(clippy::too_many_arguments)]
+            fn blend_rgb(
+                data: &mut [u8],
+                row_off: usize,
+                px: i32,
+                rgb: (u8, u8, u8),
+                sa: u32,
+                is_bgra: bool,
+            ) {
+                let (c0, c1, c2) = order_rgb(
+                    is_bgra,
+                    fast_div255((rgb.0 as u32) * sa) as u8,
+                    fast_div255((rgb.1 as u32) * sa) as u8,
+                    fast_div255((rgb.2 as u32) * sa) as u8,
+                );
+                let off = row_off + (px as usize) * 4;
+                let inv = 255_u32.saturating_sub(sa);
+                data[off] = (c0 as u32 + fast_div255(data[off] as u32 * inv)).min(255) as u8;
+                data[off + 1] = (c1 as u32 + fast_div255(data[off + 1] as u32 * inv)).min(255) as u8;
+                data[off + 2] = (c2 as u32 + fast_div255(data[off + 2] as u32 * inv)).min(255) as u8;
+            }
+
+            let shade_sdf_range = |data: &mut [u8], sx0: i32, sx1: i32| {
+                let dy = (pfy - my).abs() - iy;
+                let oy = dy.max(0.0);
+                for px in sx0..sx1 {
+                    let pfx = (px as f32) + 0.5;
+                    let dx = (pfx - mx).abs() - ix;
+                    let ox = dx.max(0.0);
+                    let sd = if ox <= 0.0 || oy <= 0.0 {
+                        dx.max(dy) - rad
+                    } else {
+                        (ox * ox + oy * oy).sqrt() - rad
+                    };
+                    if sd > rim_outer {
+                        continue;
+                    }
+                    let rim_cov = if sd >= rim_inner {
+                        (0.65 * scale - (sd + 0.28 * scale).abs()).clamp(0.0, 1.0) * rim_peak_a
+                    } else {
+                        0.0
+                    };
+                    let sheen_cov = if sheen_row_a > 0.002 && sd <= -0.8 * scale {
+                        sheen_row_a
+                    } else {
+                        0.0
+                    };
+                    let total_a = (rim_cov + sheen_cov * (1.0 - rim_cov)).clamp(0.0, 0.85);
+                    if total_a <= 0.004 {
+                        continue;
+                    }
+                    let rgb = lut[pseudo_angle_idx(pfx - mx, pfy - my)];
+                    let sa = (total_a * 255.0).round() as u32;
+                    if sa > 0 {
+                        blend_rgb(data, row_off, px, rgb, sa, is_bgra);
+                    }
+                }
+            };
+
+            if py < top_rim_y || py >= bot_rim_y {
+                shade_sdf_range(data, x0, x1);
+            } else {
+                let is_cap_row = py < top_cap_y || py >= bot_cap_y;
+                let lx1 = if is_cap_row { cap_lx } else { (x0 + rim_band).min(x1) };
+                let rx0 = if is_cap_row { cap_rx.max(lx1) } else { (x1 - rim_band).max(lx1) };
+                shade_sdf_range(data, x0, lx1);
+                if sheen_row_a > 0.002 && lx1 < rx0 {
+                    let sa = (sheen_row_a * 255.0).round() as u32;
+                    if sa > 0 {
+                        let dy = pfy - my;
+                        for px in lx1..rx0 {
+                            let rgb = lut[pseudo_angle_idx((px as f32) + 0.5 - mx, dy)];
+                            blend_rgb(data, row_off, px, rgb, sa, is_bgra);
+                        }
+                    }
+                }
+                shade_sdf_range(data, rx0, x1);
+            }
+        }
+    }
+
+    /// Soft volumetric 3D winter snowcap along the top edge of the Dynamic Island + 3D-shaded parallax
+    /// snowflakes falling from above onto the ridge and around the outer edges (zero interior text noise,
+    /// zero heap allocs, strictly bounded inside dirty_bounds_for_layout).
+    fn draw_winter_snow_3d(&self, pixmap: &mut PixmapMut<'_>, rect: DipRect, radius: f32, now_ms: u64) {
+        let scale = self.scale;
+        let is_bgra = self.is_bgra;
+        let l = rect.left * scale;
+        let t = rect.top * scale;
+        let r = rect.right * scale;
+        let b = rect.bottom * scale;
+        let hw = (r - l) * 0.5;
+        let hh = (b - t) * 0.5;
+        if hw < 10.0 || hh < 6.0 {
+            return;
+        }
+        let rad = (radius.clamp(2.0, rect.width().min(rect.height()) * 0.5) * scale).max(1.0);
+        let mx = (l + r) * 0.5;
+        let my = (t + b) * 0.5;
+        let ix = (hw - rad).max(0.0);
+        let iy = (hh - rad).max(0.0);
+        let pm_w = pixmap.width() as i32;
+        let pm_h = pixmap.height() as i32;
+        let bound_x0 = ((rect.left - 10.5) * scale).floor().clamp(0.0, pm_w as f32) as i32;
+        let bound_x1 = ((rect.right + 10.5) * scale).ceil().clamp(bound_x0 as f32, pm_w as f32) as i32;
+        let bound_y0 = ((rect.top - 8.5) * scale).floor().clamp(0.0, pm_h as f32) as i32;
+        let bound_y1 = ((rect.bottom + 8.5) * scale).ceil().clamp(bound_y0 as f32, pm_h as f32) as i32;
+        if bound_x0 >= bound_x1 || bound_y0 >= bound_y1 {
+            return;
+        }
+        let stride = (pm_w as usize) * 4;
+        let data = pixmap.data_mut();
+        let compact_pill = rect.height() < 64.0;
+        let t_secs = ((now_ms % 600_000) as f64) * 0.001;
+
+        // 1. Soft volumetric 3D snowcap / snowy ridge hugging the top edge & upper shoulders of the pill
+        let cap_pad = rad * 0.22;
+        let x_cap_l = (l + cap_pad).max(bound_x0 as f32);
+        let x_cap_r = (r - cap_pad).min(bound_x1 as f32);
+        let span_w = x_cap_r - x_cap_l;
+        if span_w > 8.0 * scale {
+            let px_l = (x_cap_l.floor() as i32).max(bound_x0);
+            let px_r = (x_cap_r.ceil() as i32).min(bound_x1);
+            let rise_px = (if compact_pill { 2.2 } else { 3.3 }) * scale;
+            let drape_px = (if compact_pill { 2.5 } else { 4.0 }) * scale;
+            let ao_spread = 2.2 * scale;
+            let halo_spread = 1.3 * scale;
+            let aa_band = (0.75 * scale).max(0.75);
+
+            for px in px_l..px_r {
+                let pfx = (px as f32) + 0.5;
+                let u = ((pfx - x_cap_l) / span_w).clamp(0.0, 1.0);
+                let env = (std::f32::consts::PI * u).sin().powf(0.50);
+                let edge_fade = smoothstep((u / 0.055).min(1.0)) * smoothstep(((1.0 - u) / 0.055).min(1.0));
+                if edge_fade <= 0.01 {
+                    continue;
+                }
+                let mound = 0.72 + 0.16 * (u * 9.4 + 0.5).sin() + 0.12 * (u * 19.2 + 1.4).cos();
+                let belly_wave = 0.76 + 0.16 * (u * 12.6 + 2.1).sin() + 0.08 * (u * 25.0 + 0.3).cos();
+
+                let pill_top_y = if pfx < l + rad {
+                    let dx = (l + rad) - pfx;
+                    let dy = (rad * rad - dx * dx).max(0.0).sqrt();
+                    t + rad - dy
+                } else if pfx > r - rad {
+                    let dx = pfx - (r - rad);
+                    let dy = (rad * rad - dx * dx).max(0.0).sqrt();
+                    t + rad - dy
+                } else {
+                    t
+                };
+
+                let snow_top = pill_top_y - rise_px * env * mound;
+                let snow_bot = pill_top_y + drape_px * env * belly_wave;
+                let thick = (snow_bot - snow_top).max(1.0);
+                let sparkle = (u * 34.0 + (t_secs as f32) * 0.95).sin().max(0.0).powi(6) * 0.16;
+
+                let col_y0 = ((snow_top - halo_spread - 1.0).floor() as i32).max(bound_y0);
+                let col_y1 = ((snow_bot + ao_spread + 1.0).ceil() as i32).min(bound_y1);
+                for py in col_y0..col_y1 {
+                    let pfy = (py as f32) + 0.5;
+                    let off = (py as usize) * stride + (px as usize) * 4;
+
+                    // Soft ambient occlusion shadow cast directly onto the dark glass below the snow overhang
+                    if pfy > snow_bot {
+                        let d_ao = pfy - snow_bot;
+                        if d_ao < ao_spread && pfy >= pill_top_y - 0.5 {
+                            let u_ao = 1.0 - d_ao / ao_spread;
+                            let sa = (0.42 * u_ao * u_ao * edge_fade * 255.0).round() as u32;
+                            if sa > 0 {
+                                blend_premul_pixel(&mut data[off..off + 4], 0, 0, 0, sa);
+                            }
+                        }
+                    }
+
+                    let sd_snow = (snow_top - pfy).max(pfy - snow_bot);
+                    // Subtle dark depth rim above crest so snow stays readable over bright white desktops
+                    if sd_snow > 0.0 && sd_snow < halo_spread && pfy < snow_top {
+                        let uh = 1.0 - sd_snow / halo_spread;
+                        let ha = (0.16 * uh * uh * edge_fade * 255.0).round() as u32;
+                        if ha > 0 {
+                            let inv = 255_u32.saturating_sub(ha);
+                            let h_pre = fast_div255(16 * ha);
+                            data[off] = (h_pre + fast_div255(data[off] as u32 * inv)).min(255) as u8;
+                            data[off + 1] = (h_pre + fast_div255(data[off + 1] as u32 * inv)).min(255) as u8;
+                            data[off + 2] = (h_pre + fast_div255(data[off + 2] as u32 * inv)).min(255) as u8;
+                            data[off + 3] = (ha + fast_div255(data[off + 3] as u32 * inv)).min(255) as u8;
+                        }
+                    }
+
+                    let cov = ((aa_band * 0.5 - sd_snow) / aa_band).clamp(0.0, 1.0) * edge_fade;
+                    if cov <= 0.005 {
+                        continue;
+                    }
+                    let v = ((pfy - snow_top) / thick).clamp(0.0, 1.0);
+                    let (mut sr, mut sg, mut sb) = if v < 0.34 {
+                        let k = v / 0.34;
+                        (lerp(255.0, 242.0, k), lerp(255.0, 247.0, k), lerp(255.0, 253.0, k))
+                    } else if v < 0.74 {
+                        let k = (v - 0.34) / 0.40;
+                        (lerp(242.0, 218.0, k), lerp(247.0, 228.0, k), lerp(253.0, 241.0, k))
+                    } else {
+                        let k = (v - 0.74) / 0.26;
+                        (lerp(218.0, 178.0, k), lerp(228.0, 190.0, k), lerp(241.0, 206.0, k))
+                    };
+                    if v < 0.36 && sparkle > 0.0 {
+                        let boost = sparkle * (1.0 - v / 0.36);
+                        sr = (sr + 20.0 * boost).min(255.0);
+                        sg = (sg + 16.0 * boost).min(255.0);
+                        sb = (sb + 12.0 * boost).min(255.0);
+                    }
+                    let fa = (cov * 0.96).clamp(0.0, 0.98);
+                    let sa = (fa * 255.0).round() as u32;
+                    if sa > 0 {
+                        let (c0, c1, c2) = order_rgb(
+                            is_bgra,
+                            fast_div255((sr as u32) * sa) as u8,
+                            fast_div255((sg as u32) * sa) as u8,
+                            fast_div255((sb as u32) * sa) as u8,
+                        );
+                        blend_premul_pixel(&mut data[off..off + 4], c0 as u32, c1 as u32, c2 as u32, sa);
+                    }
+                }
+            }
+        }
+
+        // 2. Volumetric 3D-shaded parallax snowflakes falling from above & drifting around the outer edges
+        let r_scale = if compact_pill { 0.82 } else { 1.0 };
+        for (idx, seed) in SNOW_SEEDS.iter().enumerate() {
+            if compact_pill && seed.zone != 0 && !idx.is_multiple_of(2) {
+                continue;
+            }
+            let y_frac = ((seed.y0 as f64) + t_secs * (seed.speed as f64)).fract() as f32;
+            let edge_fade = smoothstep((y_frac / 0.22).min(1.0))
+                * smoothstep(((1.0 - y_frac) / 0.24).min(1.0));
+            if edge_fade <= 0.02 {
+                continue;
+            }
+
+            let sway = ((t_secs * (seed.sway_freq as f64) + (seed.phase as f64)).sin() as f32)
+                * seed.sway_amp;
+            let (cx_px, cy_px) = match seed.zone {
+                0 => {
+                    let xf = ((seed.x0 as f64) + t_secs * (seed.drift as f64) + (sway as f64))
+                        .clamp(0.04, 0.96) as f32;
+                    (
+                        lerp(rect.left + 8.0, rect.right - 8.0, xf) * scale,
+                        lerp(rect.top - 6.8, rect.top + 1.2, y_frac) * scale,
+                    )
+                }
+                1 => (
+                    (rect.left - lerp(2.2, 7.2, seed.x0) + sway) * scale,
+                    lerp(rect.top - 4.0, rect.bottom + 4.2, y_frac) * scale,
+                ),
+                _ => (
+                    (rect.right + lerp(2.2, 7.2, seed.x0) + sway) * scale,
+                    lerp(rect.top - 4.0, rect.bottom + 4.2, y_frac) * scale,
+                ),
+            };
+
+            let r_px = (seed.radius_dip * r_scale * scale).max(1.25);
+            let rot = (t_secs as f32) * 0.55 + seed.phase;
+            let peak_a = seed.alpha * edge_fade * if compact_pill { 0.90 } else { 1.0 };
+            let x0 = (cx_px - r_px - 1.0).floor().clamp(bound_x0 as f32, bound_x1 as f32) as i32;
+            let x1 = (cx_px + r_px + 1.0).ceil().clamp(x0 as f32, bound_x1 as f32) as i32;
+            let y0 = (cy_px - r_px - 1.0).floor().clamp(bound_y0 as f32, bound_y1 as f32) as i32;
+            let y1 = (cy_px + r_px + 1.0).ceil().clamp(y0 as f32, bound_y1 as f32) as i32;
+
+            for py in y0..y1 {
+                let pfy = (py as f32) + 0.5;
+                let dy = pfy - cy_px;
+                let sd_y = (pfy - my).abs() - iy;
+                let oy = sd_y.max(0.0);
+                let row_off = (py as usize) * stride;
+                for px in x0..x1 {
+                    let pfx = (px as f32) + 0.5;
+                    let dx = pfx - cx_px;
+                    let nx = dx / r_px;
+                    let ny = dy / r_px;
+                    let r2 = nx * nx + ny * ny;
+                    if r2 >= 1.15 {
+                        continue;
+                    }
+
+                    // Never paint snowflakes over interior text or controls
+                    if seed.zone != 0 {
+                        let sd_x = (pfx - mx).abs() - ix;
+                        let ox = sd_x.max(0.0);
+                        let sd = if ox <= 0.0 || oy <= 0.0 {
+                            sd_x.max(sd_y) - rad
+                        } else {
+                            (ox * ox + oy * oy).sqrt() - rad
+                        };
+                        if sd < -1.1 * scale {
+                            continue;
+                        }
+                    }
+
+                    let d_norm = if seed.depth == 2 {
+                        let ang = ny.atan2(nx) + rot;
+                        let crystal = 0.80 + 0.20 * (6.0 * ang).cos();
+                        r2.sqrt() / crystal
+                    } else {
+                        r2.sqrt()
+                    };
+
+                    let off = row_off + (px as usize) * 4;
+                    if d_norm > 0.92 && d_norm < 1.15 {
+                        let ha = (0.14 * (1.0 - (d_norm - 0.92) / 0.23) * edge_fade * 255.0).round() as u32;
+                        if ha > 0 {
+                            blend_premul_pixel(&mut data[off..off + 4], 16, 18, 22, ha);
+                        }
+                        continue;
+                    }
+                    if d_norm >= 1.0 {
+                        continue;
+                    }
+
+                    let cov = ((1.0 - d_norm) * 2.1).clamp(0.0, 1.0);
+                    let nz = (1.0 - (d_norm * d_norm).min(1.0)).sqrt();
+                    let ndotl = (nx * -0.55 + ny * -0.75 + nz * 0.72).clamp(0.0, 1.0);
+                    let (fr, fg, fb) = if ndotl > 0.70 {
+                        let k = (ndotl - 0.70) / 0.30;
+                        (lerp(240.0, 255.0, k), lerp(246.0, 255.0, k), lerp(252.0, 255.0, k))
+                    } else {
+                        let k = ndotl / 0.70;
+                        (lerp(178.0, 240.0, k), lerp(190.0, 246.0, k), lerp(206.0, 252.0, k))
+                    };
+                    let fa = (peak_a * cov).clamp(0.0, 0.95);
+                    let sa = (fa * 255.0).round() as u32;
+                    if sa == 0 {
+                        continue;
+                    }
+                    let (c0, c1, c2) = order_rgb(
+                        is_bgra,
+                        fast_div255((fr as u32) * sa) as u8,
+                        fast_div255((fg as u32) * sa) as u8,
+                        fast_div255((fb as u32) * sa) as u8,
+                    );
+                    blend_premul_pixel(&mut data[off..off + 4], c0 as u32, c1 as u32, c2 as u32, sa);
                 }
             }
         }
@@ -2435,14 +3384,14 @@ impl RenderAssets {
         let is_bgra = self.is_bgra;
         let s = (size_dip / 24.0) * scale;
         let xf = Transform::from_row(s, 0.0, 0.0, s, x_dip * scale, y_dip * scale);
-        let mut paint = Paint::default();
-        paint.anti_alias = true;
+        let clip_mask = self.active_clip_mask(pixmap.width(), pixmap.height());
+        let mut paint = Paint { anti_alias: true, ..Paint::default() };
         for prim in prims {
             match prim {
                 CachedIconPrim::Path { path, fill_opacity, stroke_opacity, stroke_width, round } => {
                     if let Some(op) = fill_opacity {
                         paint.set_color(sk_rgba(is_bgra, r, g, b, op * alpha));
-                        pixmap.fill_path(path, &paint, FillRule::Winding, xf, None);
+                        pixmap.fill_path(path, &paint, FillRule::Winding, xf, clip_mask);
                     }
                     if let Some(op) = stroke_opacity {
                         paint.set_color(sk_rgba(is_bgra, r, g, b, op * alpha));
@@ -2452,14 +3401,14 @@ impl RenderAssets {
                             line_join: if *round { tiny_skia::LineJoin::Round } else { tiny_skia::LineJoin::Miter },
                             ..Stroke::default()
                         };
-                        pixmap.stroke_path(path, &paint, &stroke, xf, None);
+                        pixmap.stroke_path(path, &paint, &stroke, xf, clip_mask);
                     }
                 }
                 CachedIconPrim::Rect { path, fill_opacity, stroke_opacity, stroke_width }
                 | CachedIconPrim::Circle { path, fill_opacity, stroke_opacity, stroke_width } => {
                     if let Some(op) = fill_opacity {
                         paint.set_color(sk_rgba(is_bgra, r, g, b, op * alpha));
-                        pixmap.fill_path(path, &paint, FillRule::Winding, xf, None);
+                        pixmap.fill_path(path, &paint, FillRule::Winding, xf, clip_mask);
                     }
                     if let Some(op) = stroke_opacity {
                         paint.set_color(sk_rgba(is_bgra, r, g, b, op * alpha));
@@ -2469,7 +3418,7 @@ impl RenderAssets {
                             line_join: tiny_skia::LineJoin::Round,
                             ..Stroke::default()
                         };
-                        pixmap.stroke_path(path, &paint, &stroke, xf, None);
+                        pixmap.stroke_path(path, &paint, &stroke, xf, clip_mask);
                     }
                 }
             }
@@ -2531,6 +3480,41 @@ impl RenderAssets {
     }
 
     #[allow(clippy::too_many_arguments)]
+    fn draw_text_with_preset(
+        &mut self,
+        pm: &mut PixmapMut<'_>,
+        preset: FontPreset,
+        text: &str,
+        rect: DipRect,
+        clip_dip: DipRect,
+        size_dip: f32,
+        role: FontRole,
+        align_x: AlignX,
+        center_y: bool,
+        r: u8,
+        g: u8,
+        b: u8,
+        alpha: f32,
+    ) {
+        self.draw_text_tracked_with_preset(
+            pm,
+            preset,
+            text,
+            rect,
+            clip_dip,
+            size_dip,
+            role,
+            align_x,
+            center_y,
+            r,
+            g,
+            b,
+            alpha,
+            0.0,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn draw_text_tracked(
         &mut self,
         pm: &mut PixmapMut<'_>,
@@ -2547,7 +3531,45 @@ impl RenderAssets {
         alpha: f32,
         tracking_em: f32,
     ) {
-        let Some(rt) = self.fonts.rasterize_tracked(
+        let preset = self.fonts.active_preset();
+        self.draw_text_tracked_with_preset(
+            pm,
+            preset,
+            text,
+            rect,
+            clip_dip,
+            size_dip,
+            role,
+            align_x,
+            center_y,
+            r,
+            g,
+            b,
+            alpha,
+            tracking_em,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_text_tracked_with_preset(
+        &mut self,
+        pm: &mut PixmapMut<'_>,
+        preset: FontPreset,
+        text: &str,
+        rect: DipRect,
+        clip_dip: DipRect,
+        size_dip: f32,
+        role: FontRole,
+        align_x: AlignX,
+        center_y: bool,
+        r: u8,
+        g: u8,
+        b: u8,
+        alpha: f32,
+        tracking_em: f32,
+    ) {
+        let Some(rt) = self.fonts.rasterize_tracked_with_preset(
+            preset,
             text,
             size_dip,
             role,
@@ -2585,6 +3607,7 @@ impl RenderAssets {
         );
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_rounded_pixmap(
         pixmap: &mut PixmapMut<'_>,
         scale: f32,
@@ -2593,6 +3616,7 @@ impl RenderAssets {
         radius: f32,
         alpha: f32,
         clip_px: [i32; 4],
+        clip_mask: Option<&Mask>,
     ) {
         let px_rect = DipRect::from_xywh(
             rect.left * scale,
@@ -2616,21 +3640,23 @@ impl RenderAssets {
         let tx = px_rect.left + (px_rect.width() - (src.width() as f32) * uniform) * 0.5;
         let ty = px_rect.top + (px_rect.height() - (src.height() as f32) * uniform) * 0.5;
         let paint_xf = Transform::from_row(uniform, 0.0, 0.0, uniform, tx, ty);
-        let mut paint = Paint::default();
-        paint.shader = tiny_skia::Pattern::new(
-            src.as_ref(),
-            SpreadMode::Pad,
-            tiny_skia::FilterQuality::Bilinear,
-            alpha.clamp(0.0, 1.0),
-            paint_xf,
-        );
-        paint.anti_alias = true;
+        let paint = Paint {
+            shader: tiny_skia::Pattern::new(
+                src.as_ref(),
+                SpreadMode::Pad,
+                tiny_skia::FilterQuality::Bilinear,
+                alpha.clamp(0.0, 1.0),
+                paint_xf,
+            ),
+            anti_alias: true,
+            ..Paint::default()
+        };
         pixmap.fill_path(
             &path,
             &paint,
             FillRule::Winding,
             Transform::identity(),
-            None,
+            clip_mask,
         );
     }
 
@@ -2703,12 +3729,13 @@ impl RenderAssets {
         {
             return;
         }
+        let clip_mask = self.active_clip_mask(pixmap.width(), pixmap.height());
         if let Some(bg_circle) = PathBuilder::from_circle(cx, cy, radius) {
             let mut paint = Paint::default();
             paint.set_color(sk_rgba(is_bgra, 255, 255, 255, 0.14 * alpha));
             paint.anti_alias = true;
             let stroke = Stroke { width: stroke_w, ..Stroke::default() };
-            pixmap.stroke_path(&bg_circle, &paint, &stroke, Transform::from_scale(scale, scale), None);
+            pixmap.stroke_path(&bg_circle, &paint, &stroke, Transform::from_scale(scale, scale), clip_mask);
         }
         let f = frac.clamp(0.0, 1.0);
         if f <= 0.01 {
@@ -2733,7 +3760,7 @@ impl RenderAssets {
                 line_join: tiny_skia::LineJoin::Round,
                 ..Stroke::default()
             };
-            pixmap.stroke_path(&path, &paint, &stroke, Transform::from_scale(scale, scale), None);
+            pixmap.stroke_path(&path, &paint, &stroke, Transform::from_scale(scale, scale), clip_mask);
         }
     }
 
@@ -2753,7 +3780,10 @@ impl RenderAssets {
         let snap_active = frame.snap_preview.is_some();
 
         for rect in &frame.layout.rects {
-            self.draw_squircle_shell(pm, *rect, frame.layout.radius_dip, snap_active);
+            self.draw_squircle_shell(pm, *rect, frame.layout.radius_dip, snap_active, frame.theme_style);
+            if !snap_active {
+                self.draw_theme_iridescence(pm, *rect, frame.layout.radius_dip, frame.theme_style, frame.now_ms);
+            }
         }
 
         if let Some(&main_pill) = frame.layout.rects.first()
@@ -2767,6 +3797,7 @@ impl RenderAssets {
                     (main_pill.right * scale).floor().min(pm.width() as f32) as i32,
                     (main_pill.bottom * scale).floor().min(pm.height() as f32) as i32,
                 ];
+                self.sync_clip_mask(pm.width(), pm.height());
             }
             self.render_body(pm, main_pill, frame);
             self.active_clip_px = [0, 0, pm.width() as i32, pm.height() as i32];
@@ -2777,6 +3808,11 @@ impl RenderAssets {
                     || main_pill.height() < EXPANDED_H_DIP - 1.0);
             if need_clip {
                 apply_pill_sdf_clip(pm, scale, main_pill, frame.layout.radius_dip);
+            }
+        }
+        if frame.snowfall_enabled && !snap_active {
+            for rect in &frame.layout.rects {
+                self.draw_winter_snow_3d(pm, *rect, frame.layout.radius_dip, frame.now_ms);
             }
         }
     }
@@ -2791,7 +3827,10 @@ impl RenderAssets {
         let snap_active = frame.snap_preview.is_some();
         self.active_clip_px = [0, 0, pm.width() as i32, pm.height() as i32];
         for rect in &frame.layout.rects {
-            self.draw_squircle_shell(pm, *rect, frame.layout.radius_dip, snap_active);
+            self.draw_squircle_shell(pm, *rect, frame.layout.radius_dip, snap_active, frame.theme_style);
+            if !snap_active {
+                self.draw_theme_iridescence(pm, *rect, frame.layout.radius_dip, frame.theme_style, frame.now_ms);
+            }
         }
         let d_shell = t1.elapsed().as_secs_f64() * 1000.0;
         let mut d_mask = 0.0;
@@ -2808,6 +3847,7 @@ impl RenderAssets {
                     (main_pill.right * scale).floor().min(pm.width() as f32) as i32,
                     (main_pill.bottom * scale).floor().min(pm.height() as f32) as i32,
                 ];
+                self.sync_clip_mask(pm.width(), pm.height());
             }
             self.render_body(pm, main_pill, frame);
             self.active_clip_px = [0, 0, pm.width() as i32, pm.height() as i32];
@@ -2822,6 +3862,11 @@ impl RenderAssets {
                 apply_pill_sdf_clip(pm, scale, main_pill, frame.layout.radius_dip);
             }
             d_mask = t2.elapsed().as_secs_f64() * 1000.0;
+        }
+        if frame.snowfall_enabled && !snap_active {
+            for rect in &frame.layout.rects {
+                self.draw_winter_snow_3d(pm, *rect, frame.layout.radius_dip, frame.now_ms);
+            }
         }
         (d_clear, d_shell, d_mask, d_body)
     }
@@ -2887,8 +3932,14 @@ impl RenderAssets {
         } else {
             15.5
         };
-        self.draw_text_tracked(
+        let preset = if frame.idle_show_clock {
+            frame.clock_font_preset
+        } else {
+            frame.font_preset
+        };
+        self.draw_text_tracked_with_preset(
             pm,
+            preset,
             &label,
             DipRect::from_xywh(pill.left + 10.0, pill.top - 0.5, (pill.width() - 20.0).max(20.0), pill.height()),
             pill,
@@ -2911,7 +3962,8 @@ impl RenderAssets {
         };
         let av_r = DipRect::from_xywh(pill.left + 12.0, pill.center_y() - 18.0, 36.0, 36.0);
         if let Some((_, _, _, _, ref av_pm)) = self.notif_avatar_pixmap {
-            Self::draw_rounded_pixmap(pm, self.scale, av_pm, av_r, 18.0, alpha, self.active_clip_px);
+            let clip_mask = self.active_clip_mask(pm.width(), pm.height());
+            Self::draw_rounded_pixmap(pm, self.scale, av_pm, av_r, 18.0, alpha, self.active_clip_px, clip_mask);
         } else {
             self.fill_rr(pm, av_r, 12.0, 232, 234, 238, 0.14 * alpha);
             self.draw_icon_clipped(pm, IconId::Bell, av_r.left + 9.0, av_r.top + 9.0, 18.0, 240, 242, 246, 0.94 * alpha);
@@ -2976,7 +4028,8 @@ impl RenderAssets {
     fn render_compact_media(&mut self, pm: &mut PixmapMut<'_>, pill: DipRect, frame: &RenderFrameData<'_>, alpha: f32) {
         let art_box = DipRect::from_xywh(pill.left + 9.0, pill.top + 7.0, 22.0, 22.0);
         if let Some((_, ref cov)) = self.cover_pixmap {
-            Self::draw_rounded_pixmap(pm, self.scale, cov, art_box, 6.0, alpha, self.active_clip_px);
+            let clip_mask = self.active_clip_mask(pm.width(), pm.height());
+            Self::draw_rounded_pixmap(pm, self.scale, cov, art_box, 6.0, alpha, self.active_clip_px, clip_mask);
         } else {
             self.draw_sf_icon(pm, IconId::Waveform, pill.left + 12.0, pill.top + 10.0, 16.0, 240, 242, 246, 0.88 * alpha);
         }
@@ -3089,8 +4142,9 @@ impl RenderAssets {
                 238,
                 alpha,
             );
-            self.draw_text(
+            self.draw_text_with_preset(
                 pm,
+                frame.clock_font_preset,
                 &frame.focus.formatted_remaining(),
                 DipRect::from_xywh(badge.left + 26.0, badge.top, badge.width() - 32.0, badge.height()),
                 badge,
@@ -3120,12 +4174,11 @@ impl RenderAssets {
             alpha,
         );
 
-        let bar_x = pill.left + 44.0;
-        let bar_w = (pill.width() - 92.0).max(40.0);
-        let bar_y = pill.center_y() - 3.0;
-        self.fill_rr(pm, DipRect::from_xywh(bar_x, bar_y, bar_w, 6.0), 3.0, 255, 255, 255, 0.16 * alpha);
-        if lvl > 0.01 {
-            self.fill_rr(pm, DipRect::from_xywh(bar_x, bar_y, bar_w * lvl, 6.0), 3.0, 232, 234, 238, 0.94 * alpha);
+        if let Some(track) = volume_track_rect(pill, IslandVisualState::VolumeHud, false, 1.0) {
+            self.fill_rr(pm, track, 3.0, 255, 255, 255, 0.16 * alpha);
+            if lvl > 0.01 {
+                self.fill_rr(pm, DipRect::from_xywh(track.left, track.top, track.width() * lvl, track.height()), 3.0, 232, 234, 238, 0.94 * alpha);
+            }
         }
         self.draw_text(
             pm,
@@ -3143,6 +4196,7 @@ impl RenderAssets {
         );
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_icon_clipped(&mut self, pm: &mut PixmapMut<'_>, id: IconId, x: f32, y: f32, size: f32, r: u8, g: u8, b: u8, alpha: f32) {
         let Some(ri) = self.get_or_rasterize_icon(id, size) else {
             return;
@@ -3191,8 +4245,18 @@ impl RenderAssets {
             self.fill_rr(pm, chk, 6.0, 232, 234, 238, 0.94 * alpha);
             self.draw_icon_clipped(pm, IconId::Check, chk.left + 2.5, chk.top + 2.5, 12.0, 19, 20, 24, 0.96 * alpha);
         } else {
-            self.fill_rr(pm, chk, 6.0, 16, 17, 20, 0.85 * alpha);
-            self.stroke_rr_rect(pm, chk, 6.0, 0.9, 220, 224, 232, 0.34 * alpha);
+            fill_glass_surface_fast(
+                pm,
+                self.scale,
+                chk,
+                6.0,
+                [36, 39, 48],
+                [24, 26, 33],
+                0.92 * alpha,
+                0.14 * alpha,
+                self.active_clip_px,
+                self.is_bgra,
+            );
         }
         let (tr, tg, tb, ta) = if item.done {
             (154, 160, 172, 0.90)
@@ -3261,22 +4325,27 @@ impl RenderAssets {
             (IslandTab::Notes, IconId::Notes),
         ];
         for (i, (tab, icon)) in tabs.iter().enumerate() {
-            let r = DipRect::from_xywh(pill.left + 18.0 + (i as f32) * 33.0, pill.top + 12.0, 28.0, 26.0);
+            let r = DipRect::from_xywh(pill.left + 20.0 + (i as f32) * 33.0, pill.top + 13.0, 28.0, 26.0);
             let active = *tab == frame.active_tab;
             let hovered = frame.hover_target == Some(HitTarget::Tab(*tab));
             if active || hovered {
-                self.fill_rr(
+                let (top_rgb, bot_rgb, fa, ga) = if active {
+                    ([46, 49, 58], [30, 32, 40], 0.92, 0.24)
+                } else {
+                    ([32, 34, 42], [22, 23, 30], 0.78, 0.14)
+                };
+                fill_glass_surface_fast(
                     pm,
+                    self.scale,
                     r,
-                    11.0,
-                    255,
-                    255,
-                    255,
-                    if active { 0.16 * alpha } else { 0.09 * alpha },
+                    10.0,
+                    top_rgb,
+                    bot_rgb,
+                    fa * alpha,
+                    ga * alpha,
+                    self.active_clip_px,
+                    self.is_bgra,
                 );
-                if active {
-                    self.stroke_rr_rect(pm, r, 11.0, 0.75, 255, 255, 255, 0.22 * alpha);
-                }
             }
             self.draw_icon_clipped(
                 pm,
@@ -3287,7 +4356,7 @@ impl RenderAssets {
                 244,
                 246,
                 250,
-                (if active { 0.98 } else { 0.68 }) * alpha,
+                (if active { 0.98 } else { 0.66 }) * alpha,
             );
             let dot_col = if *tab == IslandTab::NowPlaying && frame.media.is_playing {
                 Some(eq_bar_color(
@@ -3317,12 +4386,12 @@ impl RenderAssets {
             self.fill_circle(
                 pm,
                 dx,
-                pill.top + 25.0,
+                pill.top + 26.0,
                 1.4,
                 230,
                 233,
                 240,
-                (if frame.drag_locked { 0.14 } else { 0.32 }) * alpha,
+                (if frame.drag_locked { 0.14 } else { 0.30 }) * alpha,
             );
         }
 
@@ -3334,25 +4403,24 @@ impl RenderAssets {
             (HitTarget::HideOverlay, IconId::Close, false),
         ];
         for (i, (tgt, icon, active)) in right_btns.iter().enumerate() {
-            let r = DipRect::from_xywh(pill.left + 384.0 + (i as f32) * 31.0, pill.top + 12.0, 26.0, 26.0);
+            let r = DipRect::from_xywh(pill.left + 382.0 + (i as f32) * 31.0, pill.top + 13.0, 26.0, 26.0);
             let hovered = frame.hover_target == Some(*tgt);
             if *active {
-                self.fill_rr(pm, r, 10.0, 232, 234, 238, 0.94 * alpha);
+                self.draw_surface_card(pm, r, 10.0, hovered, true, false, alpha);
             } else if hovered {
-                self.fill_rr(pm, r, 10.0, 255, 255, 255, 0.12 * alpha);
-                self.stroke_rr_rect(pm, r, 10.0, 0.75, 255, 255, 255, 0.22 * alpha);
+                self.draw_surface_card(pm, r, 10.0, true, false, false, alpha);
             }
             let (ir, ig, ib, ia) = if *active {
-                (18, 19, 23, 0.96)
+                (16, 17, 21, 0.96)
             } else {
-                (236, 238, 242, 0.82)
+                (236, 238, 242, 0.80)
             };
             self.draw_icon_clipped(pm, *icon, r.left + 5.0, r.top + 5.0, 16.0, ir, ig, ib, ia * alpha);
         }
 
         self.fill_rr(
             pm,
-            DipRect::from_xywh(pill.left + 18.0, pill.top + 42.0, pill.width() - 36.0, 0.75),
+            DipRect::from_xywh(pill.left + 20.0, pill.top + 44.0, pill.width() - 40.0, 0.75),
             0.0,
             255,
             255,
@@ -3364,87 +4432,127 @@ impl RenderAssets {
     fn render_expanded_home(&mut self, pm: &mut PixmapMut<'_>, pill: DipRect, frame: &RenderFrameData<'_>, alpha: f32) {
         let (x0, y0) = (pill.left, pill.top);
 
-        // Top-Left Hero Optical Clock (38 DIP, -0.025em display tracking, tabular numerals)
-        self.draw_text_tracked(
+        // Top-Left Hero Optical Clock with balanced horizontal padding & clean weight
+        let (hh_mm_x, hh_mm_w, clock_sz) = if frame.idle_show_seconds {
+            (x0 + 20.0, 106.0, 33.5)
+        } else {
+            (x0 + 20.0, 134.0, 36.5)
+        };
+        self.draw_text_tracked_with_preset(
             pm,
+            frame.clock_font_preset,
             frame.clock_hh_mm,
-            DipRect::from_xywh(x0 + 18.0, y0 + 50.0, 118.0, 56.0),
+            DipRect::from_xywh(hh_mm_x, y0 + 52.0, hh_mm_w, 56.0),
             pill,
-            38.0,
+            clock_sz,
             FontRole::SemiBold,
             AlignX::Leading,
             true,
-            244,
             246,
-            250,
+            248,
+            252,
             0.98 * alpha,
             -0.025,
         );
         if frame.idle_show_seconds {
-            self.draw_text(
+            self.draw_text_with_preset(
                 pm,
+                frame.clock_font_preset,
                 &format!(":{}", frame.clock_ss),
-                DipRect::from_xywh(x0 + 128.0, y0 + 56.0, 32.0, 20.0),
+                DipRect::from_xywh(x0 + 126.0, y0 + 60.0, 30.0, 20.0),
                 pill,
-                13.5,
+                13.0,
                 FontRole::Medium,
                 AlignX::Leading,
                 true,
-                168,
-                174,
-                184,
+                172,
+                178,
+                188,
                 0.88 * alpha,
             );
         }
 
-        // Top-Center Date Header Pill + 7-Day Monday-First Week Strip
-        let cal_btn = DipRect::from_xywh(x0 + 162.0, y0 + 48.0, 176.0, 22.0);
+        let today_ymd = (
+            frame.calendar.today_year,
+            frame.calendar.today_month,
+            frame.calendar.today_day,
+        );
+        let sel_ymd = frame.selected_date.unwrap_or(today_ymd);
+        let viewing_today = sel_ymd == today_ymd;
+
+        // Top-Center Date Header Pill + Interactive 7-Day Week Strip
+        let cal_btn = DipRect::from_xywh(x0 + 162.0, y0 + 50.0, 176.0, 22.0);
         let cal_hov = frame.hover_target == Some(HitTarget::HomeCalendarToggle);
         self.draw_surface_card(pm, cal_btn, 8.0, cal_hov || frame.home_calendar_open, false, false, alpha);
         self.draw_icon_clipped(
             pm,
-            IconId::Calendar,
+            if viewing_today { IconId::Calendar } else { IconId::CalendarPlus },
             cal_btn.left + 6.0,
             cal_btn.center_y() - 5.5,
             11.5,
-            232,
             234,
-            238,
-            0.90 * alpha,
+            236,
+            242,
+            0.92 * alpha,
         );
+        let cal_title = if viewing_today {
+            frame.calendar.header_label.clone()
+        } else {
+            format!("Selected · {}", short_date_label(sel_ymd.0, sel_ymd.1, sel_ymd.2))
+        };
         self.draw_text(
             pm,
-            &frame.calendar.header_label,
+            &cal_title,
             DipRect::from_xywh(cal_btn.left + 21.0, cal_btn.top, cal_btn.width() - 25.0, cal_btn.height()),
             pill,
-            11.2,
+            11.0,
             FontRole::SemiBold,
             AlignX::Leading,
             true,
-            238,
             240,
-            245,
-            0.95 * alpha,
+            242,
+            246,
+            0.96 * alpha,
         );
 
         let col_w = 24.0;
         let col_gap = 1.3;
         for (i, wd) in frame.calendar.week_strip.iter().enumerate() {
-            let cell = DipRect::from_xywh(x0 + 162.0 + (i as f32) * (col_w + col_gap), y0 + 74.0, col_w, 38.0);
-            if wd.is_today {
-                self.fill_rr(pm, cell, 8.0, 232, 234, 238, 0.96 * alpha);
+            let cell = DipRect::from_xywh(x0 + 162.0 + (i as f32) * (col_w + col_gap), y0 + 75.0, col_w, 38.0);
+            let is_sel = (wd.year, wd.month, wd.day) == sel_ymd;
+            let hov = frame.hover_target == Some(HitTarget::SelectWeekDay(i as u8));
+            if is_sel {
+                self.draw_surface_card(pm, cell, 8.5, hov, true, false, alpha);
+            } else if wd.is_today || hov {
+                let (top_rgb, bot_rgb, fa, ga) = if wd.is_today {
+                    ([48, 52, 64], [30, 33, 41], 0.90, 0.24)
+                } else {
+                    ([32, 35, 44], [21, 23, 29], 0.85, 0.14)
+                };
+                fill_glass_surface_fast(
+                    pm,
+                    self.scale,
+                    cell,
+                    8.5,
+                    top_rgb,
+                    bot_rgb,
+                    fa * alpha,
+                    ga * alpha,
+                    self.active_clip_px,
+                    self.is_bgra,
+                );
             } else {
-                self.fill_rr(pm, cell, 8.0, 26, 28, 34, 0.55 * alpha);
+                self.fill_rr(pm, cell, 8.5, 19, 21, 27, 0.64 * alpha);
             }
-            let (dow_r, dow_g, dow_b, day_r, day_g, day_b) = if wd.is_today {
-                (38, 42, 49, 18, 19, 23)
+            let (dow_r, dow_g, dow_b, day_r, day_g, day_b) = if is_sel {
+                (36, 40, 48, 16, 17, 21)
             } else {
-                (148, 154, 165, 222, 225, 232)
+                (152, 158, 170, 228, 232, 238)
             };
             self.draw_text(
                 pm,
                 wd.short_label,
-                DipRect::from_xywh(cell.left, cell.top + 3.0, cell.width(), 14.0),
+                DipRect::from_xywh(cell.left, cell.top + 3.0, cell.width(), 13.0),
                 pill,
                 8.8,
                 FontRole::SemiBold,
@@ -3458,10 +4566,10 @@ impl RenderAssets {
             self.draw_text(
                 pm,
                 day_label(wd.day),
-                DipRect::from_xywh(cell.left, cell.top + 17.0, cell.width(), 18.0),
+                DipRect::from_xywh(cell.left, cell.top + 16.0, cell.width(), 17.0),
                 pill,
-                11.5,
-                if wd.is_today { FontRole::Bold } else { FontRole::Medium },
+                11.4,
+                if is_sel || wd.is_today { FontRole::Bold } else { FontRole::Medium },
                 AlignX::Center,
                 true,
                 day_r,
@@ -3469,16 +4577,21 @@ impl RenderAssets {
                 day_b,
                 alpha,
             );
+            if has_pending_for_ymd(frame.notes, frame.calendar, wd.year, wd.month, wd.day) {
+                let (dr, dg, db) = if is_sel { (24, 26, 32) } else { (236, 240, 248) };
+                self.fill_circle(pm, cell.center_x(), cell.bottom - 3.0, 1.35, dr, dg, db, 0.86 * alpha);
+            }
         }
 
-        // Top-Right Compact Media / Status Card (188 x 64)
-        let chip = DipRect::from_xywh(x0 + 346.0, y0 + 48.0, 188.0, 64.0);
+        // Top-Right Compact Media / Status Card (186 x 63)
+        let chip = DipRect::from_xywh(x0 + 346.0, y0 + 50.0, 186.0, 63.0);
         let chip_hov = frame.hover_target == Some(HitTarget::Tab(IslandTab::NowPlaying));
         self.draw_surface_card(pm, chip, 14.0, chip_hov, false, true, alpha);
         if !frame.media.title.is_empty() || frame.media.is_playing {
             let art_r = DipRect::from_xywh(chip.left + 9.0, chip.top + 10.0, 44.0, 44.0);
             if let Some((_, ref cov)) = self.cover_pixmap {
-                Self::draw_rounded_pixmap(pm, self.scale, cov, art_r, 9.0, alpha, self.active_clip_px);
+                let clip_mask = self.active_clip_mask(pm.width(), pm.height());
+                Self::draw_rounded_pixmap(pm, self.scale, cov, art_r, 9.0, alpha, self.active_clip_px, clip_mask);
             } else {
                 self.fill_rr(pm, art_r, 9.0, 32, 34, 41, 0.90 * alpha);
                 self.draw_icon_clipped(pm, IconId::Waveform, art_r.left + 12.0, art_r.top + 12.0, 20.0, 228, 231, 238, 0.90 * alpha);
@@ -3548,7 +4661,7 @@ impl RenderAssets {
         // Subtle horizontal divider above lower workspace
         self.fill_rr(
             pm,
-            DipRect::from_xywh(x0 + 18.0, y0 + 118.0, 516.0, 0.75),
+            DipRect::from_xywh(x0 + 20.0, y0 + 120.0, 512.0, 0.75),
             0.0,
             255,
             255,
@@ -3561,35 +4674,70 @@ impl RenderAssets {
             return;
         }
 
-        // Bottom-Left: Inline Interactive To-Do Checklist (shared with NotesStore)
-        let done_cnt = frame.notes.iter().filter(|n| n.done).count();
+        let visible_notes = filter_notes_for_date(frame.notes, frame.calendar, frame.selected_date);
+
+        // Bottom-Left: Date-Filtered Inline To-Do & Reminders Checklist
+        let done_cnt = visible_notes.iter().filter(|n| n.done).count();
+        let task_hdr = if viewing_today {
+            format!("Tasks  {}/{}", done_cnt, visible_notes.len())
+        } else {
+            format!(
+                "{}  {}/{}",
+                short_date_label(sel_ymd.0, sel_ymd.1, sel_ymd.2),
+                done_cnt,
+                visible_notes.len()
+            )
+        };
         self.draw_text(
             pm,
-            &format!("Tasks  {}/{}", done_cnt, frame.notes.len()),
-            DipRect::from_xywh(x0 + 18.0, y0 + 125.0, 180.0, 22.0),
+            &task_hdr,
+            DipRect::from_xywh(x0 + 18.0, y0 + 126.0, 170.0, 22.0),
             pill,
             11.8,
             FontRole::SemiBold,
             AlignX::Leading,
             true,
-            228,
-            231,
-            238,
-            0.94 * alpha,
+            234,
+            236,
+            242,
+            0.95 * alpha,
         );
-        let add_r = DipRect::from_xywh(x0 + 244.0, y0 + 125.0, 22.0, 22.0);
+        if !viewing_today {
+            let today_pill = DipRect::from_xywh(x0 + 194.0, y0 + 126.0, 44.0, 22.0);
+            let thov = frame.hover_target == Some(HitTarget::SelectToday);
+            self.draw_surface_card(pm, today_pill, 7.0, thov, false, false, alpha);
+            self.draw_text(
+                pm,
+                "Today",
+                today_pill,
+                pill,
+                10.2,
+                FontRole::SemiBold,
+                AlignX::Center,
+                true,
+                232,
+                236,
+                244,
+                0.94 * alpha,
+            );
+        }
+        let add_r = DipRect::from_xywh(x0 + 244.0, y0 + 126.0, 22.0, 22.0);
         let add_hov = frame.hover_target == Some(HitTarget::NoteAddSubmit);
         self.draw_surface_card(pm, add_r, 7.0, add_hov, frame.note_input_focused, false, alpha);
-        let (pr, pg, pb) = if frame.note_input_focused { (18, 19, 23) } else { (236, 238, 242) };
+        let (pr, pg, pb) = if frame.note_input_focused { (16, 17, 21) } else { (236, 238, 242) };
         self.draw_icon_clipped(pm, IconId::Plus, add_r.left + 4.5, add_r.top + 4.5, 13.0, pr, pg, pb, 0.95 * alpha);
 
         let max_rows = if frame.note_input_focused {
-            let inp = DipRect::from_xywh(x0 + 18.0, y0 + 150.0, 248.0, 32.0);
-            self.fill_rr(pm, inp, 10.0, 16, 17, 20, 0.90 * alpha);
-            self.stroke_rr_rect(pm, inp, 10.0, 1.1, 232, 234, 238, 0.45 * alpha);
+            let inp = DipRect::from_xywh(x0 + 18.0, y0 + 152.0, 248.0, 32.0);
+            self.fill_rr(pm, inp, 10.0, 12, 13, 17, 0.92 * alpha);
+            self.stroke_rr_rect(pm, inp, 10.0, 1.1, 232, 234, 238, 0.48 * alpha);
             let cursor = if (frame.now_ms / 500).is_multiple_of(2) { "|" } else { "" };
             let disp = if frame.note_draft.is_empty() {
-                format!("{cursor}Type task & Enter...")
+                if viewing_today {
+                    format!("{cursor}Type reminder & Enter...")
+                } else {
+                    format!("{cursor}Add for {}...", short_date_label(sel_ymd.0, sel_ymd.1, sel_ymd.2))
+                }
             } else {
                 format!("{}{cursor}", frame.note_draft)
             };
@@ -3598,41 +4746,46 @@ impl RenderAssets {
                 &disp,
                 DipRect::from_xywh(inp.left + 10.0, inp.top, inp.width() - 18.0, inp.height()),
                 pill,
-                11.5,
+                11.4,
                 FontRole::Regular,
                 AlignX::Leading,
                 true,
                 238,
                 240,
                 245,
-                if frame.note_draft.is_empty() { 0.62 * alpha } else { 0.96 * alpha },
+                if frame.note_draft.is_empty() { 0.65 * alpha } else { 0.96 * alpha },
             );
             3
-        } else if frame.notes.is_empty() {
-            let empty_r = DipRect::from_xywh(x0 + 18.0, y0 + 150.0, 248.0, 36.0);
+        } else if visible_notes.is_empty() {
+            let empty_r = DipRect::from_xywh(x0 + 18.0, y0 + 152.0, 248.0, 36.0);
             let emp_hov = frame.hover_target == Some(HitTarget::NoteInputFocus);
             self.draw_surface_card(pm, empty_r, 10.0, emp_hov, false, true, alpha);
+            let prompt = if viewing_today {
+                "+ Add reminder or task..."
+            } else {
+                "+ Add reminder for this day..."
+            };
             self.draw_text(
                 pm,
-                "+ Add your first task...",
+                prompt,
                 DipRect::from_xywh(empty_r.left + 12.0, empty_r.top, empty_r.width() - 24.0, empty_r.height()),
                 pill,
-                11.5,
+                11.4,
                 FontRole::Regular,
                 AlignX::Leading,
                 true,
-                168,
-                174,
-                184,
-                0.88 * alpha,
+                172,
+                178,
+                190,
+                0.90 * alpha,
             );
             0
         } else {
             4
         };
 
-        let list_y = if frame.note_input_focused { y0 + 188.0 } else { y0 + 150.0 };
-        for (i, item) in frame.notes.iter().take(max_rows).enumerate() {
+        let list_y = if frame.note_input_focused { y0 + 190.0 } else { y0 + 152.0 };
+        for (i, item) in visible_notes.iter().take(max_rows).enumerate() {
             let ry = list_y + (i as f32) * 39.0;
             let row_r = DipRect::from_xywh(x0 + 18.0, ry, 220.0, 35.0);
             let del_r = DipRect::from_xywh(x0 + 242.0, ry, 24.0, 35.0);
@@ -3641,56 +4794,59 @@ impl RenderAssets {
             self.draw_task_row(pm, pill, row_r, Some(del_r), item, hov_t, hov_d, alpha);
         }
 
-        // Bottom-Right: 2x4 Monochrome Brand Keycaps Grid
+        // Bottom-Right: Refined 2x4 Obsidian Glass Keycaps Grid
         self.draw_text(
             pm,
             "Quick Launch",
-            DipRect::from_xywh(x0 + 278.0, y0 + 125.0, 180.0, 22.0),
+            DipRect::from_xywh(x0 + 280.0, y0 + 126.0, 180.0, 22.0),
             pill,
             11.8,
             FontRole::SemiBold,
             AlignX::Leading,
             true,
-            182,
-            188,
-            198,
+            190,
+            196,
+            208,
             0.94 * alpha,
         );
         for (i, app) in frame.quick_apps.iter().take(8).enumerate() {
             let col = (i % 2) as f32;
             let row = (i / 2) as f32;
-            let card = DipRect::from_xywh(x0 + 278.0 + col * 132.0, y0 + 150.0 + row * 40.0, 124.0, 36.0);
+            let card = DipRect::from_xywh(x0 + 280.0 + col * 129.0, y0 + 152.0 + row * 39.0, 123.0, 35.0);
             let hovered = frame.hover_target == Some(HitTarget::QuickApp(i));
-            self.draw_surface_card(pm, card, 10.5, hovered, false, false, alpha);
-            // Delicate top keycap bevel highlight
-            self.fill_rr(
+            self.draw_surface_card(pm, card, 11.0, hovered, false, false, alpha);
+            let badge_r = DipRect::from_xywh(card.left + 6.0, card.center_y() - 12.0, 24.0, 24.0);
+            fill_glass_surface_fast(
                 pm,
-                DipRect::from_xywh(card.left + 8.0, card.top + 1.0, card.width() - 16.0, 0.75),
-                0.0,
-                255,
-                255,
-                255,
-                (if hovered { 0.24 } else { 0.11 }) * alpha,
+                self.scale,
+                badge_r,
+                7.5,
+                if hovered { [60, 64, 76] } else { [40, 43, 52] },
+                if hovered { [42, 45, 54] } else { [28, 30, 37] },
+                0.85 * alpha,
+                if hovered { 0.22 * alpha } else { 0.10 * alpha },
+                self.active_clip_px,
+                self.is_bgra,
             );
             let vid = quick_app_icon_id(&app.id);
             let (ir, ig, ib, ia) = if hovered {
-                (255, 255, 255, 0.98)
+                (255, 255, 255, 0.99)
             } else {
-                (232, 235, 242, 0.92)
+                (234, 238, 246, 0.92)
             };
-            self.draw_icon_clipped(pm, vid, card.left + 10.0, card.center_y() - 9.0, 18.0, ir, ig, ib, ia * alpha);
+            self.draw_icon_clipped(pm, vid, badge_r.left + 5.0, badge_r.top + 5.0, 14.0, ir, ig, ib, ia * alpha);
             self.draw_text(
                 pm,
                 &app.label,
-                DipRect::from_xywh(card.left + 34.0, card.top, card.width() - 40.0, card.height()),
+                DipRect::from_xywh(card.left + 35.0, card.top, card.width() - 41.0, card.height()),
                 pill,
-                11.8,
+                11.4,
                 FontRole::Medium,
                 AlignX::Leading,
                 true,
-                240,
                 242,
-                247,
+                244,
+                248,
                 (if hovered { 0.99 } else { 0.92 }) * alpha,
             );
         }
@@ -3704,10 +4860,19 @@ impl RenderAssets {
         alpha: f32,
     ) {
         let (x0, y0) = (pill.left, pill.top);
+        let today_ymd = (
+            frame.calendar.today_year,
+            frame.calendar.today_month,
+            frame.calendar.today_day,
+        );
+        let sel_ymd = frame.selected_date.unwrap_or(today_ymd);
+        let viewing_today = sel_ymd == today_ymd;
+        let visible_notes = filter_notes_for_date(frame.notes, frame.calendar, frame.selected_date);
+
         self.draw_text(
             pm,
             &frame.calendar.month_year_label,
-            DipRect::from_xywh(x0 + 18.0, y0 + 124.0, 200.0, 24.0),
+            DipRect::from_xywh(x0 + 18.0, y0 + 125.0, 200.0, 22.0),
             pill,
             13.0,
             FontRole::SemiBold,
@@ -3720,9 +4885,9 @@ impl RenderAssets {
         );
 
         let navs = [
-            (DipRect::from_xywh(x0 + 232.0, y0 + 124.0, 24.0, 24.0), HitTarget::HomeMonthNav(-1), Some(IconId::ChevronLeft), ""),
-            (DipRect::from_xywh(x0 + 260.0, y0 + 124.0, 46.0, 24.0), HitTarget::HomeMonthNav(0), None, "Today"),
-            (DipRect::from_xywh(x0 + 310.0, y0 + 124.0, 24.0, 24.0), HitTarget::HomeMonthNav(1), Some(IconId::ChevronRight), ""),
+            (DipRect::from_xywh(x0 + 232.0, y0 + 125.0, 24.0, 22.0), HitTarget::HomeMonthNav(-1), Some(IconId::ChevronLeft), ""),
+            (DipRect::from_xywh(x0 + 260.0, y0 + 125.0, 46.0, 22.0), HitTarget::HomeMonthNav(0), None, "Today"),
+            (DipRect::from_xywh(x0 + 310.0, y0 + 125.0, 24.0, 22.0), HitTarget::HomeMonthNav(1), Some(IconId::ChevronRight), ""),
         ];
         for (btn, tgt, ic, lbl) in navs {
             let hov = frame.hover_target == Some(tgt);
@@ -3757,58 +4922,127 @@ impl RenderAssets {
             let col = (idx % 7) as f32;
             let row = (idx / 7) as f32;
             let cr = DipRect::from_xywh(x0 + 18.0 + col * col_w, y0 + 168.0 + row * row_h, col_w - 2.0, row_h - 2.0);
-            if cell.is_today {
-                self.fill_rr(pm, cr, 7.0, 232, 234, 238, 0.96 * alpha);
-                self.draw_text(pm, day_label(cell.day), cr, pill, 10.8, FontRole::Bold, AlignX::Center, true, 18, 19, 23, alpha);
-            } else if cell.in_month {
-                self.draw_text(pm, day_label(cell.day), cr, pill, 10.8, FontRole::Medium, AlignX::Center, true, 232, 234, 238, 0.92 * alpha);
+            let is_sel = (cell.year, cell.month, cell.day) == sel_ymd;
+            let hov = frame.hover_target == Some(HitTarget::SelectCalCell(idx as u8));
+            if is_sel {
+                self.draw_surface_card(pm, cr, 7.0, hov, true, false, alpha);
+                self.draw_text(pm, day_label(cell.day), cr, pill, 10.8, FontRole::Bold, AlignX::Center, true, 16, 17, 21, alpha);
             } else {
-                self.draw_text(pm, day_label(cell.day), cr, pill, 10.5, FontRole::Regular, AlignX::Center, true, 150, 156, 166, 0.90 * alpha);
+                if cell.is_today {
+                    fill_glass_surface_fast(
+                        pm,
+                        self.scale,
+                        cr,
+                        7.0,
+                        [48, 52, 64],
+                        [32, 35, 44],
+                        0.88 * alpha,
+                        0.22 * alpha,
+                        self.active_clip_px,
+                        self.is_bgra,
+                    );
+                } else if hov {
+                    self.fill_rr(pm, cr, 7.0, 255, 255, 255, 0.12 * alpha);
+                }
+                if cell.in_month {
+                    self.draw_text(pm, day_label(cell.day), cr, pill, 10.8, if cell.is_today { FontRole::Bold } else { FontRole::Medium }, AlignX::Center, true, 234, 236, 242, 0.94 * alpha);
+                } else {
+                    self.draw_text(pm, day_label(cell.day), cr, pill, 10.5, FontRole::Regular, AlignX::Center, true, 150, 156, 166, 0.90 * alpha);
+                }
+            }
+            if has_pending_for_ymd(frame.notes, frame.calendar, cell.year, cell.month, cell.day) {
+                let (dr, dg, db) = if is_sel { (24, 26, 32) } else { (236, 240, 248) };
+                self.fill_circle(pm, cr.right - 6.0, cr.center_y(), 1.4, dr, dg, db, 0.88 * alpha);
             }
         }
 
-        // Right column in calendar view: top 3 tasks + Back to Apps toggle
+        // Right column in calendar view: Selected Date Agenda + Inline Reminder Add + Back to Apps
         self.fill_rr(pm, DipRect::from_xywh(x0 + 339.0, y0 + 124.0, 0.75, 182.0), 0.0, 255, 255, 255, 0.08 * alpha);
+        let cal_task_title = if viewing_today {
+            "Today's Tasks".to_string()
+        } else {
+            short_date_label(sel_ymd.0, sel_ymd.1, sel_ymd.2)
+        };
         self.draw_text(
             pm,
-            "Tasks Today",
-            DipRect::from_xywh(x0 + 346.0, y0 + 124.0, 188.0, 22.0),
+            &cal_task_title,
+            DipRect::from_xywh(x0 + 346.0, y0 + 124.0, 158.0, 22.0),
             pill,
             11.8,
             FontRole::SemiBold,
             AlignX::Leading,
             true,
-            232,
             234,
-            238,
-            0.94 * alpha,
+            236,
+            242,
+            0.95 * alpha,
         );
-        if frame.notes.is_empty() {
+        let cal_add_r = DipRect::from_xywh(x0 + 510.0, y0 + 124.0, 24.0, 22.0);
+        let cal_add_hov = frame.hover_target == Some(HitTarget::NoteAddSubmit);
+        self.draw_surface_card(pm, cal_add_r, 7.0, cal_add_hov, frame.note_input_focused, false, alpha);
+        let (cpr, cpg, cpb) = if frame.note_input_focused { (16, 17, 21) } else { (236, 238, 242) };
+        self.draw_icon_clipped(pm, IconId::Plus, cal_add_r.left + 5.5, cal_add_r.top + 4.5, 13.0, cpr, cpg, cpb, 0.96 * alpha);
+
+        let cal_max_rows = if frame.note_input_focused {
+            let inp = DipRect::from_xywh(x0 + 346.0, y0 + 150.0, 188.0, 30.0);
+            self.fill_rr(pm, inp, 9.0, 12, 13, 17, 0.92 * alpha);
+            self.stroke_rr_rect(pm, inp, 9.0, 1.0, 232, 234, 238, 0.45 * alpha);
+            let cursor = if (frame.now_ms / 500).is_multiple_of(2) { "|" } else { "" };
+            let disp = if frame.note_draft.is_empty() {
+                format!("{cursor}Add reminder...")
+            } else {
+                format!("{}{cursor}", frame.note_draft)
+            };
             self.draw_text(
                 pm,
-                "All clear today",
-                DipRect::from_xywh(x0 + 346.0, y0 + 186.0, 188.0, 22.0),
+                &disp,
+                DipRect::from_xywh(inp.left + 8.0, inp.top, inp.width() - 16.0, inp.height()),
+                pill,
+                11.0,
+                FontRole::Regular,
+                AlignX::Leading,
+                true,
+                238,
+                240,
+                245,
+                if frame.note_draft.is_empty() { 0.65 * alpha } else { 0.96 * alpha },
+            );
+            2
+        } else if visible_notes.is_empty() {
+            let empty_r = DipRect::from_xywh(x0 + 346.0, y0 + 152.0, 188.0, 36.0);
+            let ehov = frame.hover_target == Some(HitTarget::NoteInputFocus);
+            self.draw_surface_card(pm, empty_r, 9.0, ehov, false, true, alpha);
+            self.draw_text(
+                pm,
+                "+ Add reminder",
+                empty_r,
                 pill,
                 11.0,
                 FontRole::Regular,
                 AlignX::Center,
                 true,
-                156,
-                162,
-                173,
-                0.80 * alpha,
+                168,
+                174,
+                186,
+                0.88 * alpha,
             );
+            0
         } else {
-            for (i, item) in frame.notes.iter().take(3).enumerate() {
-                let rr = DipRect::from_xywh(x0 + 346.0, y0 + 152.0 + (i as f32) * 40.0, 188.0, 34.0);
-                let hov = frame.hover_target == Some(HitTarget::NoteToggle(i));
-                self.draw_task_row(pm, pill, rr, None, item, hov, false, alpha);
-            }
+            3
+        };
+        let cal_list_y = if frame.note_input_focused { y0 + 186.0 } else { y0 + 152.0 };
+        for (i, item) in visible_notes.iter().take(cal_max_rows).enumerate() {
+            let ry = cal_list_y + (i as f32) * 40.0;
+            let rr = DipRect::from_xywh(x0 + 346.0, ry, 160.0, 34.0);
+            let dr = DipRect::from_xywh(x0 + 510.0, ry, 24.0, 34.0);
+            let hov_t = frame.hover_target == Some(HitTarget::NoteToggle(i));
+            let hov_d = frame.hover_target == Some(HitTarget::NoteDelete(i));
+            self.draw_task_row(pm, pill, rr, Some(dr), item, hov_t, hov_d, alpha);
         }
         let back_r = DipRect::from_xywh(x0 + 346.0, y0 + 278.0, 188.0, 28.0);
         let back_hov = frame.hover_target == Some(HitTarget::HomeCalendarToggle);
         self.draw_surface_card(pm, back_r, 9.0, back_hov, true, false, alpha);
-        self.draw_text(pm, "Back to Apps", back_r, pill, 11.2, FontRole::SemiBold, AlignX::Center, true, 18, 19, 23, 0.96 * alpha);
+        self.draw_text(pm, "Back to Apps", back_r, pill, 11.2, FontRole::SemiBold, AlignX::Center, true, 16, 17, 21, 0.96 * alpha);
     }
 
     fn render_expanded_media(&mut self, pm: &mut PixmapMut<'_>, pill: DipRect, frame: &RenderFrameData<'_>, alpha: f32) {
@@ -3816,7 +5050,8 @@ impl RenderAssets {
         let art_rect = DipRect::from_xywh(x0 + 22.0, y0 + 52.0, 64.0, 64.0);
         self.fill_rr(pm, art_rect, 14.0, 255, 255, 255, 0.08 * alpha);
         if let Some((_, ref cov)) = self.cover_pixmap {
-            Self::draw_rounded_pixmap(pm, self.scale, cov, art_rect, 14.0, alpha, self.active_clip_px);
+            let clip_mask = self.active_clip_mask(pm.width(), pm.height());
+            Self::draw_rounded_pixmap(pm, self.scale, cov, art_rect, 14.0, alpha, self.active_clip_px, clip_mask);
         } else {
             self.draw_icon_clipped(pm, IconId::Waveform, art_rect.left + 18.0, art_rect.top + 18.0, 28.0, 240, 242, 246, 0.72 * alpha);
         }
@@ -3911,62 +5146,115 @@ impl RenderAssets {
             return;
         }
 
-        let dev_pill = DipRect::from_xywh(x0 + 22.0, y0 + 216.0, 82.0, 38.0);
-        self.draw_surface_card(pm, dev_pill, 19.0, frame.hover_target == Some(HitTarget::Tab(IslandTab::Devices)), false, false, alpha);
+        // macOS Control Center / Apple Music Borderless Glass Control Dock
+        let dock_tray = DipRect::from_xywh(x0 + 16.0, y0 + 194.0, 520.0, 72.0);
+        fill_glass_surface_fast(
+            pm,
+            self.scale,
+            dock_tray,
+            28.0,
+            [14, 15, 20],
+            [9, 10, 14],
+            0.58 * alpha,
+            0.06 * alpha,
+            self.active_clip_px,
+            self.is_bgra,
+        );
+
+        let dev_pill = DipRect::from_xywh(x0 + 22.0, y0 + 206.0, 108.0, 48.0);
+        self.draw_surface_card(pm, dev_pill, 24.0, frame.hover_target == Some(HitTarget::Tab(IslandTab::Devices)), false, false, alpha);
         if let Some(bat) = frame.batteries.first() {
             let pct = bat.percent;
-            let (cr, cg, cb) = if pct <= 10 { (229, 72, 77) } else { (232, 234, 238) };
-            self.draw_arc_ring(pm, dev_pill.left + 18.0, dev_pill.center_y(), 9.5, 2.3, (pct as f32) / 100.0, cr, cg, cb, alpha);
-            self.draw_icon_clipped(pm, bat.kind.icon(), dev_pill.left + 12.5, dev_pill.center_y() - 5.5, 11.0, 236, 238, 242, 0.94 * alpha);
-            self.draw_text(pm, &format!("{}%", pct), DipRect::from_xywh(dev_pill.left + 32.0, dev_pill.top, 44.0, 38.0), pill, 11.8, FontRole::Medium, AlignX::Leading, true, 232, 234, 238, 0.92 * alpha);
+            let (cr, cg, cb) = if pct <= 10 { (229, 72, 77) } else { (236, 238, 244) };
+            self.draw_arc_ring(pm, dev_pill.left + 22.0, dev_pill.center_y(), 11.0, 2.4, (pct as f32) / 100.0, cr, cg, cb, alpha);
+            self.draw_icon_clipped(pm, bat.kind.icon(), dev_pill.left + 15.5, dev_pill.center_y() - 6.5, 13.0, 240, 242, 248, 0.95 * alpha);
+            self.draw_text(pm, &format!("{}%", pct), DipRect::from_xywh(dev_pill.left + 39.0, dev_pill.top, 48.0, 48.0), pill, 12.8, FontRole::SemiBold, AlignX::Leading, true, 240, 242, 246, 0.94 * alpha);
         } else {
-            self.draw_icon_clipped(pm, IconId::Headphones, dev_pill.left + 12.0, dev_pill.center_y() - 8.0, 16.0, 232, 234, 238, 0.84 * alpha);
-            self.draw_text(pm, "Gear", DipRect::from_xywh(dev_pill.left + 34.0, dev_pill.top, 42.0, 38.0), pill, 11.5, FontRole::Medium, AlignX::Leading, true, 224, 228, 234, 0.88 * alpha);
+            self.draw_icon_clipped(pm, IconId::Headphones, dev_pill.left + 15.0, dev_pill.center_y() - 9.5, 19.0, 236, 238, 244, 0.92 * alpha);
+            self.draw_text(pm, "Audio", DipRect::from_xywh(dev_pill.left + 39.0, dev_pill.top, 48.0, 48.0), pill, 12.4, FontRole::SemiBold, AlignX::Leading, true, 236, 238, 244, 0.92 * alpha);
         }
+        self.draw_icon_clipped(pm, IconId::ChevronRight, dev_pill.right - 20.0, dev_pill.center_y() - 5.0, 10.0, 210, 215, 226, 0.48 * alpha);
 
-        let mix_r = DipRect::from_xywh(x0 + 112.0, y0 + 216.0, 38.0, 38.0);
-        self.draw_surface_card(pm, mix_r, 19.0, frame.hover_target == Some(HitTarget::ToggleMixer), false, false, alpha);
-        self.draw_icon_clipped(pm, IconId::Sliders, mix_r.left + 10.0, mix_r.top + 10.0, 18.0, 232, 234, 238, 0.88 * alpha);
+        let mix_r = DipRect::from_xywh(x0 + 136.0, y0 + 206.0, 48.0, 48.0);
+        self.draw_surface_card(pm, mix_r, 24.0, frame.hover_target == Some(HitTarget::ToggleMixer), false, false, alpha);
+        self.draw_icon_clipped(pm, IconId::Sliders, mix_r.center_x() - 10.0, mix_r.center_y() - 10.0, 20.0, 236, 238, 244, 0.92 * alpha);
 
-        let prev_r = DipRect::from_xywh(x0 + 206.0, y0 + 214.0, 40.0, 40.0);
+        let transport_dock = DipRect::from_xywh(x0 + 194.0, y0 + 201.0, 166.0, 58.0);
+        self.draw_surface_card(pm, transport_dock, 29.0, false, false, false, alpha);
+
+        let prev_r = DipRect::from_xywh(x0 + 202.0, y0 + 207.0, 46.0, 46.0);
         if frame.hover_target == Some(HitTarget::PrevTrack) {
-            self.draw_surface_card(pm, prev_r, 20.0, true, false, false, alpha);
+            fill_glass_surface_fast(
+                pm,
+                self.scale,
+                prev_r,
+                23.0,
+                [48, 51, 62],
+                [32, 34, 42],
+                0.88 * alpha,
+                0.20 * alpha,
+                self.active_clip_px,
+                self.is_bgra,
+            );
         }
-        self.draw_icon_clipped(pm, IconId::Prev, prev_r.left + 10.0, prev_r.top + 10.0, 20.0, 244, 246, 250, 0.94 * alpha);
+        self.draw_icon_clipped(pm, IconId::Prev, prev_r.center_x() - 11.0, prev_r.center_y() - 11.0, 22.0, 244, 246, 250, 0.96 * alpha);
 
-        let play_r = DipRect::from_xywh(x0 + 252.0, y0 + 210.0, 48.0, 48.0);
+        let play_r = DipRect::from_xywh(x0 + 251.0, y0 + 204.0, 52.0, 52.0);
         let play_hov = frame.hover_target == Some(HitTarget::PlayPause);
-        self.draw_surface_card(pm, play_r, 24.0, play_hov, true, false, alpha);
-        self.draw_icon_clipped(pm, if frame.media.is_playing { IconId::Pause } else { IconId::Play }, play_r.left + 13.0, play_r.top + 13.0, 22.0, 18, 19, 23, 0.98 * alpha);
+        self.draw_surface_card(pm, play_r, 26.0, play_hov, true, false, alpha);
+        self.draw_icon_clipped(pm, if frame.media.is_playing { IconId::Pause } else { IconId::Play }, play_r.center_x() - 12.0, play_r.center_y() - 12.0, 24.0, 16, 17, 21, 0.98 * alpha);
 
-        let next_r = DipRect::from_xywh(x0 + 306.0, y0 + 214.0, 40.0, 40.0);
+        let next_r = DipRect::from_xywh(x0 + 306.0, y0 + 207.0, 46.0, 46.0);
         if frame.hover_target == Some(HitTarget::NextTrack) {
-            self.draw_surface_card(pm, next_r, 20.0, true, false, false, alpha);
+            fill_glass_surface_fast(
+                pm,
+                self.scale,
+                next_r,
+                23.0,
+                [48, 51, 62],
+                [32, 34, 42],
+                0.88 * alpha,
+                0.20 * alpha,
+                self.active_clip_px,
+                self.is_bgra,
+            );
         }
-        self.draw_icon_clipped(pm, IconId::Next, next_r.left + 10.0, next_r.top + 10.0, 20.0, 244, 246, 250, 0.94 * alpha);
+        self.draw_icon_clipped(pm, IconId::Next, next_r.center_x() - 11.0, next_r.center_y() - 11.0, 22.0, 244, 246, 250, 0.96 * alpha);
 
-        let ve = frame.vol_expand_t.clamp(0.0, 1.0);
-        let cap_w = lerp(42.0, 154.0, ve);
-        let cap_x = x0 + EXPANDED_RIGHT_EDGE_DIP - cap_w;
-        let cap_r = DipRect::from_xywh(cap_x, y0 + 214.0, cap_w, 40.0);
-        if ve > 0.04 || matches!(frame.hover_target, Some(HitTarget::VolumeMute | HitTarget::VolumeBar)) {
-            self.fill_rr(pm, cap_r, 20.0, 255, 255, 255, lerp(0.09, 0.14, ve) * alpha);
-        }
+        let (cap_r, ve) = volume_capsule_rect(pill, frame.vol_expand_t);
+        let vol_hov = matches!(frame.hover_target, Some(HitTarget::VolumeMute | HitTarget::VolumeBar)) || ve > 0.04;
+        self.draw_surface_card(pm, cap_r, 24.0, vol_hov, false, false, alpha);
         let vf = if frame.audio.muted { 0.0 } else { frame.vol_level_t.clamp(0.0, 1.0) };
         let muted = frame.audio.muted || frame.audio.volume_pct == 0;
-        let spk_shift = if ve > 0.25 { vf * 2.5 } else { 0.0 };
-        self.draw_reactive_speaker(pm, cap_x + 9.0 + spk_shift, y0 + 224.0, 20.0, muted, frame.vol_waves, alpha);
+        let spk_shift = if ve > 0.25 { vf * 2.0 } else { 0.0 };
+        self.draw_reactive_speaker(pm, cap_r.left + 11.0 + spk_shift, cap_r.center_y() - 10.0, 20.0, muted, frame.vol_waves, alpha);
 
-        if ve > 0.12 && cap_w > 64.0 {
-            let track_w = (cap_w - 48.0).max(16.0);
-            let track_x = cap_x + 38.0;
-            let track_y = y0 + 231.5;
-            let va = smoothstep((ve - 0.12) / 0.6) * alpha;
-            self.fill_rr(pm, DipRect::from_xywh(track_x, track_y, track_w, 5.0), 2.5, 255, 255, 255, 0.22 * va);
+        if ve <= 0.25 {
+            let pct_lbl = if muted { "Mute".to_string() } else { format!("{}%", frame.audio.volume_pct) };
+            let badge_a = ((1.0 - ve * 4.0).clamp(0.0, 1.0)) * 0.90 * alpha;
+            self.draw_text(
+                pm,
+                &pct_lbl,
+                DipRect::from_xywh(cap_r.left + 34.0, cap_r.top, cap_r.width() - 42.0, cap_r.height()),
+                pill,
+                11.6,
+                FontRole::SemiBold,
+                AlignX::Center,
+                true,
+                232,
+                236,
+                244,
+                badge_a,
+            );
+        }
+
+        if let Some(track) = volume_track_rect(pill, IslandVisualState::Expanded, false, ve) {
+            let va = smoothstep((ve - 0.12) / 0.55) * alpha;
+            self.fill_rr(pm, track, 2.5, 255, 255, 255, 0.22 * va);
             if vf > 0.0 {
-                self.fill_rr(pm, DipRect::from_xywh(track_x, track_y, track_w * vf, 5.0), 2.5, 232, 234, 238, 0.96 * va);
+                self.fill_rr(pm, DipRect::from_xywh(track.left, track.top, track.width() * vf, track.height()), 2.5, 236, 238, 244, 0.96 * va);
             }
-            self.fill_circle(pm, track_x + track_w * vf, track_y + 2.5, 5.0, 244, 246, 250, 0.98 * va);
+            self.fill_circle(pm, track.left + track.width() * vf, track.center_y(), 5.0, 246, 248, 252, 0.98 * va);
         }
     }
 
@@ -3978,21 +5266,32 @@ impl RenderAssets {
         self.draw_text(pm, "Refresh", ref_r, pill, 11.5, FontRole::Medium, AlignX::Center, true, 236, 238, 242, 0.95 * alpha);
 
         if frame.batteries.is_empty() {
-            self.draw_icon_clipped(pm, IconId::AirPods, pill.center_x() - 20.0, y0 + 132.0, 40.0, 224, 228, 235, 0.44 * alpha);
-            self.draw_text(pm, "No Bluetooth / Xbox wireless batteries detected", DipRect::from_xywh(x0 + 24.0, y0 + 186.0, 504.0, 24.0), pill, 13.0, FontRole::Regular, AlignX::Center, true, 168, 174, 184, 0.85 * alpha);
+            let stage = DipRect::from_xywh(x0 + 18.0, y0 + 90.0, 516.0, 214.0);
+            self.draw_surface_card(pm, stage, 22.0, false, false, true, alpha);
+            let pod_cx = pill.center_x();
+            let pod_cy = y0 + 162.0;
+            self.fill_circle(pm, pod_cx, pod_cy, 46.0, 255, 255, 255, 0.045 * alpha);
+            self.fill_circle(pm, pod_cx, pod_cy, 33.0, 255, 255, 255, 0.075 * alpha);
+            self.draw_icon_clipped(pm, IconId::AirPods, pod_cx - 29.0, pod_cy - 29.0, 58.0, 244, 246, 250, 0.95 * alpha);
+            self.draw_text(pm, "Ready for Wireless Audio", DipRect::from_xywh(x0 + 34.0, y0 + 210.0, 484.0, 24.0), pill, 14.0, FontRole::SemiBold, AlignX::Center, true, 244, 246, 250, 0.96 * alpha);
+            self.draw_text(pm, "AirPods, headsets & Xbox controllers appear automatically", DipRect::from_xywh(x0 + 34.0, y0 + 234.0, 484.0, 20.0), pill, 11.5, FontRole::Regular, AlignX::Center, true, 176, 182, 194, 0.92 * alpha);
+            let badge = DipRect::from_xywh(pill.center_x() - 114.0, y0 + 264.0, 228.0, 24.0);
+            self.draw_surface_card(pm, badge, 12.0, false, false, false, alpha);
+            self.draw_text(pm, "Bluetooth LE · XInput Battery Monitor", badge, pill, 10.6, FontRole::Medium, AlignX::Center, true, 204, 210, 220, 0.92 * alpha);
             return;
         }
 
         for (i, dev) in frame.batteries.iter().take(4).enumerate() {
             let card = DipRect::from_xywh(x0 + 18.0 + (i as f32) * 131.0, y0 + 92.0, 123.0, 206.0);
-            self.draw_surface_card(pm, card, 16.0, false, false, false, alpha);
+            self.draw_surface_card(pm, card, 18.0, false, false, false, alpha);
             let cx = card.center_x();
             let cy = card.top + 64.0;
+            self.fill_circle(pm, cx, cy, 31.0, 255, 255, 255, 0.04 * alpha);
             let (cr, cg, cb) = if dev.percent <= 10 { (229, 72, 77) } else { (232, 234, 238) };
             self.draw_arc_ring(pm, cx, cy, 28.0, 4.4, (dev.percent as f32) / 100.0, cr, cg, cb, alpha);
             self.draw_icon_clipped(pm, dev.kind.icon(), cx - 12.0, cy - 12.0, 24.0, 240, 242, 246, 0.95 * alpha);
             self.draw_text(pm, &format!("{}%", dev.percent), DipRect::from_xywh(card.left + 6.0, card.top + 116.0, card.width() - 12.0, 28.0), pill, 18.0, FontRole::SemiBold, AlignX::Center, true, 244, 246, 250, 0.96 * alpha);
-            self.draw_text(pm, &dev.name, DipRect::from_xywh(card.left + 8.0, card.top + 150.0, card.width() - 16.0, 20.0), pill, 11.5, FontRole::Regular, AlignX::Center, true, 168, 174, 184, 0.90 * alpha);
+            self.draw_text(pm, &dev.name, DipRect::from_xywh(card.left + 8.0, card.top + 150.0, card.width() - 16.0, 20.0), pill, 11.5, FontRole::Regular, AlignX::Center, true, 172, 178, 190, 0.92 * alpha);
         }
     }
 
@@ -4022,8 +5321,7 @@ impl RenderAssets {
             pb.line_to(cx + r_out * ang.cos(), cy + r_out * ang.sin());
         }
         let xf_ticks = Transform::from_scale(self.scale, self.scale);
-        let mut tick_paint = Paint::default();
-        tick_paint.anti_alias = true;
+        let mut tick_paint = Paint { anti_alias: true, ..Paint::default() };
         let tick_stroke = Stroke { width: 1.2, line_cap: tiny_skia::LineCap::Round, ..Stroke::default() };
         if let Some(dim_p) = pb_dim.finish() {
             tick_paint.set_color(sk_rgba(self.is_bgra, 255, 255, 255, 0.16 * alpha));
@@ -4040,7 +5338,7 @@ impl RenderAssets {
             self.fill_circle(pm, cx + ring_r * tip_a.cos(), cy + ring_r * tip_a.sin(), 3.8, 244, 246, 250, 0.96 * alpha);
         }
 
-        self.draw_text(pm, &frame.focus.formatted_remaining(), DipRect::from_xywh(cx - 56.0, cy - 24.0, 112.0, 38.0), pill, 30.0, FontRole::SemiBold, AlignX::Center, true, 244, 246, 250, 0.98 * alpha);
+        self.draw_text_with_preset(pm, frame.clock_font_preset, &frame.focus.formatted_remaining(), DipRect::from_xywh(cx - 56.0, cy - 24.0, 112.0, 38.0), pill, 30.0, FontRole::SemiBold, AlignX::Center, true, 244, 246, 250, 0.98 * alpha);
         let sub = match frame.focus.phase {
             FocusPhase::Idle if frame.focus.mode == TimerMode::Stopwatch => "Stopwatch",
             FocusPhase::Idle => "Ready",
@@ -4104,9 +5402,8 @@ impl RenderAssets {
         }
         if frame.shelf.is_empty() {
             let zone = DipRect::from_xywh(x0 + 18.0, y0 + 92.0, 516.0, 204.0);
-            self.fill_rr(pm, zone, 20.0, 232, 234, 238, if frame.shelf_drag_over { 0.14 * alpha } else { 0.04 * alpha });
-            self.stroke_rr_rect(pm, zone, 20.0, 1.2, 232, 234, 238, if frame.shelf_drag_over { 0.45 * alpha } else { 0.14 * alpha });
-            self.draw_icon_clipped(pm, IconId::Shelf, pill.center_x() - 18.0, y0 + 148.0, 36.0, 232, 234, 238, 0.72 * alpha);
+            self.draw_surface_card(pm, zone, 20.0, frame.shelf_drag_over, false, !frame.shelf_drag_over, alpha);
+            self.draw_icon_clipped(pm, IconId::Shelf, pill.center_x() - 18.0, y0 + 148.0, 36.0, 232, 234, 238, 0.78 * alpha);
             self.draw_text(
                 pm,
                 if frame.shelf_drag_over { "Release to drop onto Shelf" } else { "Drag & drop files onto the pill to stash & drag out" },
@@ -4141,8 +5438,12 @@ impl RenderAssets {
     fn render_expanded_notes(&mut self, pm: &mut PixmapMut<'_>, pill: DipRect, frame: &RenderFrameData<'_>, alpha: f32) {
         let (x0, y0) = (pill.left, pill.top);
         let inp = DipRect::from_xywh(x0 + 18.0, y0 + 54.0, 228.0, 34.0);
-        self.fill_rr(pm, inp, 11.0, 16, 17, 20, if frame.note_input_focused { 0.90 * alpha } else { 0.72 * alpha });
-        self.stroke_rr_rect(pm, inp, 11.0, if frame.note_input_focused { 1.1 } else { 0.8 }, 232, 234, 238, if frame.note_input_focused { 0.45 * alpha } else { 0.12 * alpha });
+        if frame.note_input_focused {
+            self.fill_rr(pm, inp, 11.0, 16, 17, 20, 0.92 * alpha);
+            self.stroke_rr_rect(pm, inp, 11.0, 1.1, 232, 234, 238, 0.45 * alpha);
+        } else {
+            self.draw_surface_card(pm, inp, 11.0, frame.hover_target == Some(HitTarget::NoteInputFocus), false, true, alpha);
+        }
         let cursor = if frame.note_input_focused && (frame.now_ms / 500).is_multiple_of(2) { "|" } else { "" };
         let draft_disp = format!("{}{}", frame.note_draft, cursor);
         let disp_txt = if frame.note_draft.is_empty() && !frame.note_input_focused {
@@ -4195,6 +5496,7 @@ impl RenderAssets {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_toggle_pill(
         &mut self,
         pm: &mut PixmapMut<'_>,
@@ -4205,23 +5507,36 @@ impl RenderAssets {
         hovered: bool,
         alpha: f32,
     ) {
-        self.draw_surface_card(pm, card, 11.0, hovered, false, false, alpha);
-        self.draw_text(pm, label, DipRect::from_xywh(card.left + 12.0, card.top, 182.0, card.height()), pill, 11.8, FontRole::Medium, AlignX::Leading, true, 240, 242, 247, 0.94 * alpha);
-        let sw_track = DipRect::from_xywh(card.right - 44.0, card.center_y() - 9.0, 34.0, 18.0);
+        self.draw_surface_card(pm, card, 10.0, hovered, false, false, alpha);
+        self.draw_text(
+            pm,
+            label,
+            DipRect::from_xywh(card.left + 10.0, card.top, (card.width() - 46.0).max(60.0), card.height()),
+            pill,
+            11.0,
+            FontRole::Medium,
+            AlignX::Leading,
+            true,
+            240,
+            242,
+            247,
+            0.94 * alpha,
+        );
+        let sw_track = DipRect::from_xywh(card.right - 36.0, card.center_y() - 7.5, 28.0, 15.0);
         if on {
-            self.fill_rr(pm, sw_track, 9.0, 232, 234, 238, 0.95 * alpha);
+            self.fill_rr(pm, sw_track, 7.5, 236, 238, 244, 0.96 * alpha);
         } else {
-            self.fill_rr(pm, sw_track, 9.0, 42, 45, 52, 0.90 * alpha);
+            self.fill_rr(pm, sw_track, 7.5, 42, 45, 53, 0.92 * alpha);
         }
-        let thumb_cx = if on { sw_track.right - 9.0 } else { sw_track.left + 9.0 };
-        let (tr, tg, tb) = if on { (19, 20, 24) } else { (168, 174, 184) };
-        self.fill_circle(pm, thumb_cx, sw_track.center_y(), 6.5, tr, tg, tb, 0.98 * alpha);
+        let thumb_cx = if on { sw_track.right - 7.5 } else { sw_track.left + 7.5 };
+        let (tr, tg, tb) = if on { (19, 20, 24) } else { (172, 178, 190) };
+        self.fill_circle(pm, thumb_cx, sw_track.center_y(), 5.3, tr, tg, tb, 0.98 * alpha);
     }
 
     fn render_expanded_settings(&mut self, pm: &mut PixmapMut<'_>, pill: DipRect, frame: &RenderFrameData<'_>, alpha: f32) {
         let (x0, y0) = (pill.left, pill.top);
-        self.draw_text(pm, "Dock & Behavior", DipRect::from_xywh(x0 + 18.0, y0 + 48.0, 240.0, 18.0), pill, 12.5, FontRole::SemiBold, AlignX::Leading, true, 236, 238, 242, 0.92 * alpha);
 
+        // Row 1: Dock position buttons + Center Reset + Display Monitor
         let docks = [
             (0u8, "Top", matches!(frame.dock_position, DockPosition::TopCenter)),
             (1u8, "Left", matches!(frame.dock_position, DockPosition::Left)),
@@ -4229,58 +5544,172 @@ impl RenderAssets {
             (3u8, "Bottom", matches!(frame.dock_position, DockPosition::Bottom)),
         ];
         for (i, lbl, active) in docks {
-            let btn = DipRect::from_xywh(x0 + 18.0 + (i as f32) * 94.0, y0 + 72.0, 86.0, 30.0);
+            let btn = DipRect::from_xywh(x0 + 18.0 + (i as f32) * 58.0, y0 + 50.0, 54.0, 26.0);
             let hov = frame.hover_target == Some(HitTarget::SetDock(i));
-            self.draw_surface_card(pm, btn, 10.5, hov, active, false, alpha);
-            let (tr, tg, tb) = if active { (18, 19, 23) } else { (236, 238, 242) };
-            self.draw_text(pm, lbl, btn, pill, 11.8, FontRole::SemiBold, AlignX::Center, true, tr, tg, tb, 0.96 * alpha);
+            self.draw_surface_card(pm, btn, 9.0, hov, active, false, alpha);
+            let (tr, tg, tb) = if active { (16, 17, 21) } else { (236, 238, 242) };
+            self.draw_text(pm, lbl, btn, pill, 10.8, FontRole::SemiBold, AlignX::Center, true, tr, tg, tb, 0.96 * alpha);
         }
-        let rst = DipRect::from_xywh(x0 + 402.0, y0 + 72.0, 132.0, 30.0);
-        self.draw_surface_card(pm, rst, 10.5, frame.hover_target == Some(HitTarget::ResetPosition), false, false, alpha);
-        self.draw_text(pm, "Center Reset", rst, pill, 11.8, FontRole::SemiBold, AlignX::Center, true, 236, 238, 242, 0.96 * alpha);
+        let rst = DipRect::from_xywh(x0 + 252.0, y0 + 50.0, 82.0, 26.0);
+        self.draw_surface_card(pm, rst, 9.0, frame.hover_target == Some(HitTarget::ResetPosition), false, false, alpha);
+        self.draw_text(pm, "Reset Pos", rst, pill, 10.8, FontRole::SemiBold, AlignX::Center, true, 236, 238, 242, 0.95 * alpha);
 
+        let mon_card = DipRect::from_xywh(x0 + 340.0, y0 + 50.0, 194.0, 26.0);
+        self.draw_surface_card(pm, mon_card, 9.0, frame.hover_target == Some(HitTarget::CycleMonitor), false, false, alpha);
+        self.draw_text(pm, &format!("Monitor: {}", frame.monitor_label), DipRect::from_xywh(mon_card.left + 10.0, mon_card.top, 152.0, 26.0), pill, 10.8, FontRole::Medium, AlignX::Leading, true, 240, 242, 247, 0.94 * alpha);
+        self.draw_icon_clipped(pm, IconId::Display, mon_card.right - 22.0, mon_card.top + 6.0, 14.0, 232, 234, 238, 0.90 * alpha);
+
+        // Row 2-3: 6 compact macOS Control Center toggles (2 rows x 3 columns)
         let toggles = [
             (0usize, "Lock Position", frame.drag_locked, HitTarget::ToggleDragLock),
             (1usize, "Idle Clock", frame.idle_show_clock, HitTarget::ToggleIdleClock),
             (2usize, "Home Seconds", frame.idle_show_seconds, HitTarget::ToggleIdleSeconds),
             (3usize, "Fullscreen Hide", frame.auto_hide_fullscreen, HitTarget::ToggleAutoHide),
             (4usize, "Run at Startup", frame.autostart_enabled, HitTarget::ToggleAutostart),
+            (5usize, "3D Winter Snow", frame.snowfall_enabled, HitTarget::ToggleSnowfall),
         ];
         for (idx, lbl, on, tgt) in toggles {
-            let col = (idx % 2) as f32;
-            let row = (idx / 2) as f32;
-            let card = DipRect::from_xywh(x0 + 18.0 + col * 262.0, y0 + 114.0 + row * 40.0, 254.0, 34.0);
+            let col = (idx % 3) as f32;
+            let row = (idx / 3) as f32;
+            let card = DipRect::from_xywh(x0 + 18.0 + col * 174.0, y0 + 82.0 + row * 31.0, 168.0, 27.0);
             let hov = frame.hover_target == Some(tgt);
             self.draw_toggle_pill(pm, pill, card, lbl, on, hov, alpha);
         }
 
-        // Slot 5: Cycle Equalizer Palette Mode (Silver / Cover / RGB)
+        // Row 4: Theme Style & Equalizer Palette selectors
+        let theme_lbl = match frame.theme_style {
+            ThemeStyle::Obsidian => "Theme: Pure Obsidian",
+            ThemeStyle::Frost => "Theme: Winter Frost",
+            ThemeStyle::Aurora => "Theme: Northern Aurora",
+            ThemeStyle::Prism => "Theme: Obsidian Prism",
+        };
+        let thm_card = DipRect::from_xywh(x0 + 18.0, y0 + 146.0, 254.0, 28.0);
+        self.draw_surface_card(pm, thm_card, 10.0, frame.hover_target == Some(HitTarget::CycleThemeStyle), false, false, alpha);
+        self.draw_text(pm, theme_lbl, DipRect::from_xywh(thm_card.left + 12.0, thm_card.top, 206.0, 28.0), pill, 11.2, FontRole::Medium, AlignX::Leading, true, 240, 242, 247, 0.94 * alpha);
+        self.draw_icon_clipped(pm, IconId::Palette, thm_card.right - 26.0, thm_card.top + 6.5, 15.0, 232, 234, 238, 0.92 * alpha);
+
         let eq_lbl = match frame.eq_color_mode {
             EqColorMode::Silver => "EQ: Monochrome Silver",
             EqColorMode::Adaptive => "EQ: Cover Art",
             EqColorMode::Rgb => "EQ: RGB Spectrum",
         };
-        let eq_card = DipRect::from_xywh(x0 + 18.0 + 262.0, y0 + 114.0 + 2.0 * 40.0, 254.0, 34.0);
-        self.draw_surface_card(pm, eq_card, 11.0, frame.hover_target == Some(HitTarget::ToggleEqColor), false, false, alpha);
-        self.draw_text(pm, eq_lbl, DipRect::from_xywh(eq_card.left + 12.0, eq_card.top, 200.0, 34.0), pill, 11.8, FontRole::Medium, AlignX::Leading, true, 240, 242, 247, 0.94 * alpha);
-        self.draw_icon_clipped(pm, IconId::Waveform, eq_card.right - 28.0, eq_card.top + 9.0, 16.0, 232, 234, 238, 0.90 * alpha);
+        let eq_card = DipRect::from_xywh(x0 + 280.0, y0 + 146.0, 254.0, 28.0);
+        self.draw_surface_card(pm, eq_card, 10.0, frame.hover_target == Some(HitTarget::ToggleEqColor), false, false, alpha);
+        self.draw_text(pm, eq_lbl, DipRect::from_xywh(eq_card.left + 12.0, eq_card.top, 206.0, 28.0), pill, 11.2, FontRole::Medium, AlignX::Leading, true, 240, 242, 247, 0.94 * alpha);
+        self.draw_icon_clipped(pm, IconId::Waveform, eq_card.right - 26.0, eq_card.top + 6.5, 15.0, 232, 234, 238, 0.90 * alpha);
 
-        // Slot 6: Cycle Typography Preset (Segoe Variable / Inter / Cascadia Mono)
-        let font_lbl = match frame.font_preset {
-            FontPreset::SegoeVariable => "Font: Segoe Variable",
-            FontPreset::Inter => "Font: Inter",
-            FontPreset::CascadiaMono => "Font: Cascadia Mono",
-        };
-        let fnt_card = DipRect::from_xywh(x0 + 18.0, y0 + 114.0 + 3.0 * 40.0, 254.0, 34.0);
-        self.draw_surface_card(pm, fnt_card, 11.0, frame.hover_target == Some(HitTarget::CycleFontPreset), false, false, alpha);
-        self.draw_text(pm, font_lbl, DipRect::from_xywh(fnt_card.left + 12.0, fnt_card.top, 200.0, 34.0), pill, 11.8, FontRole::Medium, AlignX::Leading, true, 240, 242, 247, 0.94 * alpha);
-        self.draw_text(pm, "Aa", DipRect::from_xywh(fnt_card.right - 34.0, fnt_card.top, 24.0, 34.0), pill, 12.0, FontRole::SemiBold, AlignX::Center, true, 232, 234, 238, 0.90 * alpha);
+        // Row 5: Split Clock Display Font vs UI & Cyrillic Font visible 3x3 selectors
+        let clock_panel = DipRect::from_xywh(x0 + 18.0, y0 + 180.0, 254.0, 128.0);
+        self.draw_surface_card(pm, clock_panel, 14.0, false, false, true, alpha);
+        self.draw_text(
+            pm,
+            "Clock Display Font",
+            DipRect::from_xywh(clock_panel.left + 10.0, clock_panel.top + 3.0, 154.0, 20.0),
+            pill,
+            10.8,
+            FontRole::SemiBold,
+            AlignX::Leading,
+            true,
+            218,
+            222,
+            232,
+            0.94 * alpha,
+        );
+        self.draw_text_with_preset(
+            pm,
+            frame.clock_font_preset,
+            frame.clock_hh_mm,
+            DipRect::from_xywh(clock_panel.right - 84.0, clock_panel.top + 3.0, 74.0, 20.0),
+            pill,
+            11.8,
+            FontRole::SemiBold,
+            AlignX::Trailing,
+            true,
+            246,
+            248,
+            252,
+            0.96 * alpha,
+        );
 
-        // Slot 7: Cycle Active Display Monitor
-        let mon_card = DipRect::from_xywh(x0 + 18.0 + 262.0, y0 + 114.0 + 3.0 * 40.0, 254.0, 34.0);
-        self.draw_surface_card(pm, mon_card, 11.0, frame.hover_target == Some(HitTarget::CycleMonitor), false, false, alpha);
-        self.draw_text(pm, &format!("Monitor: {}", frame.monitor_label), DipRect::from_xywh(mon_card.left + 12.0, mon_card.top, 200.0, 34.0), pill, 11.8, FontRole::Medium, AlignX::Leading, true, 240, 242, 247, 0.94 * alpha);
-        self.draw_icon_clipped(pm, IconId::Display, mon_card.right - 28.0, mon_card.top + 9.0, 16.0, 232, 234, 238, 0.90 * alpha);
+        let ui_panel = DipRect::from_xywh(x0 + 280.0, y0 + 180.0, 254.0, 128.0);
+        self.draw_surface_card(pm, ui_panel, 14.0, false, false, true, alpha);
+        self.draw_text(
+            pm,
+            "UI & Cyrillic Font",
+            DipRect::from_xywh(ui_panel.left + 10.0, ui_panel.top + 3.0, 154.0, 20.0),
+            pill,
+            10.8,
+            FontRole::SemiBold,
+            AlignX::Leading,
+            true,
+            218,
+            222,
+            232,
+            0.94 * alpha,
+        );
+        self.draw_text_with_preset(
+            pm,
+            frame.font_preset,
+            "Aa Аа",
+            DipRect::from_xywh(ui_panel.right - 84.0, ui_panel.top + 3.0, 74.0, 20.0),
+            pill,
+            11.2,
+            FontRole::SemiBold,
+            AlignX::Trailing,
+            true,
+            246,
+            248,
+            252,
+            0.96 * alpha,
+        );
+
+        for (idx, &preset) in FontPreset::ALL.iter().enumerate() {
+            let col = (idx % 3) as f32;
+            let row = (idx / 3) as f32;
+            let fy = y0 + 206.0 + row * 33.0;
+
+            let c_btn = DipRect::from_xywh(x0 + 24.0 + col * 82.0, fy, 78.0, 29.0);
+            let c_act = frame.clock_font_preset == preset;
+            let c_hov = frame.hover_target == Some(HitTarget::SetClockFont(preset));
+            self.draw_surface_card(pm, c_btn, 8.5, c_hov, c_act, false, alpha);
+            let (cr, cg, cb) = if c_act { (16, 17, 21) } else { (236, 238, 244) };
+            self.draw_text_with_preset(
+                pm,
+                preset,
+                preset.short_label(),
+                DipRect::from_xywh(c_btn.left + 3.0, c_btn.top, c_btn.width() - 6.0, c_btn.height()),
+                pill,
+                10.2,
+                if c_act { FontRole::SemiBold } else { FontRole::Medium },
+                AlignX::Center,
+                true,
+                cr,
+                cg,
+                cb,
+                0.96 * alpha,
+            );
+
+            let u_btn = DipRect::from_xywh(x0 + 286.0 + col * 82.0, fy, 78.0, 29.0);
+            let u_act = frame.font_preset == preset;
+            let u_hov = frame.hover_target == Some(HitTarget::SetUiFont(preset));
+            self.draw_surface_card(pm, u_btn, 8.5, u_hov, u_act, false, alpha);
+            let (ur, ug, ub) = if u_act { (16, 17, 21) } else { (236, 238, 244) };
+            self.draw_text_with_preset(
+                pm,
+                preset,
+                preset.short_label(),
+                DipRect::from_xywh(u_btn.left + 3.0, u_btn.top, u_btn.width() - 6.0, u_btn.height()),
+                pill,
+                10.2,
+                if u_act { FontRole::SemiBold } else { FontRole::Medium },
+                AlignX::Center,
+                true,
+                ur,
+                ug,
+                ub,
+                0.96 * alpha,
+            );
+        }
     }
 }
 
@@ -4316,6 +5745,7 @@ mod tests {
             (IslandTab::Home, false, 0.0, false, false),
             (IslandTab::Home, false, 0.0, true, false),
             (IslandTab::Home, false, 0.0, false, true),
+            (IslandTab::Home, false, 0.0, true, true),
             (IslandTab::NowPlaying, false, 1.0, false, false),
             (IslandTab::NowPlaying, true, 0.0, false, false),
             (IslandTab::Devices, false, 0.0, false, false),
@@ -4358,6 +5788,20 @@ mod tests {
                     );
                 }
             }
+            if tab == IslandTab::Settings {
+                for &preset in FontPreset::ALL {
+                    assert!(
+                        regions.iter().any(|r| r.target == HitTarget::SetClockFont(preset)),
+                        "missing Settings clock font button for {:?}",
+                        preset
+                    );
+                    assert!(
+                        regions.iter().any(|r| r.target == HitTarget::SetUiFont(preset)),
+                        "missing Settings UI font button for {:?}",
+                        preset
+                    );
+                }
+            }
         }
     }
 
@@ -4382,8 +5826,8 @@ mod tests {
         let audio = AudioSnapshot { volume_pct: 72, muted: false, available: true };
         let focus = FocusTimer::new(25);
         let notes = vec![
-            NoteItem { id: 1, text: "Finish 144Hz release".into(), done: false, created_ms: 100 },
-            NoteItem { id: 2, text: "Check calendar grid".into(), done: true, created_ms: 90 },
+            NoteItem { id: 1, text: "Finish 144Hz release".into(), done: false, created_ms: 100, due_date: None },
+            NoteItem { id: 2, text: "Check calendar grid".into(), done: true, created_ms: 90, due_date: None },
         ];
         let frame = RenderFrameData {
             visual_state: IslandVisualState::Expanded,
@@ -4405,8 +5849,12 @@ mod tests {
             clock_hh_mm: "16:41",
             clock_ss: "08",
             date_label: &cal.header_label,
-            font_preset: FontPreset::SegoeVariable,
+            font_preset: FontPreset::Onest,
+            clock_font_preset: FontPreset::Manrope,
+            theme_style: ThemeStyle::Obsidian,
+            snowfall_enabled: true,
             calendar: &cal,
+            selected_date: None,
             home_calendar_open: false,
             media: &media,
             media_visible: true,
@@ -4455,11 +5903,19 @@ mod tests {
         );
         assert_eq!(px.len(), (w_px * h_px * 4) as usize);
         assert!(
-            px.chunks_exact(4)
-                .any(|p| p[3] >= 238 && (15..=40).contains(&p[0]) && (15..=40).contains(&p[1]) && p[2] > p[0]),
-            "must contain smoked charcoal chassis gradient pixels"
+            px.as_chunks::<4>()
+                .0
+                .iter()
+                .any(|p| p[3] >= 238 && (4..=24).contains(&p[0]) && (4..=24).contains(&p[1]) && p[2] > p[0]),
+            "must contain deep obsidian chassis gradient pixels"
         );
-        assert!(px.chunks_exact(4).any(|p| p[3] > 200 && p[0] > 200 && p[1] > 200), "must contain bright crisp text/icon pixels");
+        assert!(
+            px.as_chunks::<4>()
+                .0
+                .iter()
+                .any(|p| p[3] > 200 && p[0] > 200 && p[1] > 200),
+            "must contain bright crisp text/icon pixels"
+        );
         let budget_ms = if cfg!(debug_assertions) { 150.0 } else { 5.0 };
         assert!(avg_ms < budget_ms, "warm render avg exceeded budget ({budget_ms} ms): {avg_ms:.3} ms");
         assert!(mid_avg_ms < budget_ms, "mid-transition render avg exceeded budget ({budget_ms} ms): {mid_avg_ms:.3} ms");
@@ -4484,8 +5940,8 @@ mod tests {
         let audio = AudioSnapshot { volume_pct: 72, muted: false, available: true };
         let focus = FocusTimer::new(25);
         let notes = vec![
-            NoteItem { id: 1, text: "Check To-Do".into(), done: false, created_ms: 10 },
-            NoteItem { id: 2, text: "Done task".into(), done: true, created_ms: 20 },
+            NoteItem { id: 1, text: "Check To-Do".into(), done: false, created_ms: 10, due_date: None },
+            NoteItem { id: 2, text: "Done task".into(), done: true, created_ms: 20, due_date: None },
         ];
         let base_frame = RenderFrameData {
             visual_state: IslandVisualState::Idle,
@@ -4508,7 +5964,11 @@ mod tests {
             clock_ss: "08",
             date_label: &cal.header_label,
             font_preset: FontPreset::SegoeVariable,
+            clock_font_preset: FontPreset::Manrope,
+            theme_style: ThemeStyle::Obsidian,
+            snowfall_enabled: false,
             calendar: &cal,
+            selected_date: None,
             home_calendar_open: false,
             media: &media,
             media_visible: false,
@@ -4534,15 +5994,21 @@ mod tests {
 
         let assert_no_green_blue_or_flat_black = |label: &str, px: &[u8]| {
             let green_px = px
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .filter(|p| p[3] > 60 && p[1] > p[0].saturating_add(35) && p[1] > p[2].saturating_add(35))
                 .count();
             let blue_px = px
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .filter(|p| p[3] > 60 && p[2] > p[0].saturating_add(40) && p[2] > p[1].saturating_add(25))
                 .count();
             let flat_black_px = px
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .filter(|p| p[3] == 255 && p[0] == 0 && p[1] == 0 && p[2] == 0)
                 .count();
             assert_eq!(green_px, 0, "{label}: found forbidden green pixels ({green_px})");
@@ -4731,7 +6197,11 @@ mod tests {
             clock_ss: "00",
             date_label: &cal.header_label,
             font_preset: FontPreset::SegoeVariable,
+            clock_font_preset: FontPreset::Manrope,
+            theme_style: ThemeStyle::Obsidian,
+            snowfall_enabled: false,
             calendar: &cal,
+            selected_date: None,
             home_calendar_open: false,
             media: &media,
             media_visible: true,
@@ -4755,7 +6225,9 @@ mod tests {
             hover_target: None,
         };
         let silent_lit = r.render_to_pixmap(&silent_frame)
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .filter(|p| p[3] > 180 && (p[0] > 80 || p[1] > 80 || p[2] > 80))
             .count();
 
@@ -4764,7 +6236,9 @@ mod tests {
             ..silent_frame
         };
         let loud_lit = r.render_to_pixmap(&loud_frame)
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .filter(|p| p[3] > 180 && (p[0] > 80 || p[1] > 80 || p[2] > 80))
             .count();
 
@@ -4819,8 +6293,8 @@ mod tests {
         let audio = AudioSnapshot { volume_pct: 68, muted: false, available: true };
         let focus = FocusTimer::new(25);
         let notes = vec![
-            NoteItem { id: 1, text: "Check To-Do".into(), done: false, created_ms: 10 },
-            NoteItem { id: 2, text: "Done To-Do".into(), done: true, created_ms: 20 },
+            NoteItem { id: 1, text: "Check To-Do".into(), done: false, created_ms: 10, due_date: None },
+            NoteItem { id: 2, text: "Done To-Do".into(), done: true, created_ms: 20, due_date: None },
         ];
         let mut arb = Arbiter::new(false);
         let snap = ActivitySnapshot::default();
@@ -4861,8 +6335,12 @@ mod tests {
                 clock_hh_mm: "19:09",
                 clock_ss: "00",
                 date_label: &cal.header_label,
-                font_preset: FontPreset::SegoeVariable,
+                font_preset: FontPreset::Onest,
+                clock_font_preset: FontPreset::Manrope,
+                theme_style: ThemeStyle::Obsidian,
+                snowfall_enabled: true,
                 calendar: &cal,
+                selected_date: None,
                 home_calendar_open: false,
                 media: &media,
                 media_visible: true,
@@ -4924,5 +6402,179 @@ mod tests {
             }
         }
         assert_eq!(stale_on_white, 0, "settled Idle must have 0 non-transparent pixels below pill (got {stale_on_white})");
+    }
+
+    #[test]
+    fn apply_pill_sdf_clip_handles_out_of_bounds_and_non_finite_pills() {
+        let mut pm = Pixmap::new(64, 48).unwrap();
+        pm.fill(Color::from_rgba8(255, 255, 255, 255));
+        for pill in [
+            DipRect::from_xywh(-120.0, -40.0, 50.0, 20.0),
+            DipRect::from_xywh(80.0, 60.0, 120.0, 30.0),
+            DipRect::from_xywh(-10.0, -5.0, 30.0, 25.0),
+            DipRect::from_xywh(10.0, 10.0, 0.0, 10.0),
+            DipRect::from_xywh(f32::NAN, 10.0, 20.0, 10.0),
+            DipRect::from_xywh(10.0, 10.0, f32::INFINITY, 10.0),
+        ] {
+            apply_pill_sdf_clip(&mut pm.as_mut(), 1.0, pill, 8.0);
+        }
+        apply_pill_sdf_clip(&mut pm.as_mut(), f32::NAN, DipRect::from_xywh(4.0, 4.0, 20.0, 20.0), 6.0);
+        apply_pill_sdf_clip(&mut pm.as_mut(), 0.0, DipRect::from_xywh(4.0, 4.0, 20.0, 20.0), 6.0);
+        // Far bottom-right pixel must be cleared cleanly outside partial pill (-10..20, -5..20)
+        assert_eq!(pm.pixel(60, 44).unwrap().alpha(), 0);
+    }
+
+    #[test]
+    fn eq_bar_color_high_uptime_f64_and_adaptive_monochrome_fallback() {
+        let now_a = 20_000_000_u64; // ~5.55 hours (>4.66h f32 precision floor)
+        let now_b = now_a + 180;
+        let c_a = eq_bar_color(EqColorMode::Rgb, 0, 6, 0.9, true, now_a, None);
+        let c_b = eq_bar_color(EqColorMode::Rgb, 0, 6, 0.9, true, now_b, None);
+        assert_ne!(c_a, c_b, "RGB hue must still advance smoothly past 4.66h uptime");
+
+        let adapt = eq_bar_color(EqColorMode::Adaptive, 0, 6, 0.8, true, now_a, None);
+        assert!(adapt.0.abs_diff(adapt.2) < 25, "Adaptive fallback without cover art must stay monochrome: {adapt:?}");
+
+        let empty = CoverArt { width: 0, height: 0, bgra_premul: Vec::new() };
+        let (fc1, fc2) = extract_cover_palette(&empty);
+        assert!(fc1[0].abs_diff(fc1[2]) < 25 && fc2[0].abs_diff(fc2[2]) < 25);
+    }
+
+    #[test]
+    fn split_morph_layout_never_overflows_parent_bounds() {
+        let mut arb = Arbiter::new(false);
+        arb.geom_x.value = 224.0;
+        arb.geom_y.value = 8.0;
+        arb.geom_w.value = 136.0;
+        arb.geom_h.value = 36.0;
+        arb.geom_r.value = 18.0;
+        arb.split_spring.value = 1.0;
+        let layout = compute_docked_layout(&arb, IslandVisualState::Split, DockPosition::TopCenter, HOST_W_DIP, HOST_H_DIP);
+        assert_eq!(layout.rects.len(), 2);
+        assert!(layout.rects[0].left >= 224.0 - 1e-3);
+        assert!(layout.rects[1].right <= 224.0 + 136.0 + 1e-3, "badge right overflowed: {:?}", layout.rects);
+        assert!(layout.rects[0].right <= layout.rects[1].left + 1e-3);
+    }
+
+    #[test]
+    fn iridescent_themes_snowfall_and_day_reminders_render_cleanly() {
+        let w_px = (HOST_W_DIP * 1.25).round() as u32;
+        let h_px = (HOST_H_DIP * 1.25).round() as u32;
+        let mut r = Renderer::new_headless(w_px, h_px, 120).expect("headless renderer init");
+        let apps = default_quick_apps();
+        let cal = build_calendar_snapshot(2026, 12, 5, 0);
+        let exp_layout = compute_pill_layout(IslandVisualState::Expanded, 1.0, 0.0, HOST_W_DIP);
+        let media = MediaSnapshot::default();
+        let audio = AudioSnapshot { volume_pct: 64, muted: false, available: true };
+        let focus = FocusTimer::new(25);
+        let notes = vec![
+            NoteItem { id: 1, text: "Today task".into(), done: false, created_ms: 1, due_date: None },
+            NoteItem { id: 2, text: "Dec 12 dentist".into(), done: false, created_ms: 2, due_date: Some("2026-12-12".into()) },
+        ];
+        assert_eq!(filter_notes_for_date(&notes, &cal, None).len(), 1);
+        assert_eq!(filter_notes_for_date(&notes, &cal, Some((2026, 12, 12))).len(), 1);
+        assert!(has_pending_for_ymd(&notes, &cal, 2026, 12, 12));
+
+        let mut base = RenderFrameData {
+            visual_state: IslandVisualState::Expanded,
+            layout: &exp_layout,
+            expand_t: 1.0,
+            vol_expand_t: 0.0,
+            vol_level_t: 0.64,
+            vol_waves: [1.0, 0.85, 0.4],
+            active_tab: IslandTab::NowPlaying,
+            dock_position: DockPosition::TopCenter,
+            drag_locked: false,
+            pinned: true,
+            snap_preview: None,
+            idle_show_clock: true,
+            idle_show_seconds: false,
+            auto_hide_fullscreen: true,
+            autostart_enabled: false,
+            monitor_label: "DISPLAY1",
+            clock_hh_mm: "16:51",
+            clock_ss: "00",
+            date_label: &cal.header_label,
+            font_preset: FontPreset::Onest,
+            clock_font_preset: FontPreset::Manrope,
+            theme_style: ThemeStyle::Obsidian,
+            snowfall_enabled: true,
+            calendar: &cal,
+            selected_date: Some((2026, 12, 12)),
+            home_calendar_open: false,
+            media: &media,
+            media_visible: true,
+            eq_bands: [0.0; 6],
+            eq_color_mode: EqColorMode::Silver,
+            audio: &audio,
+            app_sessions: &[],
+            mixer_open: false,
+            batteries: &[],
+            focus: &focus,
+            shelf: &[],
+            shelf_drag_over: false,
+            quick_apps: &apps,
+            notes: &notes,
+            note_draft: "",
+            note_input_focused: false,
+            clips: &[],
+            notification: None,
+            toast_msg: None,
+            now_ms: 2_000,
+            hover_target: None,
+        };
+        let px_a = r.render_to_pixmap(&base).to_vec();
+        // Pure Obsidian + 3D Winter Snow must contain zero forbidden green/blue RGB perimeter glare
+        let green_px = px_a
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[3] > 60 && p[1] > p[0].saturating_add(35) && p[1] > p[2].saturating_add(35))
+            .count();
+        let blue_px = px_a
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[3] > 60 && p[2] > p[0].saturating_add(40) && p[2] > p[1].saturating_add(25))
+            .count();
+        assert_eq!(green_px, 0, "Pure Obsidian + 3D snow must have 0 green pixels");
+        assert_eq!(blue_px, 0, "Pure Obsidian + 3D snow must have 0 blue pixels");
+
+        base.now_ms = 5_500;
+        let px_b = r.render_to_pixmap(&base).to_vec();
+        assert_ne!(px_a, px_b, "3D winter snowfall must animate over time");
+        base.theme_style = ThemeStyle::Aurora;
+        let px_aurora = r.render_to_pixmap(&base).to_vec();
+        assert_ne!(px_b, px_aurora, "Aurora theme must differ visually from Obsidian");
+        base.theme_style = ThemeStyle::Obsidian;
+        base.active_tab = IslandTab::Settings;
+        assert!(!r.render_to_pixmap(&base).is_empty());
+        base.active_tab = IslandTab::Devices;
+        let dev_px = r.render_to_pixmap(&base).to_vec();
+        assert!(
+            dev_px.as_chunks::<4>().0.iter().any(|p| p[3] > 200 && p[0] > 210 && p[1] > 210),
+            "Devices standby stage card must draw bright sculpted AirPods Pro + typography"
+        );
+
+        // Verify volumetric 3D snowcap sits on top edge of Idle pill without scattering dots over center text
+        let idle_layout = compute_pill_layout(IslandVisualState::Idle, 0.0, 0.0, HOST_W_DIP);
+        let idle_snow = RenderFrameData {
+            visual_state: IslandVisualState::Idle,
+            layout: &idle_layout,
+            expand_t: 0.0,
+            snowfall_enabled: true,
+            theme_style: ThemeStyle::Obsidian,
+            ..base
+        };
+        let idle_px = r.render_to_pixmap(&idle_snow);
+        let top_y = (idle_layout.rects[0].top * 1.25).round() as u32;
+        let mid_x = (idle_layout.rects[0].center_x() * 1.25).round() as u32;
+        assert!(
+            (top_y.saturating_sub(4)..=top_y + 3).any(|y| {
+                let off = ((y * w_px + mid_x) as usize) * 4;
+                idle_px[off] > 180 && idle_px[off + 3] > 180
+            }),
+            "expected bright 3D snowcap crest along top edge of Idle pill"
+        );
     }
 }

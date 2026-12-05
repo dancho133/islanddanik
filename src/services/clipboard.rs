@@ -1,10 +1,12 @@
-use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND};
+use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
 use windows::Win32::Graphics::Gdi::{BI_RGB, BITMAPINFOHEADER};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData, GetClipboardFormatNameW,
     OpenClipboard, SetClipboardData,
 };
-use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock};
+use windows::Win32::System::Memory::{
+    GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
+};
 
 pub const MAX_CLIP_HISTORY: usize = 12;
 const CF_UNICODETEXT_ID: u32 = 13;
@@ -31,10 +33,11 @@ impl ClipboardHistory {
         if raw.trim().is_empty() {
             return false;
         }
-        if self.entries.first().is_some_and(|e| e.text == raw) {
+        let stored_text: String = raw.chars().take(16_384).collect();
+        if self.entries.first().is_some_and(|e| e.text == stored_text) {
             return false;
         }
-        self.entries.retain(|e| e.text != raw);
+        self.entries.retain(|e| e.text != stored_text);
         let collapsed: String = raw.split_whitespace().collect::<Vec<_>>().join(" ");
         let preview: String = collapsed.chars().take(60).collect();
         let preview = if collapsed.chars().count() > 60 {
@@ -46,7 +49,7 @@ impl ClipboardHistory {
         self.entries.insert(
             0,
             ClipEntry {
-                text: raw.chars().take(16_384).collect(),
+                text: stored_text,
                 preview,
                 char_count,
             },
@@ -62,11 +65,24 @@ impl ClipboardHistory {
     }
 }
 
+pub fn is_can_include_format(name: &str) -> bool {
+    name.to_ascii_lowercase().contains("canincludeinclipboardhistory")
+}
+
 pub fn should_ignore_format_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     lower.contains("excludeclipboardcontentfrommonitorprocessing")
         || lower.contains("clipboard viewer ignore")
-        || lower.contains("canincludeinclipboardhistory")
+}
+
+pub fn is_clipboard_history_marker_excluded(dword_bytes: Option<&[u8]>) -> bool {
+    let Some(bytes) = dword_bytes else {
+        return false;
+    };
+    if bytes.len() < 4 {
+        return false;
+    }
+    u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) == 0
 }
 
 struct ClipboardGuard;
@@ -88,6 +104,7 @@ pub fn read_clipboard_text_if_allowed(owner: HWND) -> Option<String> {
 
         let mut fmt = EnumClipboardFormats(0);
         let mut has_unicode = false;
+        let mut can_include_fmt: Option<u32> = None;
         let mut name_buf = [0u16; 128];
         while fmt != 0 {
             if fmt == CF_UNICODETEXT_ID {
@@ -100,12 +117,31 @@ pub fn read_clipboard_text_if_allowed(owner: HWND) -> Option<String> {
                     if should_ignore_format_name(&name) {
                         return None;
                     }
+                    if is_can_include_format(&name) {
+                        can_include_fmt = Some(fmt);
+                    }
                 }
             }
             fmt = EnumClipboardFormats(fmt);
         }
         if !has_unicode {
             return None;
+        }
+        if let Some(ci_fmt) = can_include_fmt
+            && let Ok(h_ci) = GetClipboardData(ci_fmt)
+        {
+            let hg_ci = HGLOBAL(h_ci.0);
+            if GlobalSize(hg_ci) >= 4 {
+                let ptr = GlobalLock(hg_ci) as *const u8;
+                if !ptr.is_null() {
+                    let bytes = std::slice::from_raw_parts(ptr, 4);
+                    let excluded = is_clipboard_history_marker_excluded(Some(bytes));
+                    let _ = GlobalUnlock(hg_ci);
+                    if excluded {
+                        return None;
+                    }
+                }
+            }
         }
 
         let h = GetClipboardData(CF_UNICODETEXT_ID).ok()?;
@@ -135,7 +171,9 @@ pub fn read_clipboard_text_if_allowed(owner: HWND) -> Option<String> {
 pub fn write_clipboard_text(owner: HWND, text: &str) -> bool {
     let mut wide: Vec<u16> = text.encode_utf16().collect();
     wide.push(0);
-    let byte_len = wide.len() * 2;
+    let Some(byte_len) = wide.len().checked_mul(2) else {
+        return false;
+    };
     unsafe {
         if OpenClipboard(Some(owner)).is_err() {
             return false;
@@ -149,31 +187,55 @@ pub fn write_clipboard_text(owner: HWND, text: &str) -> bool {
         };
         let ptr = GlobalLock(hmem) as *mut u16;
         if ptr.is_null() {
+            let _ = GlobalFree(Some(hmem));
             return false;
         }
         std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
         let _ = GlobalUnlock(hmem);
-        SetClipboardData(CF_UNICODETEXT_ID, Some(HANDLE(hmem.0))).is_ok()
+        if SetClipboardData(CF_UNICODETEXT_ID, Some(HANDLE(hmem.0))).is_err() {
+            let _ = GlobalFree(Some(hmem));
+            return false;
+        }
+        true
     }
 }
 
 /// Copies an opaque top-down BGRA pixel buffer to the Windows clipboard as `CF_DIB`.
 pub fn write_clipboard_bgra_dib(owner: HWND, bgra: &[u8], width: u32, height: u32) -> bool {
-    if width == 0 || height == 0 || bgra.len() < (width as usize * height as usize * 4) {
+    if width == 0 || height == 0 {
         return false;
     }
+    let Some(row_bytes) = (width as usize).checked_mul(4) else {
+        return false;
+    };
+    let Some(img_bytes) = row_bytes.checked_mul(height as usize) else {
+        return false;
+    };
+    if bgra.len() < img_bytes {
+        return false;
+    }
+    let Ok(bi_width) = i32::try_from(width) else {
+        return false;
+    };
+    let Ok(bi_height_pos) = i32::try_from(height) else {
+        return false;
+    };
+    let Ok(bi_size_image) = u32::try_from(img_bytes) else {
+        return false;
+    };
     let hdr_size = std::mem::size_of::<BITMAPINFOHEADER>();
-    let row_bytes = width as usize * 4;
-    let total_bytes = hdr_size + row_bytes * height as usize;
+    let Some(total_bytes) = hdr_size.checked_add(img_bytes) else {
+        return false;
+    };
 
     let bmi = BITMAPINFOHEADER {
         biSize: hdr_size as u32,
-        biWidth: width as i32,
-        biHeight: -(height as i32),
+        biWidth: bi_width,
+        biHeight: -bi_height_pos,
         biPlanes: 1,
         biBitCount: 32,
         biCompression: BI_RGB.0,
-        biSizeImage: (row_bytes * height as usize) as u32,
+        biSizeImage: bi_size_image,
         ..Default::default()
     };
 
@@ -190,12 +252,17 @@ pub fn write_clipboard_bgra_dib(owner: HWND, bgra: &[u8], width: u32, height: u3
         };
         let dst = GlobalLock(hmem) as *mut u8;
         if dst.is_null() {
+            let _ = GlobalFree(Some(hmem));
             return false;
         }
         std::ptr::copy_nonoverlapping(&bmi as *const BITMAPINFOHEADER as *const u8, dst, hdr_size);
-        std::ptr::copy_nonoverlapping(bgra.as_ptr(), dst.add(hdr_size), row_bytes * height as usize);
+        std::ptr::copy_nonoverlapping(bgra.as_ptr(), dst.add(hdr_size), img_bytes);
         let _ = GlobalUnlock(hmem);
-        SetClipboardData(CF_DIB_ID, Some(HANDLE(hmem.0))).is_ok()
+        if SetClipboardData(CF_DIB_ID, Some(HANDLE(hmem.0))).is_err() {
+            let _ = GlobalFree(Some(hmem));
+            return false;
+        }
+        true
     }
 }
 
@@ -207,7 +274,10 @@ mod tests {
     fn filters_secret_clipboard_formats() {
         assert!(should_ignore_format_name("ExcludeClipboardContentFromMonitorProcessing"));
         assert!(should_ignore_format_name("Clipboard Viewer Ignore"));
-        assert!(should_ignore_format_name("CanIncludeInClipboardHistory"));
+        assert!(!should_ignore_format_name("CanIncludeInClipboardHistory"));
+        assert!(is_can_include_format("CanIncludeInClipboardHistory"));
+        assert!(is_clipboard_history_marker_excluded(Some(&0u32.to_le_bytes())));
+        assert!(!is_clipboard_history_marker_excluded(Some(&1u32.to_le_bytes())));
         assert!(!should_ignore_format_name("CF_UNICODETEXT"));
     }
 
@@ -228,5 +298,18 @@ mod tests {
         assert!(hist.push_text(&format!("clip item 10 — {}", "x".repeat(80))));
         assert_eq!(hist.entries().len(), MAX_CLIP_HISTORY);
         assert!(hist.entries()[0].text.starts_with("clip item 10"));
+    }
+
+    #[test]
+    fn clipboard_history_dedups_texts_exceeding_16k_chars() {
+        let mut hist = ClipboardHistory::default();
+        let big = "a".repeat(16_400);
+        assert!(hist.push_text(&big));
+        assert!(!hist.push_text(&big), "exact >16K repeat on top must dedup");
+        assert!(hist.push_text("middle"));
+        assert!(hist.push_text(&big), "moving existing >16K entry to front returns true");
+        assert_eq!(hist.entries().len(), 2, ">16K entry must not duplicate");
+        assert_eq!(hist.entries()[0].text.chars().count(), 16_384);
+        assert_eq!(hist.entries()[0].char_count, 16_400);
     }
 }

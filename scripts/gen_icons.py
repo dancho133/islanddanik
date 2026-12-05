@@ -24,6 +24,9 @@ ICON_MAP = [
     ("Shelf", "shelf.svg"),
     ("Pin", "pin.svg"),
     ("Waveform", "waveform.svg"),
+    ("Snowflake", "snowflake.svg"),
+    ("Palette", "palette.svg"),
+    ("CalendarPlus", "calendar_plus.svg"),
 ]
 
 
@@ -31,6 +34,13 @@ def fmt_opt_f32(val: float | None) -> str:
     if val is None:
         return "None"
     return f"Some({val:.4f}_f32)"
+
+
+def attr_any(a: dict[str, str], *keys: str, default: str) -> str:
+    for key in keys:
+        if key in a:
+            return a[key]
+    return default
 
 
 def parse_svg_file(path: Path) -> list[str]:
@@ -48,20 +58,23 @@ def parse_svg_file(path: Path) -> list[str]:
         if fill_attr == "none":
             fill_op = None
         elif fill_attr == "currentColor":
-            fill_op = float(a.get("fillOpacity", "1.0"))
+            fill_op = float(attr_any(a, "fill-opacity", "fillOpacity", default="1.0"))
         elif fill_attr is None and root_has_fill:
-            fill_op = float(a.get("fillOpacity", "1.0"))
+            fill_op = float(attr_any(a, "fill-opacity", "fillOpacity", default="1.0"))
         else:
             fill_op = None
 
         stroke_attr = a.get("stroke")
         if stroke_attr == "currentColor":
-            stroke_op = float(a.get("strokeOpacity", "1.0"))
+            stroke_op = float(attr_any(a, "stroke-opacity", "strokeOpacity", default="1.0"))
         else:
             stroke_op = None
 
-        stroke_w = float(a.get("strokeWidth", "0.0"))
-        round_cap = a.get("strokeLinecap") == "round" or a.get("strokeLinejoin") == "round"
+        stroke_w = float(attr_any(a, "stroke-width", "strokeWidth", default="0.0"))
+        round_cap = (
+            attr_any(a, "stroke-linecap", "strokeLinecap", default="") == "round"
+            or attr_any(a, "stroke-linejoin", "strokeLinejoin", default="") == "round"
+        )
 
         if tag == "path":
             d = a["d"].replace('"', '\\"')

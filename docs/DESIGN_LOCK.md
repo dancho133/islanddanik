@@ -1,32 +1,22 @@
-# DESIGN LOCK — Light Island v2.1.0 (Monochrome Smoked Graphite)
+# DESIGN LOCK — Light Island v2.2.1 (Pure Obsidian & 3D Winter Edition)
 
-This specification defines the authoritative visual tokens, layout geometry, typography, and monochrome icon assets implemented across `src/ui/` and `assets/icons/svg/`.
+This specification defines the authoritative visual tokens, layout geometry, typography, and vector assets implemented across `src/ui/` and `assets/`.
 
-## 1. Surface & Palette Tokens
+## 1. Surface, Theme & Palette Tokens
 
 * **Host Surface Window:** `HOST_W_DIP = 584.0`, `HOST_H_DIP = 360.0` (transparent host margins around active pill + shadow).
 * **Primary Expanded Shell:** `552 x 328 DIP`, corner radius `36 DIP` (`EXPANDED_W_DIP = 552.0`, `EXPANDED_H_DIP = 328.0`, `EXPANDED_R_DIP = 36.0`).
-* **Collapsed Idle Pill:** Optical clock pill without status dots (`#1E2025 -> #131418 @ 94.5%`).
-* **Chassis Gradient:** Top `#1E2025` to Bottom `#131418` at `94.5%` opacity with subtle Bayer dithering (zero flat `#000000` solid fills).
-* **Specular Rim & Halo:** Delicate silver top edge reflection + outer perimeter hairline; active drag-snap displays a double silver-white halo and directional dock reticle.
-* **Prohibited Colors:** Zero legacy green dots/accents and zero saturated blue UI chrome; active monochrome indicators use crisp silver-white (`#E8EAEE`–`#F4F6FA`) paired with dark ink (`#121317`), maintaining `>= 4.5:1` WCAG AA contrast for secondary metadata and completed tasks.
+* **Pure Obsidian Glass Fill (`ThemeStyle::Obsidian`, default):** Deep matte/glossy obsidian black `#040406`–`#070709` at `94.5%` opacity (`alpha = 241`) with Bayer dithering and a delicate silver-white hairline contour (macOS Notch / Alcove style, zero flat `#000000` solid 255-alpha fills and zero default RGB perimeter glare).
+* **Optional Ambient Themes:** `Frost` (icy silver shimmer), `Aurora`, `Prism`.
+* **Borderless Frosted Glass Controls:** Cards, Quick Launch tiles, Settings panels, and the Now Playing macOS Control Center dock use borderless dark frosted glass (`fill_glass_surface_fast`) with top-to-bottom luminance gradients and delicate top specular catchlights (zero `1px` gray wireframe borders).
+* **Volumetric 3D Winter Snow:** Zero-allocation procedural 3D snowcap/snowy ridge along the top edge of the Dynamic Island with ambient shadow + 24 deterministic 3D-shaded parallax snowflakes (`SNOW_SEEDS`) falling from above onto the snowcap and around the outer perimeter edges (zero interior 1px text noise, strictly bounded within `dirty_bounds_for_layout`).
 
-## 2. Variable Typography (`src/ui/fonts.rs`)
+## 2. Variable Typography (`src/ui/fonts.rs` & `assets/fonts/`)
 
-* **Default Preset (`FontPreset::SegoeVariable`):** `"Segoe UI Variable"` (or `"Segoe UI Variable Display"` under legacy GDI grouping) with variable weight (`400`/`500`/`600`/`700`), optical size axis (`opsz`), tabular figures (`tnum`), and `-0.025em` tracking on display clocks.
-* **Optional Presets:** Embedded `Inter` (`Regular`/`Medium`/`SemiBold`) and `Cascadia Mono`.
-* **Clock Scale:** Collapsed Idle pill renders at `15.5 DIP` (`14.0 DIP` with `:ss`), optically centered; Home hero clock renders at `38.0 DIP` with optional `13.5 DIP` `:ss`.
-* **Ellipsis Trimming:** DirectWrite `DrawInlineObject` forwards ellipsis inline objects so long track titles and To-Do labels cleanly truncate with `...`.
+* **Split Typography Presets:** `clock_font_preset` defaults to **Manrope** (`75 KB`, large optical clocks & Focus timer readout) and `font_preset` defaults to **Onest** (`99 KB`, Cyrillic UI text, labels, tasks, and titles).
+* **Bundled Open-Source Variable & Static Presets:** `Manrope` (`75 KB`), `Onest` (`99 KB`), `Golos Text` (`124 KB`), `Geologica` (`111 KB`), `Rubik` (`111 KB`), `JetBrains Mono` (`105 KB`), `Inter` (`Regular`/`Medium`/`SemiBold`), plus `Segoe Variable` and `Cascadia Mono`, exposed in side-by-side 3x3 Settings selectors with explicit DirectWrite `wght` axis handling.
+* **Clock & Workspace Scale:** Idle pill clock `15.5 DIP` (`13.8 DIP` with `:ss`); Home hero clock `36.5 DIP` (`33.5 DIP` with `:ss`); Now Playing grouped Control Center dock enlarged to `48 DIP` utility capsules / `52 DIP` transport CTA.
 
-## 3. Equalizer Modes (`EqColorMode`)
+## 3. Vector Iconography (`assets/icons/svg/` -> `src/ui/icons_data.rs`)
 
-* `Silver` (**default**): Pure monochrome pearl-silver gradient matched to the graphite chassis.
-* `Adaptive`: Dynamic dual-tone gradient extracted from active SMTC album artwork.
-* `Rgb`: Animated multi-hue spectrum driven by live WASAPI Loopback frequency bands.
-
-## 4. Vector Iconography (`assets/icons/svg/` -> `src/ui/icons_data.rs`)
-
-All 45 icons (`IconId::ALL`) are authored as clean `24x24` dual-layer monochrome SVG assets in `assets/icons/svg/`, compiled into static Rust primitives via `scripts/gen_icons.py`, including:
-
-* **Quick Launch Keycaps:** `everything.svg`, `google.svg`, `gemini.svg`, `chatgpt.svg`, `whatsapp.svg` (mapped to `zapfast`), `spotify.svg` (mapped to `spotifast`), `taskmgr.svg`, `screenshot.svg` (monochrome camera viewfinder).
-* **System & Navigation:** `play`, `pause`, `prev`, `next`, `volume3`, `volume_mute`, `speaker_base`, `speaker_wave1..3`, `airpods`, `headphones`, `mouse`, `keyboard`, `gamepad`, `display`, `sliders`, `shelf`, `pin`, `waveform`, `timer`, `stopwatch`, `chevron_up`, `close`, `home`, `notes`, `clipboard`, `lock`, `unlock`, `calendar`, `chevron_left`, `chevron_right`, `apps`, `plus`, `check`, `dismiss`, `bell`.
+All `48` icons (`IconId::ALL`) are `24x24` vector shapes compiled into static Rust primitives via `scripts/gen_icons.py`, including the dimensional two-tone Apple AirPods Pro silhouette (`airpods.svg` with pearl housing, silicone ear-tip contour, dark acoustic speaker grille cutouts, and zero wire stroke), studio `headphones.svg`, `snowflake.svg`, `palette.svg`, `calendar_plus.svg`, and the `Quick Launch` keycap emblems.

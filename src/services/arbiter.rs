@@ -36,6 +36,7 @@ pub struct SpringScalar {
 
 impl SpringScalar {
     pub fn new(initial: f32) -> Self {
+        let initial = if initial.is_finite() { initial } else { 0.0 };
         Self {
             value: initial,
             velocity: 0.0,
@@ -44,7 +45,9 @@ impl SpringScalar {
     }
 
     pub fn set_target(&mut self, target: f32) {
-        self.target = target;
+        if target.is_finite() {
+            self.target = target;
+        }
     }
 
     pub fn is_animating(&self) -> bool {
@@ -52,6 +55,9 @@ impl SpringScalar {
     }
 
     pub fn is_animating_eps(&self, val_eps: f32, vel_eps: f32) -> bool {
+        if !self.value.is_finite() || !self.velocity.is_finite() || !self.target.is_finite() {
+            return false;
+        }
         (self.target - self.value).abs() > val_eps || self.velocity.abs() > vel_eps
     }
 
@@ -72,12 +78,27 @@ impl SpringScalar {
         val_eps: f32,
         vel_eps: f32,
     ) -> bool {
+        if !self.target.is_finite() {
+            self.target = 0.0;
+        }
+        if !self.value.is_finite() || !self.velocity.is_finite() {
+            self.value = self.target;
+            self.velocity = 0.0;
+            return false;
+        }
         if !self.is_animating_eps(val_eps, vel_eps) {
             self.value = self.target;
             self.velocity = 0.0;
             return false;
         }
-        let dt_total = dt_secs.clamp(0.0, 0.05);
+        let dt_total = if dt_secs.is_finite() {
+            dt_secs.clamp(0.0, 0.05)
+        } else {
+            0.0
+        };
+        if dt_total <= 0.0 {
+            return false;
+        }
         let damping = zeta * 2.0 * omega;
         let stiffness = omega * omega;
         let substeps = ((dt_total / 0.0035).ceil() as usize).clamp(1, 16);
@@ -197,6 +218,7 @@ impl Arbiter {
     }
 
     pub fn on_notification_event(&mut self, now_ms: u64) {
+        self.hover_since_ms = None;
         self.notification_until_ms = Some(now_ms.saturating_add(NOTIFICATION_HUD_MS));
     }
 
@@ -280,7 +302,9 @@ impl Arbiter {
     }
 
     pub fn on_pointer_enter(&mut self, now_ms: u64) {
-        if !self.expanded && !self.user_hidden && !self.game_hidden {
+        let notif_active = self.notification_until_ms.is_some_and(|u| now_ms < u);
+        let vol_active = self.volume_hud_until_ms.is_some_and(|u| now_ms < u);
+        if !self.expanded && !self.user_hidden && !self.game_hidden && !notif_active && !vol_active {
             self.hover_since_ms.get_or_insert(now_ms);
         }
     }
@@ -350,8 +374,17 @@ impl Arbiter {
         let vol_hud_active = self
             .volume_hud_until_ms
             .is_some_and(|until| now_ms < until);
+        let notif_active = self
+            .notification_until_ms
+            .is_some_and(|until| now_ms < until);
+        if self.user_hidden || self.game_hidden || vol_hud_active || notif_active {
+            self.hover_since_ms = None;
+        }
         if !self.expanded
+            && !self.user_hidden
+            && !self.game_hidden
             && !vol_hud_active
+            && !notif_active
             && let Some(enter_ms) = self.hover_since_ms
             && now_ms.saturating_sub(enter_ms) >= HOVER_DWELL_MS
         {
@@ -610,5 +643,28 @@ mod tests {
             "screen_x must converge smoothly to target: {}",
             arb.screen_x.value
         );
+    }
+
+    #[test]
+    fn spring_scalar_guards_against_nan_inf_and_zero_dt() {
+        let s_nan = SpringScalar::new(f32::NAN);
+        assert_eq!(s_nan.value, 0.0);
+        assert_eq!(s_nan.target, 0.0);
+
+        let mut s = SpringScalar::new(10.0);
+        s.set_target(f32::INFINITY);
+        assert_eq!(s.target, 10.0);
+        s.set_target(20.0);
+        s.step_tuned(f32::NAN, 21.5, 0.86, 0.08, 0.3);
+        s.step_tuned(0.0, 21.5, 0.86, 0.08, 0.3);
+        s.step_tuned(-0.016, 21.5, 0.86, 0.08, 0.3);
+        assert!(s.value.is_finite() && s.velocity.is_finite());
+        assert_eq!(s.value, 10.0);
+
+        s.value = f32::NAN;
+        s.velocity = f32::INFINITY;
+        assert!(!s.is_animating_eps(0.01, 0.01));
+        s.step_tuned(1.0 / 60.0, 21.5, 0.86, 0.08, 0.3);
+        assert!(s.value.is_finite() && s.velocity.is_finite());
     }
 }

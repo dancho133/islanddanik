@@ -1,5 +1,8 @@
 use crate::platform::{WM_APP_SHELF_DRAG_OVER, WM_APP_SHELF_DROP};
+use std::ffi::OsString;
+use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use windows::Win32::Foundation::{HWND, LPARAM, POINTL, WPARAM};
 use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, IDataObject, TYMED_HGLOBAL};
@@ -55,11 +58,11 @@ impl FileShelf {
             let Ok(meta) = std::fs::metadata(&path) else {
                 continue;
             };
-            let norm = path.to_string_lossy().to_ascii_lowercase();
+            let norm = path.to_string_lossy().to_lowercase();
             if self
                 .items
                 .iter()
-                .any(|existing| existing.path.to_string_lossy().to_ascii_lowercase() == norm)
+                .any(|existing| existing.path.to_string_lossy().to_lowercase() == norm)
             {
                 continue;
             }
@@ -118,8 +121,39 @@ pub fn format_file_size(bytes: u64) -> String {
     }
 }
 
-/// Opens a shelved file or folder with the default Windows Shell verb.
+fn is_untrusted_or_executable_shelf_path(path: &Path) -> bool {
+    let raw = path.to_string_lossy();
+    if raw.starts_with(r"\\") || raw.starts_with("//") {
+        return true;
+    }
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "exe" | "bat" | "cmd" | "com" | "msi" | "msix" | "ps1" | "psm1"
+            | "vbs" | "vbe" | "js" | "jse" | "wsf" | "wsh" | "scr" | "pif"
+            | "hta" | "lnk" | "cpl" | "reg" | "jar" | "dll"
+    )
+}
+
+/// Opens a safe shelved file/folder with Shell `open`, or reveals executables/UNC paths in Explorer.
 pub fn open_shelf_item(path: &Path) {
+    if is_untrusted_or_executable_shelf_path(path) {
+        let escaped = path.to_string_lossy().replace('"', "");
+        let params = HSTRING::from(format!("/select,\"{}\"", escaped));
+        unsafe {
+            let _ = ShellExecuteW(
+                Some(HWND::default()),
+                w!("open"),
+                w!("explorer.exe"),
+                &params,
+                None,
+                SW_SHOWNORMAL,
+            );
+        }
+        return;
+    }
     let wide = HSTRING::from(path.as_os_str());
     unsafe {
         let _ = ShellExecuteW(
@@ -185,18 +219,19 @@ fn hdrop_format() -> FORMATETC {
     }
 }
 
-/// Extracts all file/folder paths from a Win32 `HDROP` handle safely.
+/// Extracts file/folder paths from a Win32 `HDROP` handle safely with a bounded cap.
 pub fn extract_paths_from_hdrop(hdrop: HDROP) -> Vec<PathBuf> {
     unsafe {
         let count = DragQueryFileW(hdrop, u32::MAX, None);
-        let mut paths = Vec::with_capacity((count as usize).min(MAX_SHELF_ITEMS));
-        for i in 0..count {
-            let needed = DragQueryFileW(hdrop, i, None);
+        let capped = (count as usize).min(MAX_SHELF_ITEMS * 4);
+        let mut paths = Vec::with_capacity(capped.min(MAX_SHELF_ITEMS));
+        for i in 0..capped {
+            let needed = DragQueryFileW(hdrop, i as u32, None);
             if needed > 0 && needed < 32768 {
                 let mut buf = vec![0u16; (needed + 1) as usize];
-                let written = DragQueryFileW(hdrop, i, Some(&mut buf));
+                let written = DragQueryFileW(hdrop, i as u32, Some(&mut buf));
                 if written > 0 {
-                    paths.push(PathBuf::from(String::from_utf16_lossy(
+                    paths.push(PathBuf::from(OsString::from_wide(
                         &buf[..written as usize],
                     )));
                 }
@@ -210,6 +245,7 @@ pub fn extract_paths_from_hdrop(hdrop: HDROP) -> Vec<PathBuf> {
 struct ShelfDropTarget {
     hwnd_raw: isize,
     pending_paths: Arc<Mutex<Vec<PathBuf>>>,
+    drag_has_hdrop: AtomicBool,
 }
 
 impl ShelfDropTarget {
@@ -219,6 +255,18 @@ impl ShelfDropTarget {
         };
         let fmt = hdrop_format();
         unsafe { obj.QueryGetData(&fmt).is_ok() }
+    }
+
+    fn allowed_copy_effect(pdweffect: *mut DROPEFFECT) -> DROPEFFECT {
+        if pdweffect.is_null() {
+            return DROPEFFECT_COPY;
+        }
+        let allowed = unsafe { *pdweffect };
+        if (allowed.0 & DROPEFFECT_COPY.0) != 0 {
+            DROPEFFECT_COPY
+        } else {
+            DROPEFFECT_NONE
+        }
     }
 }
 
@@ -230,13 +278,20 @@ impl IDropTarget_Impl for ShelfDropTarget_Impl {
         _pt: &POINTL,
         pdweffect: *mut DROPEFFECT,
     ) -> windows::core::Result<()> {
-        let ok = ShelfDropTarget::has_hdrop(&pdataobj);
+        let has_hdrop = ShelfDropTarget::has_hdrop(&pdataobj);
+        let effect = if has_hdrop {
+            ShelfDropTarget::allowed_copy_effect(pdweffect)
+        } else {
+            DROPEFFECT_NONE
+        };
+        let accepted = effect != DROPEFFECT_NONE;
+        self.drag_has_hdrop.store(accepted, Ordering::Relaxed);
         if !pdweffect.is_null() {
             unsafe {
-                *pdweffect = if ok { DROPEFFECT_COPY } else { DROPEFFECT_NONE };
+                *pdweffect = effect;
             }
         }
-        if ok && self.hwnd_raw != 0 {
+        if accepted && self.hwnd_raw != 0 {
             unsafe {
                 let _ = PostMessageW(
                     Some(HWND(self.hwnd_raw as *mut _)),
@@ -255,15 +310,22 @@ impl IDropTarget_Impl for ShelfDropTarget_Impl {
         _pt: &POINTL,
         pdweffect: *mut DROPEFFECT,
     ) -> windows::core::Result<()> {
+        let accepted = self.drag_has_hdrop.load(Ordering::Relaxed);
         if !pdweffect.is_null() {
+            let effect = if accepted {
+                ShelfDropTarget::allowed_copy_effect(pdweffect)
+            } else {
+                DROPEFFECT_NONE
+            };
             unsafe {
-                *pdweffect = DROPEFFECT_COPY;
+                *pdweffect = effect;
             }
         }
         Ok(())
     }
 
     fn DragLeave(&self) -> windows::core::Result<()> {
+        self.drag_has_hdrop.store(false, Ordering::Relaxed);
         if self.hwnd_raw != 0 {
             unsafe {
                 let _ = PostMessageW(
@@ -284,8 +346,12 @@ impl IDropTarget_Impl for ShelfDropTarget_Impl {
         _pt: &POINTL,
         pdweffect: *mut DROPEFFECT,
     ) -> windows::core::Result<()> {
+        self.drag_has_hdrop.store(false, Ordering::Relaxed);
+        let copy_allowed = ShelfDropTarget::allowed_copy_effect(pdweffect);
         let mut dropped = Vec::new();
-        if let Some(obj) = pdataobj.as_ref() {
+        if copy_allowed != DROPEFFECT_NONE
+            && let Some(obj) = pdataobj.as_ref()
+        {
             let fmt = hdrop_format();
             if let Ok(mut med) = unsafe { obj.GetData(&fmt) } {
                 if (med.tymed & (TYMED_HGLOBAL.0 as u32)) != 0 {
@@ -304,7 +370,7 @@ impl IDropTarget_Impl for ShelfDropTarget_Impl {
                 *pdweffect = if dropped.is_empty() {
                     DROPEFFECT_NONE
                 } else {
-                    DROPEFFECT_COPY
+                    copy_allowed
                 };
             }
         }
@@ -340,6 +406,7 @@ impl ShelfDropGuard {
         let target: IDropTarget = ShelfDropTarget {
             hwnd_raw: hwnd.0 as isize,
             pending_paths: Arc::clone(&pending_paths),
+            drag_has_hdrop: AtomicBool::new(false),
         }
         .into();
         let registered = unsafe { RegisterDragDrop(hwnd, &target) }.is_ok();

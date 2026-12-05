@@ -4,7 +4,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// Current settings schema version.
-pub const CONFIG_SCHEMA_VERSION: u32 = 3;
+pub const CONFIG_SCHEMA_VERSION: u32 = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
 #[serde(tag = "mode", rename_all = "snake_case")]
@@ -22,6 +22,23 @@ pub enum DockPosition {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
+pub enum ThemeStyle {
+    #[default]
+    Obsidian,
+    Frost,
+    Aurora,
+    Prism,
+}
+
+impl ThemeStyle {
+    /// True when the shell border/surface shimmers gently over time.
+    pub fn is_animated(self) -> bool {
+        !matches!(self, ThemeStyle::Obsidian)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
 pub enum EqColorMode {
     #[default]
     Silver,
@@ -33,9 +50,57 @@ pub enum EqColorMode {
 #[serde(rename_all = "snake_case")]
 pub enum FontPreset {
     #[default]
-    SegoeVariable,
+    Onest,
+    Manrope,
+    GolosText,
+    Geologica,
+    Rubik,
+    JetBrainsMono,
     Inter,
+    SegoeVariable,
     CascadiaMono,
+}
+
+impl FontPreset {
+    pub const ALL: &'static [FontPreset] = &[
+        FontPreset::Manrope,
+        FontPreset::Onest,
+        FontPreset::GolosText,
+        FontPreset::Geologica,
+        FontPreset::Rubik,
+        FontPreset::JetBrainsMono,
+        FontPreset::Inter,
+        FontPreset::SegoeVariable,
+        FontPreset::CascadiaMono,
+    ];
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            FontPreset::Onest => "Onest",
+            FontPreset::Manrope => "Manrope",
+            FontPreset::GolosText => "Golos Text",
+            FontPreset::Geologica => "Geologica",
+            FontPreset::Rubik => "Rubik",
+            FontPreset::JetBrainsMono => "JetBrains Mono",
+            FontPreset::Inter => "Inter",
+            FontPreset::SegoeVariable => "Segoe Variable",
+            FontPreset::CascadiaMono => "Cascadia Mono",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            FontPreset::Onest => "Onest",
+            FontPreset::Manrope => "Manrope",
+            FontPreset::GolosText => "Golos Text",
+            FontPreset::Geologica => "Geologica",
+            FontPreset::Rubik => "Rubik",
+            FontPreset::JetBrainsMono => "JB Mono",
+            FontPreset::Inter => "Inter",
+            FontPreset::SegoeVariable => "Segoe Var",
+            FontPreset::CascadiaMono => "Cascadia",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,6 +137,9 @@ pub struct AppConfig {
     pub focus_minutes: u32,
     pub eq_color_mode: EqColorMode,
     pub font_preset: FontPreset,
+    pub clock_font_preset: FontPreset,
+    pub theme_style: ThemeStyle,
+    pub snowfall_enabled: bool,
     pub shelf_paths: Vec<String>,
     pub quick_apps: Vec<QuickAppEntry>,
 }
@@ -122,7 +190,7 @@ pub fn default_quick_apps() -> Vec<QuickAppEntry> {
             id: "gemini".into(),
             label: "Gemini".into(),
             kind: QuickAppKind::BraveUrl,
-            target: "https://gemini.google.com/u/1/app?pageId=none".into(),
+            target: "https://gemini.google.com/app".into(),
             args: Vec::new(),
         },
         QuickAppEntry {
@@ -150,7 +218,13 @@ pub fn default_quick_apps() -> Vec<QuickAppEntry> {
             id: "taskmgr".into(),
             label: "Task Mgr".into(),
             kind: QuickAppKind::Exe,
-            target: r"C:\Windows\System32\Taskmgr.exe".into(),
+            target: std::env::var_os("WINDIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+                .join("System32")
+                .join("Taskmgr.exe")
+                .to_string_lossy()
+                .into_owned(),
             args: Vec::new(),
         },
         QuickAppEntry {
@@ -176,7 +250,10 @@ impl Default for AppConfig {
             user_hidden: false,
             focus_minutes: 25,
             eq_color_mode: EqColorMode::Silver,
-            font_preset: FontPreset::SegoeVariable,
+            font_preset: FontPreset::Onest,
+            clock_font_preset: FontPreset::Manrope,
+            theme_style: ThemeStyle::Obsidian,
+            snowfall_enabled: true,
             shelf_paths: Vec::new(),
             quick_apps: default_quick_apps(),
         }
@@ -200,9 +277,21 @@ pub fn legacy_app_data_dir() -> PathBuf {
         .join("IslandDanik")
 }
 
+fn raw_schema_version(path: &Path) -> Option<u32> {
+    let raw = fs::read_to_string(path).ok()?;
+    let trimmed = raw.trim_start_matches('\u{FEFF}');
+    let val: serde_json::Value = serde_json::from_str(trimmed).ok()?;
+    val.get("schema_version")?.as_u64().map(|v| v as u32)
+}
+
 pub fn load_config_with_migration(path: &Path, legacy_path: &Path) -> AppConfig {
     let mut cfg = if path.exists() {
-        load_config(path)
+        let prev_ver = raw_schema_version(path);
+        let loaded = load_config(path);
+        if prev_ver.is_some_and(|v| v < CONFIG_SCHEMA_VERSION) {
+            let _ = save_config(path, &loaded);
+        }
+        loaded
     } else if legacy_path.exists() {
         let mut migrated = load_config(legacy_path);
         migrated.schema_version = CONFIG_SCHEMA_VERSION;
@@ -235,16 +324,24 @@ pub fn load_config(path: &Path) -> AppConfig {
     let mut cfg: AppConfig = match serde_json::from_str(raw) {
         Ok(parsed) => parsed,
         Err(err) => {
+            let bak = path.with_extension("json.corrupt.bak");
+            let _ = fs::copy(path, &bak);
             crate::logging::log_line(
                 "WARN",
-                &format!("failed to parse config {:?}, using defaults: {}", path, err),
+                &format!("failed to parse config {:?} (backed up to {:?}), using defaults: {}", path, bak, err),
             );
             return AppConfig::default();
         }
     };
     if cfg.schema_version < CONFIG_SCHEMA_VERSION {
-        cfg.eq_color_mode = EqColorMode::Silver;
-        cfg.font_preset = FontPreset::SegoeVariable;
+        if cfg.schema_version < 3 {
+            cfg.eq_color_mode = EqColorMode::Silver;
+        }
+        cfg.font_preset = FontPreset::Onest;
+        cfg.clock_font_preset = FontPreset::Manrope;
+        cfg.theme_style = ThemeStyle::Obsidian;
+        cfg.snowfall_enabled = true;
+        cfg.user_hidden = false;
         cfg.schema_version = CONFIG_SCHEMA_VERSION;
     }
     cfg.focus_minutes = cfg.focus_minutes.clamp(1, 180);
@@ -320,6 +417,7 @@ mod tests {
         std::fs::write(&path, "{not-valid-json").unwrap();
         let loaded = load_config(&path);
         assert_eq!(loaded, AppConfig::default());
+        assert!(path.with_extension("json.corrupt.bak").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -345,8 +443,10 @@ mod tests {
         let dir = temp_test_dir("cfg_migrate");
         let new_path = dir.join("LightIsland").join("settings.json");
         let old_path = dir.join("IslandDanik").join("settings.json");
-        let mut old_cfg = AppConfig::default();
-        old_cfg.focus_minutes = 45;
+        let old_cfg = AppConfig {
+            focus_minutes: 45,
+            ..Default::default()
+        };
         save_config(&old_path, &old_cfg).unwrap();
 
         let loaded = load_config_with_migration(&new_path, &old_path);
@@ -378,7 +478,7 @@ mod tests {
 
     #[test]
     fn legacy_v2_config_and_font_preset_migrate_cleanly() {
-        let dir = temp_test_dir("cfg_v2_to_v3");
+        let dir = temp_test_dir("cfg_v2_to_v5");
         let path = dir.join("settings.json");
         std::fs::write(
             &path,
@@ -386,19 +486,47 @@ mod tests {
         )
         .unwrap();
         let cfg = load_config(&path);
-        assert_eq!(cfg.schema_version, 3);
+        assert_eq!(cfg.schema_version, 5);
         assert_eq!(cfg.eq_color_mode, EqColorMode::Silver);
-        assert_eq!(cfg.font_preset, FontPreset::SegoeVariable);
+        assert_eq!(cfg.font_preset, FontPreset::Onest);
+        assert_eq!(cfg.clock_font_preset, FontPreset::Manrope);
+        assert_eq!(cfg.theme_style, ThemeStyle::Obsidian);
+        assert!(cfg.snowfall_enabled);
+        assert!(!cfg.user_hidden);
         assert_eq!(cfg.monitor_device.as_deref(), Some("\\\\.\\DISPLAY2"));
         assert_eq!(cfg.dock_position, DockPosition::Left);
         assert_eq!(cfg.focus_minutes, 50);
 
+        // v4 config with Prism + hidden state upgrades cleanly to v5 defaults
+        let v4_path = dir.join("v4_settings.json");
+        std::fs::write(
+            &v4_path,
+            r#"{"schema_version":4,"user_hidden":true,"font_preset":"onest","theme_style":"prism","snowfall_enabled":true}"#,
+        )
+        .unwrap();
+        let legacy_dummy = dir.join("nonexistent_legacy.json");
+        let v4_migrated = load_config_with_migration(&v4_path, &legacy_dummy);
+        assert_eq!(v4_migrated.schema_version, 5);
+        assert!(!v4_migrated.user_hidden);
+        assert_eq!(v4_migrated.theme_style, ThemeStyle::Obsidian);
+        assert_eq!(v4_migrated.clock_font_preset, FontPreset::Manrope);
+        assert_eq!(v4_migrated.font_preset, FontPreset::Onest);
+        assert!(v4_migrated.snowfall_enabled);
+        // Verify upgraded config was persisted cleanly
+        assert_eq!(raw_schema_version(&v4_path), Some(5));
+
         let mut mod_cfg = cfg;
-        mod_cfg.font_preset = FontPreset::CascadiaMono;
+        mod_cfg.font_preset = FontPreset::GolosText;
+        mod_cfg.clock_font_preset = FontPreset::Geologica;
+        mod_cfg.theme_style = ThemeStyle::Aurora;
+        mod_cfg.snowfall_enabled = false;
         mod_cfg.eq_color_mode = EqColorMode::Rgb;
         save_config(&path, &mod_cfg).unwrap();
         let round = load_config(&path);
-        assert_eq!(round.font_preset, FontPreset::CascadiaMono);
+        assert_eq!(round.font_preset, FontPreset::GolosText);
+        assert_eq!(round.clock_font_preset, FontPreset::Geologica);
+        assert_eq!(round.theme_style, ThemeStyle::Aurora);
+        assert!(!round.snowfall_enabled);
         assert_eq!(round.eq_color_mode, EqColorMode::Rgb);
         let _ = std::fs::remove_dir_all(&dir);
     }
