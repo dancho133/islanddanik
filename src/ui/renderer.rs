@@ -367,7 +367,7 @@ pub fn expanded_hit_regions(
     let y0 = pill.top;
     let mut regions = Vec::new();
 
-    // Header Left: 6 Monochrome Tabs (28x26, gap 5 -> x0+20 .. x0+213)
+    // Header Left: 6 Monochrome Tabs (32x28, gap 4 -> x0+28 .. x0+240)
     for (i, t) in [
         IslandTab::Home,
         IslandTab::NowPlaying,
@@ -380,12 +380,12 @@ pub fn expanded_hit_regions(
     .enumerate()
     {
         regions.push(HitRegion {
-            rect: DipRect::from_xywh(x0 + 20.0 + (i as f32) * 33.0, y0 + 13.0, 28.0, 26.0),
+            rect: DipRect::from_xywh(x0 + 28.0 + (i as f32) * 36.0, y0 + 11.0, 32.0, 28.0),
             target: HitTarget::Tab(*t),
         });
     }
 
-    // Header Right: Screenshot, Display, Pin, Settings, Hide/Close (26x26, gap 5 -> x0+382 .. x0+532)
+    // Header Right: Screenshot, Display, Pin, Settings, Hide/Close (32x28, gap 4 -> x0+348 .. x0+524)
     for (i, tgt) in [
         HitTarget::ScreenshotTrigger,
         HitTarget::CycleMonitor,
@@ -397,7 +397,7 @@ pub fn expanded_hit_regions(
     .enumerate()
     {
         regions.push(HitRegion {
-            rect: DipRect::from_xywh(x0 + 382.0 + (i as f32) * 31.0, y0 + 13.0, 26.0, 26.0),
+            rect: DipRect::from_xywh(x0 + 348.0 + (i as f32) * 36.0, y0 + 11.0, 32.0, 28.0),
             target: *tgt,
         });
     }
@@ -551,7 +551,7 @@ pub fn expanded_hit_regions(
                 target: HitTarget::DismissMedia,
             });
             regions.push(HitRegion {
-                rect: DipRect::from_xywh(x0 + SEEK_X_DIP, y0 + 130.0, SEEK_W_DIP, 18.0),
+                rect: DipRect::from_xywh(x0 + SEEK_X_DIP, y0 + 129.0, SEEK_W_DIP, 24.0),
                 target: HitTarget::SeekBar,
             });
 
@@ -1886,21 +1886,16 @@ impl SnowSimState {
         let denom = (SNOW_BINS - 1) as f32;
         for i in 0..SNOW_BINS {
             let u = (i as f32) / denom;
-            let env = (std::f32::consts::PI * u).sin().max(0.0).powf(0.55);
-            let ripple = 0.88 + 0.12 * (u * 11.0 + 0.6).sin();
-            let h0 = 1.05 * env * ripple;
+            let env = (std::f32::consts::PI * u).sin().max(0.0).powf(0.62);
+            let ripple = 0.74 + 0.22 * (u * 9.5 + 0.5).sin() + 0.14 * (u * 21.0 + 1.4).cos();
+            let h0 = (1.12 * env * ripple).max(0.0);
             sim.height[i] = h0;
-            sim.drape[i] = h0 * 0.80;
+            sim.drape[i] = h0 * 0.82;
         }
 
         for i in 0..SNOW_PARTICLES {
-            let zone = if i < 24 {
-                0
-            } else if i < 30 {
-                1
-            } else {
-                2
-            };
+            // Strictly top-landing flakes directly onto the Dynamic Island — zero stray side-edge flakes.
+            let zone = 0u8;
             let depth = (i % 3) as u8;
             let r_base = match depth {
                 0 => 1.65,
@@ -1912,11 +1907,7 @@ impl SnowSimState {
                 1 => 0.80,
                 _ => 0.93,
             };
-            let u0 = if zone == 0 {
-                0.05 + 0.90 * ((i as f32 + 0.5) / 24.0)
-            } else {
-                0.15 + 0.72 * sim.next_f32()
-            };
+            let u0 = 0.08 + 0.84 * ((i as f32 + 0.5) / (SNOW_PARTICLES as f32));
             let y0 = if zone == 0 {
                 lerp(-7.6, -0.4, sim.next_f32())
             } else {
@@ -1990,7 +1981,7 @@ impl SnowSimState {
         let x_cap_r = rect.right - cap_pad_dip;
         let span_w_dip = (x_cap_r - x_cap_l).max(8.0);
         let compact_pill = h < 64.0;
-        let max_cap_dip = if compact_pill { 2.75 } else { 4.25 };
+        let max_cap_dip = if compact_pill { 3.75 } else { 4.35 };
         let frost_floor_dip = if compact_pill { 0.72 } else { 0.85 };
         let t_secs = ((now_ms % 600_000) as f32) * 0.001;
 
@@ -2039,7 +2030,7 @@ impl SnowSimState {
                 let x_dip = lerp(x_cap_l, x_cap_r, u);
                 let top_rel = (pill_top_y_dip(x_dip, rect, rad_dip) - rect.top) - self.height[bin];
                 let outward = if u < 0.5 { -1.0 } else { 1.0 };
-                let vx = self.wind_vel * 0.8 + outward * lerp(6.0, 18.0, self.next_f32());
+                let vx = self.wind_vel * 0.45 + outward * lerp(2.0, 7.5, self.next_f32());
                 let vy = -lerp(4.0, 13.0, self.next_f32()) * (0.5 + 0.5 * self.shake_energy);
                 let r_dip = lerp(1.3, 2.35, self.next_f32());
                 let max_age = lerp(0.45, 0.95, self.next_f32());
@@ -2057,10 +2048,10 @@ impl SnowSimState {
             if p.zone == 0 {
                 let flutter = (t_secs * p.sway_freq + p.phase).sin() * p.sway_amp * dt * 2.2;
                 let mut u_next = p.u + wind_u_per_sec * dt + flutter;
-                if u_next < 0.03 {
-                    u_next += 0.94;
-                } else if u_next > 0.97 {
-                    u_next -= 0.94;
+                if u_next < 0.07 {
+                    u_next += 0.86;
+                } else if u_next > 0.93 {
+                    u_next -= 0.86;
                 }
                 let y_next = p.y + p.speed * dt;
                 let x_dip = lerp(x_cap_l, x_cap_r, u_next);
@@ -2071,7 +2062,7 @@ impl SnowSimState {
                     self.deposit_snow(u_next, deposit, max_cap_dip);
                     self.total_landed = self.total_landed.saturating_add(1);
 
-                    let respawn_u = 0.04 + 0.92 * self.next_f32();
+                    let respawn_u = 0.08 + 0.84 * self.next_f32();
                     let respawn_y = -7.0 - 1.4 * self.next_f32();
                     self.particles[i].u = respawn_u;
                     self.particles[i].y = respawn_y;
@@ -4411,12 +4402,13 @@ impl RenderAssets {
         } else {
             frame.clock_hh_mm.to_string()
         };
+        let rubik_boost = if frame.clock_font_preset == FontPreset::Rubik { 1.0 } else { 0.0 };
         let font_sz = if !frame.idle_show_clock {
             13.5
         } else if frame.idle_show_seconds {
-            13.8
+            15.2 + rubik_boost
         } else {
-            15.5
+            17.5 + rubik_boost
         };
         let preset = if frame.idle_show_clock {
             frame.clock_font_preset
@@ -4811,7 +4803,7 @@ impl RenderAssets {
             (IslandTab::Notes, IconId::Notes),
         ];
         for (i, (tab, icon)) in tabs.iter().enumerate() {
-            let r = DipRect::from_xywh(pill.left + 20.0 + (i as f32) * 33.0, pill.top + 13.0, 28.0, 26.0);
+            let r = DipRect::from_xywh(pill.left + 28.0 + (i as f32) * 36.0, pill.top + 11.0, 32.0, 28.0);
             let active = *tab == frame.active_tab;
             let hovered = frame.hover_target == Some(HitTarget::Tab(*tab));
             if active || hovered {
@@ -4836,9 +4828,9 @@ impl RenderAssets {
             self.draw_icon_clipped(
                 pm,
                 *icon,
-                r.left + 6.0,
+                r.left + 7.0,
                 r.top + 5.0,
-                16.0,
+                18.0,
                 244,
                 246,
                 250,
@@ -4889,7 +4881,7 @@ impl RenderAssets {
             (HitTarget::HideOverlay, IconId::Close, false),
         ];
         for (i, (tgt, icon, active)) in right_btns.iter().enumerate() {
-            let r = DipRect::from_xywh(pill.left + 382.0 + (i as f32) * 31.0, pill.top + 13.0, 26.0, 26.0);
+            let r = DipRect::from_xywh(pill.left + 348.0 + (i as f32) * 36.0, pill.top + 11.0, 32.0, 28.0);
             let hovered = frame.hover_target == Some(*tgt);
             if *active {
                 self.draw_surface_card(pm, r, 10.0, hovered, true, false, alpha);
@@ -4901,7 +4893,7 @@ impl RenderAssets {
             } else {
                 (236, 238, 242, 0.80)
             };
-            self.draw_icon_clipped(pm, *icon, r.left + 5.0, r.top + 5.0, 16.0, ir, ig, ib, ia * alpha);
+            self.draw_icon_clipped(pm, *icon, r.left + 7.25, r.top + 5.25, 17.5, ir, ig, ib, ia * alpha);
         }
 
         self.fill_rr(
@@ -4919,10 +4911,11 @@ impl RenderAssets {
         let (x0, y0) = (pill.left, pill.top);
 
         // Top-Left Hero Optical Clock with balanced horizontal padding & clean weight
+        let rubik_boost = if frame.clock_font_preset == FontPreset::Rubik { 1.5 } else { 0.0 };
         let (hh_mm_x, hh_mm_w, clock_sz) = if frame.idle_show_seconds {
-            (x0 + 20.0, 106.0, 33.5)
+            (x0 + 18.0, 112.0, 37.0 + rubik_boost)
         } else {
-            (x0 + 20.0, 134.0, 36.5)
+            (x0 + 18.0, 140.0, 42.0 + rubik_boost)
         };
         self.draw_text_tracked_with_preset(
             pm,
@@ -5284,11 +5277,11 @@ impl RenderAssets {
         self.draw_text(
             pm,
             "Quick Launch",
-            DipRect::from_xywh(x0 + 280.0, y0 + 126.0, 180.0, 22.0),
+            DipRect::from_xywh(x0 + 280.0, y0 + 126.0, 254.0, 22.0),
             pill,
-            11.8,
+            12.0,
             FontRole::SemiBold,
-            AlignX::Leading,
+            AlignX::Center,
             true,
             190,
             196,
@@ -5533,19 +5526,19 @@ impl RenderAssets {
 
     fn render_expanded_media(&mut self, pm: &mut PixmapMut<'_>, pill: DipRect, frame: &RenderFrameData<'_>, alpha: f32) {
         let (x0, y0) = (pill.left, pill.top);
-        let art_rect = DipRect::from_xywh(x0 + 22.0, y0 + 52.0, 64.0, 64.0);
-        self.fill_rr(pm, art_rect, 14.0, 255, 255, 255, 0.08 * alpha);
+        let art_rect = DipRect::from_xywh(x0 + 22.0, y0 + 50.0, 74.0, 74.0);
+        self.fill_rr(pm, art_rect, 16.0, 255, 255, 255, 0.09 * alpha);
         if let Some((_, ref cov)) = self.cover_pixmap {
             let clip_mask = self.active_clip_mask(pm.width(), pm.height());
-            Self::draw_rounded_pixmap(pm, self.scale, cov, art_rect, 14.0, alpha, self.active_clip_px, clip_mask);
+            Self::draw_rounded_pixmap(pm, self.scale, cov, art_rect, 16.0, alpha, self.active_clip_px, clip_mask);
         } else {
-            self.draw_icon_clipped(pm, IconId::Waveform, art_rect.left + 18.0, art_rect.top + 18.0, 28.0, 240, 242, 246, 0.72 * alpha);
+            self.draw_icon_clipped(pm, IconId::Waveform, art_rect.left + 21.0, art_rect.top + 21.0, 32.0, 240, 242, 246, 0.74 * alpha);
         }
 
         let title = if frame.media.title.is_empty() { "Nothing Playing" } else { &frame.media.title };
         let artist = if frame.media.artist.is_empty() { "Spotifast, browser, or local audio" } else { &frame.media.artist };
-        self.draw_text(pm, title, DipRect::from_xywh(x0 + 98.0, y0 + 56.0, 350.0, 24.0), pill, 16.0, FontRole::SemiBold, AlignX::Leading, true, 244, 246, 250, 0.98 * alpha);
-        self.draw_text(pm, artist, DipRect::from_xywh(x0 + 98.0, y0 + 82.0, 350.0, 20.0), pill, 13.0, FontRole::Regular, AlignX::Leading, true, 174, 180, 190, 0.92 * alpha);
+        self.draw_text(pm, title, DipRect::from_xywh(x0 + 110.0, y0 + 58.0, 338.0, 26.0), pill, 18.0, FontRole::SemiBold, AlignX::Leading, true, 248, 250, 254, 0.98 * alpha);
+        self.draw_text(pm, artist, DipRect::from_xywh(x0 + 110.0, y0 + 88.0, 338.0, 20.0), pill, 13.5, FontRole::Medium, AlignX::Leading, true, 190, 196, 208, 0.94 * alpha);
 
         let eq_r = DipRect::from_xywh(x0 + 456.0, y0 + 54.0, 42.0, 34.0);
         if frame.hover_target == Some(HitTarget::ToggleEqColor) {
@@ -5579,23 +5572,26 @@ impl RenderAssets {
         } else {
             0.0
         };
-        let seek_y = y0 + 136.0;
-        self.fill_rr(pm, DipRect::from_xywh(x0 + SEEK_X_DIP, seek_y, SEEK_W_DIP, 5.5), 2.75, 255, 255, 255, 0.16 * alpha);
+        let seek_hov = frame.hover_target == Some(HitTarget::SeekBar);
+        let seek_h = if seek_hov { 7.5 } else { 5.5 };
+        let seek_y = y0 + 139.0 - (seek_h - 5.5) * 0.5;
+        self.fill_rr(pm, DipRect::from_xywh(x0 + SEEK_X_DIP, seek_y, SEEK_W_DIP, seek_h), seek_h * 0.5, 255, 255, 255, if seek_hov { 0.22 } else { 0.16 } * alpha);
         if frac > 0.0 {
-            let (fr, fg, fb) = if frame.media.is_live { (229, 72, 77) } else { (232, 234, 238) };
-            self.fill_rr(pm, DipRect::from_xywh(x0 + SEEK_X_DIP, seek_y, SEEK_W_DIP * frac, 5.5), 2.75, fr, fg, fb, 0.94 * alpha);
+            let (fr, fg, fb) = if frame.media.is_live { (229, 72, 77) } else { (240, 242, 246) };
+            self.fill_rr(pm, DipRect::from_xywh(x0 + SEEK_X_DIP, seek_y, (SEEK_W_DIP * frac).max(seek_h), seek_h), seek_h * 0.5, fr, fg, fb, 0.96 * alpha);
         }
-        if frame.hover_target == Some(HitTarget::SeekBar) {
+        if !frame.media.is_live && frame.media.duration_secs > 0 {
             let kx = x0 + SEEK_X_DIP + SEEK_W_DIP * frac;
-            self.fill_circle(pm, kx, seek_y + 2.75, 5.5, 244, 246, 250, 0.98 * alpha);
+            let kr = if seek_hov { 6.2 } else { 3.6 };
+            self.fill_circle(pm, kx, seek_y + seek_h * 0.5, kr, 248, 250, 254, (if seek_hov { 0.98 } else { 0.85 }) * alpha);
         }
-        self.draw_text(pm, &format_duration(pos_secs), DipRect::from_xywh(x0 + SEEK_X_DIP, y0 + 148.0, 80.0, 16.0), pill, 11.0, FontRole::Medium, AlignX::Leading, true, 168, 174, 184, 0.90 * alpha);
+        self.draw_text(pm, &format_duration(pos_secs), DipRect::from_xywh(x0 + SEEK_X_DIP, y0 + 152.0, 80.0, 16.0), pill, 11.0, FontRole::Medium, AlignX::Leading, true, 174, 180, 190, 0.92 * alpha);
         let right_lbl = if frame.media.is_live { "LIVE".to_string() } else {
             let rem = frame.media.duration_secs.saturating_sub(pos_secs);
             format!("-{}", format_duration(rem))
         };
-        let (rr, rg, rb, ra) = if frame.media.is_live { (229, 72, 77, 0.96) } else { (168, 174, 184, 0.90) };
-        self.draw_text(pm, &right_lbl, DipRect::from_xywh(x0 + SEEK_X_DIP + SEEK_W_DIP - 80.0, y0 + 148.0, 80.0, 16.0), pill, 11.0, FontRole::SemiBold, AlignX::Trailing, true, rr, rg, rb, ra * alpha);
+        let (rr, rg, rb, ra) = if frame.media.is_live { (229, 72, 77, 0.96) } else { (174, 180, 190, 0.92) };
+        self.draw_text(pm, &right_lbl, DipRect::from_xywh(x0 + SEEK_X_DIP + SEEK_W_DIP - 80.0, y0 + 152.0, 80.0, 16.0), pill, 11.0, FontRole::SemiBold, AlignX::Trailing, true, rr, rg, rb, ra * alpha);
 
         if frame.mixer_open {
             self.draw_text(pm, "App Mixer", DipRect::from_xywh(x0 + 22.0, y0 + 163.0, 160.0, 22.0), pill, 12.5, FontRole::SemiBold, AlignX::Leading, true, 242, 244, 248, 0.92 * alpha);

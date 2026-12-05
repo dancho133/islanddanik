@@ -1172,7 +1172,7 @@ impl AppController {
         self.sync_outside_click_hook();
     }
 
-    fn apply_seek_at(&self, x_dip: f32, layout: &PillLayout) {
+    fn apply_seek_at(&self, x_dip: f32, layout: &PillLayout, now_ms: u64) {
         let Some(pill) = layout.rects.first() else {
             return;
         };
@@ -1180,7 +1180,7 @@ impl AppController {
         let media = self.media.snapshot();
         if !media.is_live && media.duration_secs > 0 {
             let secs = ((media.duration_secs as f32) * frac).round() as u64;
-            self.media.send(MediaCommand::SeekToSecs(secs));
+            self.media.seek_optimistic(secs, now_ms);
         }
     }
 
@@ -1342,7 +1342,7 @@ impl AppController {
             HitTarget::PrevTrack => self.media.send(MediaCommand::Previous),
             HitTarget::PlayPause => self.media.send(MediaCommand::TogglePlayPause),
             HitTarget::NextTrack => self.media.send(MediaCommand::Next),
-            HitTarget::SeekBar => self.apply_seek_at(x_dip, layout),
+            HitTarget::SeekBar => self.apply_seek_at(x_dip, layout, now_ms),
             HitTarget::ToggleMixer => {
                 self.mixer_open = !self.mixer_open;
                 if self.mixer_open {
@@ -2016,7 +2016,7 @@ impl AppController {
                 let (_, _, snap) = self.activity_snapshot();
                 let (visual, layout) = self.current_visual_and_layout(now_ms, &snap);
                 if self.drag_seek {
-                    self.apply_seek_at(xd, &layout);
+                    self.apply_seek_at(xd, &layout, now_ms);
                     self.dirty = true;
                 }
                 if self.drag_volume {

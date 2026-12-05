@@ -764,6 +764,18 @@ impl MediaMonitor {
     pub fn send(&self, cmd: MediaCommand) {
         let _ = self.tx.send(MediaMsg::Command(cmd));
     }
+
+    /// Updates local timeline state immediately for 144Hz scrubbing feedback while dispatching SMTC seek.
+    pub fn seek_optimistic(&self, secs: u64, now_ms: u64) {
+        if let Ok(mut guard) = self.state.lock()
+            && !guard.is_live
+            && guard.duration_secs > 0
+        {
+            guard.position_secs = secs.min(guard.duration_secs);
+            guard.updated_ms = now_ms;
+        }
+        let _ = self.tx.send(MediaMsg::Command(MediaCommand::SeekToSecs(secs)));
+    }
 }
 
 impl Drop for MediaMonitor {

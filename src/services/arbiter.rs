@@ -63,7 +63,7 @@ impl SpringScalar {
 
     /// Advances spring physics with clamped timestep so wakeups never overshoot wildly.
     pub fn step(&mut self, dt_secs: f32) -> bool {
-        self.step_tuned(dt_secs, 20.5, 0.84, 0.002, 0.01)
+        self.step_tuned(dt_secs, 24.5, 0.80, 0.0015, 0.008)
     }
 
     pub fn step_geom(&mut self, dt_secs: f32) -> bool {
