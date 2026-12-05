@@ -263,10 +263,10 @@ pub fn resolve_drag_host_origin(
     ([host_x, host_y], [pl, pt, pl + pill_w_px, pt + pill_h_px])
 }
 
-pub fn select_monitor_at_point<'a>(
-    monitors: &'a [MonitorInfo],
+pub fn select_monitor_at_point(
+    monitors: &[MonitorInfo],
     pt_px: [i32; 2],
-) -> Option<&'a MonitorInfo> {
+) -> Option<&MonitorInfo> {
     monitors
         .iter()
         .find(|m| {
@@ -275,7 +275,15 @@ pub fn select_monitor_at_point<'a>(
                 && pt_px[1] >= m.rect_px[1]
                 && pt_px[1] < m.rect_px[3]
         })
-        .or_else(|| select_monitor(monitors, None))
+        .or_else(|| {
+            monitors.iter().min_by_key(|m| {
+                let cx = pt_px[0].clamp(m.rect_px[0], (m.rect_px[2] - 1).max(m.rect_px[0]));
+                let cy = pt_px[1].clamp(m.rect_px[1], (m.rect_px[3] - 1).max(m.rect_px[1]));
+                let dx = (pt_px[0] - cx) as i64;
+                let dy = (pt_px[1] - cy) as i64;
+                (dx * dx + dy * dy, !m.is_primary)
+            })
+        })
 }
 
 /// Selects the configured monitor by Win32 device name, falling back to primary then first.
@@ -506,5 +514,28 @@ mod tests {
         assert!((rel_dip_x - grab_dip[0]).abs() < 1.0, "rel_dip_x={rel_dip_x}");
         assert!((rel_dip_y - grab_dip[1]).abs() < 1.0, "rel_dip_y={rel_dip_y}");
         assert_eq!(new_pill_bounds_px[0], new_host_px[0] + (pill_dip[0] * 1.5).round() as i32);
+    }
+
+    #[test]
+    fn select_monitor_at_point_picks_nearest_in_l_shaped_gap() {
+        let mons = vec![
+            MonitorInfo {
+                device_name: "DISPLAY1".into(),
+                rect_px: [0, 0, 1920, 1080],
+                work_px: [0, 0, 1920, 1032],
+                dpi: 96,
+                is_primary: true,
+            },
+            MonitorInfo {
+                device_name: "DISPLAY2".into(),
+                rect_px: [1920, 400, 3840, 1480],
+                work_px: [1920, 400, 3840, 1480],
+                dpi: 96,
+                is_primary: false,
+            },
+        ];
+        // Cursor at (2500, 200) is above DISPLAY2's top edge (y=400), dx=0, dy=200 to DISPLAY2 vs dx=581 to DISPLAY1.
+        let picked = select_monitor_at_point(&mons, [2500, 200]).unwrap();
+        assert_eq!(picked.device_name, "DISPLAY2");
     }
 }

@@ -46,6 +46,9 @@ pub enum IconId {
     Check,
     Dismiss,
     Bell,
+    Snowflake,
+    Palette,
+    CalendarPlus,
 }
 
 impl IconId {
@@ -95,6 +98,9 @@ impl IconId {
         IconId::Check,
         IconId::Dismiss,
         IconId::Bell,
+        IconId::Snowflake,
+        IconId::Palette,
+        IconId::CalendarPlus,
     ];
 }
 
@@ -544,7 +550,7 @@ mod tests {
 
     #[test]
     fn all_icons_parse_without_error_or_nan() {
-        assert_eq!(IconId::ALL.len(), 45);
+        assert_eq!(IconId::ALL.len(), 48);
         for &id in IconId::ALL {
             let shapes = icon_shapes(id);
             assert!(!shapes.is_empty(), "icon {:?} has no shapes", id);

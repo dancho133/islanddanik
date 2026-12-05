@@ -1,7 +1,6 @@
 use crate::config::FontPreset;
 use std::collections::HashMap;
 use std::sync::Arc;
-use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_AUTOMATIC_FONT_AXES_OPTICAL_SIZE, DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_AXIS_TAG,
     DWRITE_FONT_AXIS_VALUE, DWRITE_FONT_FAMILY_MODEL_TYPOGRAPHIC, DWRITE_FONT_FEATURE,
@@ -26,6 +25,12 @@ use windows::core::{BOOL, HSTRING, IUnknown, Interface, PCWSTR, Ref, Result as W
 pub const INTER_REGULAR_TTF: &[u8] = include_bytes!("../../assets/fonts/Inter-Regular.ttf");
 pub const INTER_MEDIUM_TTF: &[u8] = include_bytes!("../../assets/fonts/Inter-Medium.ttf");
 pub const INTER_SEMIBOLD_TTF: &[u8] = include_bytes!("../../assets/fonts/Inter-SemiBold.ttf");
+pub const ONEST_VAR_TTF: &[u8] = include_bytes!("../../assets/fonts/Onest.ttf");
+pub const MANROPE_VAR_TTF: &[u8] = include_bytes!("../../assets/fonts/Manrope.ttf");
+pub const GOLOS_TEXT_VAR_TTF: &[u8] = include_bytes!("../../assets/fonts/GolosText.ttf");
+pub const GEOLOGICA_VAR_TTF: &[u8] = include_bytes!("../../assets/fonts/Geologica.ttf");
+pub const RUBIK_VAR_TTF: &[u8] = include_bytes!("../../assets/fonts/Rubik.ttf");
+pub const JETBRAINS_MONO_VAR_TTF: &[u8] = include_bytes!("../../assets/fonts/JetBrainsMono.ttf");
 
 /// Verifies minimal SFNT/TrueType magic header (`\x00\x01\x00\x00` or `OTTO`).
 pub fn is_valid_sfnt_header(bytes: &[u8]) -> bool {
@@ -76,7 +81,7 @@ struct RasterCacheSlot {
     raster: Arc<RasterizedText>,
 }
 
-const MAX_TEXT_CACHE: usize = 192;
+const MAX_TEXT_CACHE: usize = 256;
 
 pub struct FontSystem {
     pub dwrite: IDWriteFactory5,
@@ -199,7 +204,17 @@ impl FontSystem {
                 let loaded_col = (|| -> Option<IDWriteFontCollection> {
                     let builder = dwrite.CreateFontSetBuilder().ok()?;
                     let mut loaded_any = false;
-                    for slice in [INTER_REGULAR_TTF, INTER_MEDIUM_TTF, INTER_SEMIBOLD_TTF] {
+                    for slice in [
+                        ONEST_VAR_TTF,
+                        MANROPE_VAR_TTF,
+                        GOLOS_TEXT_VAR_TTF,
+                        GEOLOGICA_VAR_TTF,
+                        RUBIK_VAR_TTF,
+                        JETBRAINS_MONO_VAR_TTF,
+                        INTER_REGULAR_TTF,
+                        INTER_MEDIUM_TTF,
+                        INTER_SEMIBOLD_TTF,
+                    ] {
                         if let Ok(file) = loader.CreateInMemoryFontFileReference(
                             &dwrite,
                             slice.as_ptr() as *const _,
@@ -292,14 +307,14 @@ impl FontSystem {
                 fallback,
                 segoe_var_family,
                 has_cascadia_mono,
-                preset: FontPreset::SegoeVariable,
+                preset: FontPreset::default(),
                 family_name: String::new(),
                 typography,
                 format_cache: HashMap::new(),
                 raster_cache: HashMap::with_capacity(MAX_TEXT_CACHE),
                 use_seq: 0,
             };
-            fs.family_name = fs.resolve_family_for_preset(FontPreset::SegoeVariable).to_string();
+            fs.family_name = fs.resolve_family_for_preset(fs.preset).to_string();
             Ok(fs)
         }
     }
@@ -314,26 +329,35 @@ impl FontSystem {
         }
         self.preset = preset;
         self.family_name = self.resolve_family_for_preset(preset).to_string();
-        self.format_cache.clear();
-        self.raster_cache.clear();
     }
 
     fn resolve_family_for_preset(&self, preset: FontPreset) -> &'static str {
+        let embedded = |name: &'static str| -> &'static str {
+            if let Some(ref col) = self.custom_collection {
+                let h = HSTRING::from(name);
+                if family_usable_in_col(col, PCWSTR(h.as_ptr())) {
+                    return name;
+                }
+            }
+            if let Some(fam) = self.segoe_var_family {
+                fam
+            } else {
+                "Segoe UI"
+            }
+        };
         match preset {
+            FontPreset::Onest => embedded("Onest"),
+            FontPreset::Manrope => embedded("Manrope"),
+            FontPreset::GolosText => embedded("Golos Text"),
+            FontPreset::Geologica => embedded("Geologica"),
+            FontPreset::Rubik => embedded("Rubik"),
+            FontPreset::JetBrainsMono => embedded("JetBrains Mono"),
+            FontPreset::Inter => embedded("Inter"),
             FontPreset::SegoeVariable => {
                 if let Some(fam) = self.segoe_var_family {
                     fam
                 } else if self.custom_collection.is_some() {
-                    "Inter"
-                } else {
-                    "Segoe UI"
-                }
-            }
-            FontPreset::Inter => {
-                if self.custom_collection.is_some() {
-                    "Inter"
-                } else if let Some(fam) = self.segoe_var_family {
-                    fam
+                    "Onest"
                 } else {
                     "Segoe UI"
                 }
@@ -342,7 +366,7 @@ impl FontSystem {
                 if self.has_cascadia_mono {
                     "Cascadia Mono"
                 } else {
-                    "Consolas"
+                    embedded("JetBrains Mono")
                 }
             }
         }
@@ -350,6 +374,17 @@ impl FontSystem {
 
     pub fn create_format(
         &self,
+        size_dip: f32,
+        role: FontRole,
+        align_x: AlignX,
+        center_y: bool,
+    ) -> Option<IDWriteTextFormat> {
+        self.create_format_for_preset(self.preset, size_dip, role, align_x, center_y)
+    }
+
+    pub fn create_format_for_preset(
+        &self,
+        preset: FontPreset,
         size_dip: f32,
         role: FontRole,
         align_x: AlignX,
@@ -367,9 +402,15 @@ impl FontSystem {
             FontRole::SemiBold => DWRITE_FONT_WEIGHT_SEMI_BOLD,
             FontRole::Bold => DWRITE_FONT_WEIGHT_BOLD,
         };
-        let fam = HSTRING::from(&self.family_name);
+        let fam_str = self.resolve_family_for_preset(preset);
+        let fam = HSTRING::from(fam_str);
         unsafe {
-            let fmt: IDWriteTextFormat = if self.family_name == "Segoe UI Variable"
+            let is_embedded_var = matches!(
+                fam_str,
+                "Onest" | "Manrope" | "Golos Text" | "Geologica" | "Rubik" | "JetBrains Mono"
+            );
+            let is_embedded = is_embedded_var || fam_str == "Inter";
+            let fmt: IDWriteTextFormat = if fam_str == "Segoe UI Variable"
                 && let Some(ref f6) = self.dwrite6
                 && let Some(ref tcol) = self.typo_collection
             {
@@ -399,8 +440,31 @@ impl FontSystem {
                         )
                         .ok()?
                 }
+            } else if is_embedded_var
+                && let Some(ref f6) = self.dwrite6
+                && let Some(ref col) = self.custom_collection
+            {
+                let axes = [DWRITE_FONT_AXIS_VALUE {
+                    axisTag: make_axis_tag(*b"wght"),
+                    value: weight_num,
+                }];
+                if let Ok(fmt3) = f6.CreateTextFormat(&fam, col, &axes, size_dip, w!("en-us")) {
+                    fmt3.cast().ok()?
+                } else {
+                    self.dwrite
+                        .CreateTextFormat(
+                            &fam,
+                            Some(col),
+                            DWRITE_FONT_WEIGHT(weight.0),
+                            DWRITE_FONT_STYLE_NORMAL,
+                            DWRITE_FONT_STRETCH_NORMAL,
+                            size_dip,
+                            w!("en-us"),
+                        )
+                        .ok()?
+                }
             } else {
-                let col_opt = if self.family_name == "Inter" {
+                let col_opt = if is_embedded {
                     self.custom_collection.as_ref()
                 } else {
                     self.typo_collection.as_ref()
@@ -533,14 +597,18 @@ impl IDWritePixelSnapping_Impl for GlyphAlphaRenderer_Impl {
     }
 
     fn GetCurrentTransform(&self, ctx: *const core::ffi::c_void, transform: *mut DWRITE_MATRIX) -> WinResult<()> {
-        let state = unsafe { &*(ctx as *const AlphaTargetCtx<'_>) };
+        let scale = if ctx.is_null() {
+            1.0
+        } else {
+            unsafe { (*(ctx as *const AlphaTargetCtx<'_>)).scale }
+        };
         if !transform.is_null() {
             unsafe {
                 *transform = DWRITE_MATRIX {
-                    m11: state.scale,
+                    m11: scale,
                     m12: 0.0,
                     m21: 0.0,
-                    m22: state.scale,
+                    m22: scale,
                     dx: 0.0,
                     dy: 0.0,
                 };
@@ -550,6 +618,9 @@ impl IDWritePixelSnapping_Impl for GlyphAlphaRenderer_Impl {
     }
 
     fn GetPixelsPerDip(&self, ctx: *const core::ffi::c_void) -> WinResult<f32> {
+        if ctx.is_null() {
+            return Ok(1.0);
+        }
         let state = unsafe { &*(ctx as *const AlphaTargetCtx<'_>) };
         Ok(state.scale)
     }
@@ -579,7 +650,8 @@ impl IDWriteTextRenderer_Impl for GlyphAlphaRenderer_Impl {
             dy: 0.0,
         };
         unsafe {
-            let analysis = state.factory2.CreateGlyphRunAnalysis(
+            // Color-emoji or unsupported glyph runs must not abort rendering of the entire text line.
+            let Ok(analysis) = state.factory2.CreateGlyphRunAnalysis(
                 glyphrun,
                 Some(&xform),
                 DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,
@@ -588,15 +660,30 @@ impl IDWriteTextRenderer_Impl for GlyphAlphaRenderer_Impl {
                 DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE,
                 baselineoriginx,
                 baselineoriginy,
-            )?;
-            let bounds: RECT = analysis.GetAlphaTextureBounds(DWRITE_TEXTURE_ALIASED_1x1)?;
+            ) else {
+                return Ok(());
+            };
+            let Ok(bounds) = analysis.GetAlphaTextureBounds(DWRITE_TEXTURE_ALIASED_1x1) else {
+                return Ok(());
+            };
             let bw = bounds.right - bounds.left;
             let bh = bounds.bottom - bounds.top;
             if bw <= 0 || bh <= 0 {
                 return Ok(());
             }
-            let mut tex = vec![0u8; (bw as usize) * (bh as usize)];
-            analysis.CreateAlphaTexture(DWRITE_TEXTURE_ALIASED_1x1, &bounds, &mut tex)?;
+            let Some(tex_len) = (bw as usize).checked_mul(bh as usize) else {
+                return Ok(());
+            };
+            if tex_len > 16 * 1024 * 1024 {
+                return Ok(());
+            }
+            let mut tex = vec![0u8; tex_len];
+            if analysis
+                .CreateAlphaTexture(DWRITE_TEXTURE_ALIASED_1x1, &bounds, &mut tex)
+                .is_err()
+            {
+                return Ok(());
+            }
             for row in 0..bh {
                 let dst_y = bounds.top + row;
                 if dst_y < 0 || dst_y >= state.height {
@@ -649,9 +736,10 @@ impl IDWriteTextRenderer_Impl for GlyphAlphaRenderer_Impl {
             return Ok(());
         }
         unsafe {
-            let renderer = IDWriteTextRenderer::from_raw_borrowed(&renderer_raw)
-                .ok_or_else(windows::core::Error::empty)?;
-            obj.Draw(
+            let Some(renderer) = IDWriteTextRenderer::from_raw_borrowed(&renderer_raw) else {
+                return Ok(());
+            };
+            let _ = obj.Draw(
                 Some(ctx),
                 renderer,
                 originx,
@@ -659,8 +747,9 @@ impl IDWriteTextRenderer_Impl for GlyphAlphaRenderer_Impl {
                 issideways.as_bool(),
                 isrighttoleft.as_bool(),
                 clientdrawingeffect.as_ref(),
-            )
+            );
         }
+        Ok(())
     }
 }
 
@@ -672,8 +761,22 @@ impl FontSystem {
         align_x: AlignX,
         center_y: bool,
     ) -> Option<IDWriteTextFormat> {
+        self.get_or_create_format_for_preset(self.preset, size_dip, role, align_x, center_y)
+    }
+
+    pub fn get_or_create_format_for_preset(
+        &mut self,
+        preset: FontPreset,
+        size_dip: f32,
+        role: FontRole,
+        align_x: AlignX,
+        center_y: bool,
+    ) -> Option<IDWriteTextFormat> {
+        if !size_dip.is_finite() || size_dip <= 0.0 {
+            return None;
+        }
         let key = FormatKey {
-            preset: self.preset,
+            preset,
             size_tenths: (size_dip.clamp(6.0, 96.0) * 10.0).round() as u16,
             role,
             align_x,
@@ -682,11 +785,12 @@ impl FontSystem {
         if let Some(existing) = self.format_cache.get(&key) {
             return Some(existing.clone());
         }
-        let fmt = self.create_format((key.size_tenths as f32) * 0.1, role, align_x, center_y)?;
+        let fmt = self.create_format_for_preset(preset, (key.size_tenths as f32) * 0.1, role, align_x, center_y)?;
         self.format_cache.insert(key, fmt.clone());
         Some(fmt)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn rasterize_text(
         &mut self,
         text: &str,
@@ -698,7 +802,18 @@ impl FontSystem {
         max_h_dip: f32,
         scale: f32,
     ) -> Option<Arc<RasterizedText>> {
-        self.rasterize_tracked(text, size_dip, role, align_x, center_y, max_w_dip, max_h_dip, scale, 0.0)
+        self.rasterize_tracked_with_preset(
+            self.preset,
+            text,
+            size_dip,
+            role,
+            align_x,
+            center_y,
+            max_w_dip,
+            max_h_dip,
+            scale,
+            0.0,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -714,14 +829,57 @@ impl FontSystem {
         scale: f32,
         tracking_em: f32,
     ) -> Option<Arc<RasterizedText>> {
-        if text.is_empty() || max_w_dip <= 0.5 || max_h_dip <= 0.5 {
+        self.rasterize_tracked_with_preset(
+            self.preset,
+            text,
+            size_dip,
+            role,
+            align_x,
+            center_y,
+            max_w_dip,
+            max_h_dip,
+            scale,
+            tracking_em,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn rasterize_tracked_with_preset(
+        &mut self,
+        preset: FontPreset,
+        text: &str,
+        size_dip: f32,
+        role: FontRole,
+        align_x: AlignX,
+        center_y: bool,
+        max_w_dip: f32,
+        max_h_dip: f32,
+        scale: f32,
+        tracking_em: f32,
+    ) -> Option<Arc<RasterizedText>> {
+        const MAX_RASTER_DIM_PX: u32 = 4096;
+        const MAX_RASTER_BYTES: usize = 8 * 1024 * 1024;
+        if text.is_empty()
+            || !size_dip.is_finite()
+            || !max_w_dip.is_finite()
+            || !max_h_dip.is_finite()
+            || !scale.is_finite()
+            || !tracking_em.is_finite()
+            || size_dip <= 0.0
+            || max_w_dip <= 0.5
+            || max_h_dip <= 0.5
+        {
             return None;
         }
         let scale = scale.clamp(0.5, 4.0);
-        let w_px = (max_w_dip * scale).ceil().max(1.0) as u32;
-        let h_px = (max_h_dip * scale).ceil().max(1.0) as u32;
+        let w_px = (max_w_dip * scale).ceil().clamp(1.0, MAX_RASTER_DIM_PX as f32) as u32;
+        let h_px = (max_h_dip * scale).ceil().clamp(1.0, MAX_RASTER_DIM_PX as f32) as u32;
+        let alpha_len = (w_px as usize).checked_mul(h_px as usize)?;
+        if alpha_len > MAX_RASTER_BYTES {
+            return None;
+        }
         let meta = RasterMeta {
-            preset: self.preset,
+            preset,
             size_tenths: (size_dip.clamp(6.0, 96.0) * 10.0).round() as u16,
             role,
             align_x,
@@ -742,9 +900,15 @@ impl FontSystem {
             return Some(Arc::clone(&slot.raster));
         }
 
-        let fmt = self.get_or_create_format(size_dip, role, align_x, center_y)?;
-        let layout = self.create_layout_tracked(text, &fmt, max_w_dip, max_h_dip, tracking_em)?;
-        let mut alpha = vec![0u8; (w_px as usize) * (h_px as usize)];
+        let fmt = self.get_or_create_format_for_preset(preset, size_dip, role, align_x, center_y)?;
+        let layout = self.create_layout_tracked(
+            text,
+            &fmt,
+            max_w_dip.min(MAX_RASTER_DIM_PX as f32),
+            max_h_dip.min(MAX_RASTER_DIM_PX as f32),
+            tracking_em,
+        )?;
+        let mut alpha = vec![0u8; alpha_len];
         let renderer: IDWriteTextRenderer = GlyphAlphaRenderer.into();
         let mut ctx = AlphaTargetCtx {
             factory2: &self.dwrite2,
@@ -792,7 +956,17 @@ mod tests {
 
     #[test]
     fn embedded_inter_ttfs_have_valid_sfnt_headers() {
-        for slice in [INTER_REGULAR_TTF, INTER_MEDIUM_TTF, INTER_SEMIBOLD_TTF] {
+        for slice in [
+            INTER_REGULAR_TTF,
+            INTER_MEDIUM_TTF,
+            INTER_SEMIBOLD_TTF,
+            ONEST_VAR_TTF,
+            MANROPE_VAR_TTF,
+            GOLOS_TEXT_VAR_TTF,
+            GEOLOGICA_VAR_TTF,
+            RUBIK_VAR_TTF,
+            JETBRAINS_MONO_VAR_TTF,
+        ] {
             assert!(slice.len() > 20_000, "embedded font unexpected small size");
             assert!(is_valid_sfnt_header(slice));
         }
@@ -804,9 +978,9 @@ mod tests {
         assert!(
             matches!(
                 fonts.family_name.as_str(),
-                "Segoe UI Variable" | "Segoe UI Variable Display" | "Inter" | "Segoe UI"
+                "Onest" | "Manrope" | "Segoe UI Variable" | "Segoe UI Variable Display" | "Inter" | "Segoe UI"
             ),
-            "unexpected fallback family {}",
+            "unexpected default family {}",
             fonts.family_name
         );
         let fmt = fonts
@@ -851,31 +1025,45 @@ mod tests {
     #[test]
     fn font_system_resolves_variable_cyrillic_and_clock_tight_bounds() {
         let mut fonts = FontSystem::new().expect("FontSystem init");
-        assert!(
-            matches!(
-                fonts.family_name.as_str(),
-                "Segoe UI Variable" | "Segoe UI Variable Display"
-            ),
-            "expected native Segoe Variable family, got {}",
-            fonts.family_name
-        );
-        let hero_wide = fonts
-            .rasterize_tracked("16:41", 44.0, FontRole::SemiBold, AlignX::Leading, true, 180.0, 56.0, 1.25, -0.025)
-            .expect("hero clock rasterizes");
-        let cyr = fonts
-            .rasterize_tracked("Понедельник, 30 ноября", 13.0, FontRole::Medium, AlignX::Leading, true, 240.0, 24.0, 1.25, 0.0)
-            .expect("cyrillic calendar header rasterizes");
-        assert!(hero_wide.width_px > 40 && hero_wide.alpha.iter().any(|&a| a >= 200));
-        assert!(cyr.width_px > 60 && cyr.alpha.iter().any(|&a| a >= 180));
+        assert_eq!(fonts.active_preset(), FontPreset::Onest);
+        assert_eq!(fonts.family_name, "Onest");
 
-        fonts.set_preset(FontPreset::Inter);
-        assert_eq!(fonts.active_preset(), FontPreset::Inter);
-        assert_eq!(fonts.family_name, "Inter");
-        fonts.set_preset(FontPreset::CascadiaMono);
-        assert_eq!(fonts.active_preset(), FontPreset::CascadiaMono);
-        assert!(matches!(fonts.family_name.as_str(), "Cascadia Mono" | "Consolas"));
+        for (preset, expected_fam) in [
+            (FontPreset::Onest, "Onest"),
+            (FontPreset::Manrope, "Manrope"),
+            (FontPreset::GolosText, "Golos Text"),
+            (FontPreset::Geologica, "Geologica"),
+            (FontPreset::Rubik, "Rubik"),
+            (FontPreset::JetBrainsMono, "JetBrains Mono"),
+            (FontPreset::Inter, "Inter"),
+        ] {
+            fonts.set_preset(preset);
+            assert_eq!(fonts.active_preset(), preset);
+            assert_eq!(fonts.family_name, expected_fam);
+            let hero = fonts
+                .rasterize_tracked("16:51", 40.0, FontRole::SemiBold, AlignX::Leading, true, 160.0, 56.0, 1.25, -0.025)
+                .expect("hero clock rasterizes");
+            let cyr = fonts
+                .rasterize_tracked("Дубляж · Суббота, 5 дек", 13.0, FontRole::Medium, AlignX::Leading, true, 240.0, 24.0, 1.25, 0.0)
+                .expect("cyrillic rasterizes");
+            assert!(hero.width_px > 40 && hero.alpha.iter().any(|&a| a >= 200));
+            assert!(cyr.width_px > 60 && cyr.alpha.iter().any(|&a| a >= 180));
+        }
+
+        // Dual preset rendering keeps format/raster caches intact across clock & UI presets simultaneously
+        let r_clock = fonts
+            .rasterize_tracked_with_preset(FontPreset::Manrope, "16:51", 36.5, FontRole::SemiBold, AlignX::Leading, true, 134.0, 56.0, 1.25, -0.025)
+            .expect("Manrope clock rasterizes");
+        let r_ui = fonts
+            .rasterize_tracked_with_preset(FontPreset::GolosText, "Задачи · 5 дек", 12.0, FontRole::Medium, AlignX::Leading, true, 180.0, 24.0, 1.25, 0.0)
+            .expect("Golos Text UI rasterizes");
+        assert_ne!(r_clock.alpha, r_ui.alpha);
+
         fonts.set_preset(FontPreset::SegoeVariable);
-        assert_eq!(fonts.active_preset(), FontPreset::SegoeVariable);
+        assert!(matches!(fonts.family_name.as_str(), "Segoe UI Variable" | "Segoe UI Variable Display"));
+        fonts.set_preset(FontPreset::CascadiaMono);
+        assert!(matches!(fonts.family_name.as_str(), "Cascadia Mono" | "JetBrains Mono" | "Consolas"));
+        fonts.set_preset(FontPreset::Onest);
     }
 
     #[test]

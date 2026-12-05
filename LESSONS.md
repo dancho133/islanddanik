@@ -91,3 +91,39 @@ Written by /aar-loop after each session's After Action Review. Read this file be
 - Actual: Shrinking pills pushed fixed-offset Quick Launch cards outside curr_dirty where apply_pill_sdf_clip stamped A=88 black ghost rectangles over white pages, while sh_cov*(1-body_a) caused visible alpha 246 vs 241 corner/center seams on white backgrounds.
 - Why: UpdateLayeredWindowIndirect only clears inside prev_dirty_px and premultiplied corner alphas (246 vs 241) become starkly visible against #FFFFFF browser backgrounds.
 - tags: rendering,alpha,white-bg,layered-window,clipping
+
+## 2026-12-04 -- Keep RefCell<CaptureState> across screenshot WndProc (dropping borrows before DestroyWindow and clipboard calls), clear GWLP_USERDATA in WM_NCDESTROY, and wrap GDI buffers in RAII guards.
+- Expected: Using raw &mut CaptureState in screenshot WndProc or keeping RefCell borrows across Win32 calls would remain safe during normal region drags.
+- Actual: Code review audit caught that a raw mutable pointer across Win32 calls re-introduced the exact WndProc aliasing UB pattern, and leaked/unvalidated GDI buffers or non-zeroed GWLP_USERDATA risked dangling state on early failures or post-destroy messages.
+- Why: Win32 message pumps dispatch synchronous messages inside DestroyWindow and clipboard calls; scoping RefCell borrows before Win32 calls, clearing GWLP_USERDATA before Box::from_raw / in WM_NCDESTROY, and adding SetCapture + temporary VK_ESCAPE RegisterHotKey prevent re-entrant UB and escape-key drops.
+- tags: win32,safety,ub,screenshot,gdi
+
+## 2026-12-04 -- Reset armed_qpc = None when an auto-reset high-res WaitableTimer signals WAIT_OBJECT_0, and keep a finite 4 ms timeout fallback when CreateWaitableTimerExW is unavailable.
+- Expected: Leaving armed_qpc set or sleeping INFINITE without a timer handle would work identically across 240Hz ticks.
+- Actual: An auto-reset timer clears its signaled state on wait wake; retaining stale armed_qpc prevented re-arming with the next deadline until external input, and INFINITE fallback risked indefinite waits when no timer existed.
+- Why: Auto-reset synchronization timers disarm automatically upon WAIT_OBJECT_0 wakeup and must re-arm explicitly with the next computed 100ns QPC deadline.
+- tags: timing,240hz,waitable-timer,win32
+
+## 2026-12-04 -- Avoid deadlocks and UI freezes by setting shutdown flags under Condvar mutexes, driving ReadDirectoryChangesW over OVERLAPPED + stop_event, and cancelling WinRT async ops at 1500 ms.
+- Expected: Signaling shutdown atomics outside Mutex/Condvar locks, using CancelIoEx on a synchronous directory handle, and blocking .join() on WinRT IAsyncOperation calls would tear down cleanly.
+- Actual: Unsynchronized Condvar shutdown risked lost-wakeup deadlocks on AudioMonitor::drop (and holding mutex across client.Stop()/Reset() stalled UI messages), synchronous CancelIoEx raced CloseHandle, and unbounded WinRT .join() / 7.5s startup sleeps hung worker shutdown.
+- Why: Setting the shutdown AtomicBool with Release under the Condvar mutex prevents lost wakeups, OVERLAPPED WaitForMultipleObjects with a manual-reset stop_event wakes immediately without handle races, and polling WinRT status with Cancel() caps COM teardown under --locked without adding windows-future.
+- tags: concurrency,audio,notifications,media,win32
+
+## 2026-12-04 -- Track SQLite WAL salt1/salt2 (bytes 16..24) alongside active-frame binary search, use std::ptr::without_provenance(1) for MAKEINTRESOURCEW(1), and check Clippy rules proactively.
+- Expected: Tracking file length alone for wpndatabase.db-wal and using 1 as *const u16 (or ptr::dangling()) for icon resource ID 1 would suffice.
+- Actual: SQLite WAL checkpoints rewrite salt1/salt2 while keeping the preallocated file size unchanged (dropping post-checkpoint toasts without salt reset), while ptr::dangling::<u16>() returns address 2 (align_of::<u16>()) instead of resource ID 1.
+- Why: Checkpoint salt rotation restarts WAL frame validity from offset 0 without shrinking file metadata, and MAKEINTRESOURCEW(1) requires integer provenance 1 (without_provenance::<u16>(1)) rather than type-aligned dangling pointers.
+- tags: sqlite,wal,win32,clippy,safety
+
+## 2026-12-05 -- Never assume danikuse pc launch leaves a GUI running after run_command exits; Windows Job Object kills shell descendants on command end, so report launch scope accurately and check outside-shell state.
+- Expected: Launching LightIsland.exe via danikuse pc launch at the end of a turn would keep it running on WinSta0\Default for Ctrl+Alt+H.
+- Actual: Windows terminated the child PID as soon as run_command exited, so pressing Ctrl+Alt+H found no running overlay.
+- Why: danikuse CLI runs inside the agent shell Job Object (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE); processes launched there die when the command returns.
+- tags: windows,danikuse,job-object,testing
+
+## 2026-12-05 -- Confirm visual theme, font list visibility, snow style, and icon/button aesthetic with the user before changing defaults to chromatic RGB borders or 1px flat snow dots.
+- Expected: Defaulting to Prism RGB border, single-button font cycle, outline earbuds, and sparse 1px interior snow dots would match what the user asked for.
+- Actual: User wanted deep pure black (no RGB border), an explicit font list to pick from, 3D top-surface snow over Dynamic Island, and richer Apple-grade AirPods/button geometry.
+- Why: Ambiguous aesthetic terms ('переливалось', 'список шрифтов', 'снег на Dynamic Island') were resolved by guessing defaults instead of running /grill-me Q&A first.
+- tags: ui,theme,fonts,snow,ux

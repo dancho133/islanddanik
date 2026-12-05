@@ -3,12 +3,19 @@ use crate::platform::{SENSOR_GAMEMODE, post_sensor_wake};
 use std::sync::atomic::{AtomicIsize, Ordering};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromWindow,
+};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::Shell::{QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState};
 use windows::Win32::UI::WindowsAndMessaging::{
     EVENT_SYSTEM_FOREGROUND, GetClassNameW, GetForegroundWindow, GetWindowRect, IsIconic,
     IsWindowVisible, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
 };
+
+pub fn is_monitor_rect_match(fg_mon_rect: [i32; 4], target_rect: [i32; 4]) -> bool {
+    fg_mon_rect == target_rect
+}
 
 pub fn is_rect_covering_monitor(win_rect: [i32; 4], mon_rect: [i32; 4], tol_px: i32) -> bool {
     win_rect[0] <= mon_rect[0] + tol_px
@@ -35,12 +42,6 @@ pub fn should_ignore_shell_class(class_name: &str) -> bool {
 /// Returns `true` when an exclusive D3D fullscreen app or borderless game covers `target`.
 pub fn is_fullscreen_active(target: &MonitorInfo, self_hwnd: HWND) -> bool {
     unsafe {
-        if let Ok(quns) = SHQueryUserNotificationState()
-            && quns == QUNS_RUNNING_D3D_FULL_SCREEN
-        {
-            return true;
-        }
-
         let fg = GetForegroundWindow();
         if fg.0.is_null() || fg == self_hwnd {
             return false;
@@ -53,6 +54,28 @@ pub fn is_fullscreen_active(target: &MonitorInfo, self_hwnd: HWND) -> bool {
         let len = GetClassNameW(fg, &mut cls_buf) as usize;
         let cls = String::from_utf16_lossy(&cls_buf[..len.min(cls_buf.len())]);
         if should_ignore_shell_class(&cls) {
+            return false;
+        }
+
+        if let Ok(quns) = SHQueryUserNotificationState()
+            && quns == QUNS_RUNNING_D3D_FULL_SCREEN
+        {
+            let fg_hmon = MonitorFromWindow(fg, MONITOR_DEFAULTTONULL);
+            if !fg_hmon.is_invalid() {
+                let mut mi = MONITORINFO {
+                    cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
+                };
+                if GetMonitorInfoW(fg_hmon, &mut mi).as_bool() {
+                    let fg_rect = [
+                        mi.rcMonitor.left,
+                        mi.rcMonitor.top,
+                        mi.rcMonitor.right,
+                        mi.rcMonitor.bottom,
+                    ];
+                    return is_monitor_rect_match(fg_rect, target.rect_px);
+                }
+            }
             return false;
         }
 

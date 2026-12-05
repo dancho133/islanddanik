@@ -8,11 +8,12 @@ use windows::Win32::Devices::DeviceAndDriverInstallation::{
     SetupDiEnumDeviceInfo, SetupDiGetClassDevsW, SetupDiGetDevicePropertyW,
 };
 use windows::Win32::Devices::Properties::{
-    DEVPROP_TYPE_BYTE, DEVPROP_TYPE_GUID, DEVPROP_TYPE_STRING, DEVPROPTYPE,
+    DEVPROP_TYPE_BYTE, DEVPROP_TYPE_GUID, DEVPROP_TYPE_INT32, DEVPROP_TYPE_STRING,
+    DEVPROP_TYPE_UINT32, DEVPROPTYPE,
 };
 use windows::Win32::Foundation::DEVPROPKEY;
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
-use windows::core::{GUID, PCWSTR, w};
+use windows::core::{GUID, w};
 
 /// Exact Windows SetupAPI property key `{104EA319-6EE2-4701-BD47-8DDBF425BBE5}, 2` for Bluetooth battery percentage.
 pub const PKEY_BT_BATTERY_GUID_U128: u128 = 0x104EA319_6EE2_4701_BD47_8DDBF425BBE5;
@@ -95,11 +96,18 @@ pub fn clean_bt_device_name(raw: &str) -> String {
             let pat_l = pat.to_ascii_lowercase();
             if lower.ends_with(&pat_l) {
                 let cut = s.len() - pat.len();
-                let before = s[..cut].trim_end_matches(|c: char| c.is_whitespace() || c == '-' || c == '_');
-                if !before.is_empty() {
-                    s = before.to_string();
-                    trimmed = true;
-                    break;
+                let boundary_ok = cut > 0
+                    && s[..cut]
+                        .chars()
+                        .next_back()
+                        .is_some_and(|c| c.is_whitespace() || matches!(c, '-' | '_' | '|' | ':' | '(' | '/'));
+                if boundary_ok {
+                    let before = s[..cut].trim_end_matches(|c: char| c.is_whitespace() || c == '-' || c == '_');
+                    if !before.is_empty() {
+                        s = before.to_string();
+                        trimmed = true;
+                        break;
+                    }
                 }
             }
         }
@@ -210,7 +218,7 @@ unsafe fn read_devprop_string(hdev: HDEVINFO, dev: &SP_DEVINFO_DATA, key: &DEVPR
     let mut ptype = DEVPROPTYPE::default();
     let mut req: u32 = 0;
     let _ = unsafe { SetupDiGetDevicePropertyW(hdev, dev, key, &mut ptype, None, Some(&mut req), 0) };
-    if req < 2 || req > 4096 {
+    if !(2..=4096).contains(&req) {
         return None;
     }
     let mut buf = vec![0u8; req as usize];
@@ -223,8 +231,10 @@ unsafe fn read_devprop_string(hdev: HDEVINFO, dev: &SP_DEVINFO_DATA, key: &DEVPR
         return None;
     }
     let utf16: Vec<u16> = buf
-        .chunks_exact(2)
-        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| u16::from_le_bytes(*c))
         .take_while(|&ch| ch != 0)
         .collect();
     let s = String::from_utf16_lossy(&utf16);
@@ -266,7 +276,12 @@ unsafe fn read_devprop_battery(hdev: HDEVINFO, dev: &SP_DEVINFO_DATA) -> Option<
         if ptype == DEVPROP_TYPE_BYTE && buf[0] <= 100 {
             return Some(buf[0]);
         }
-        if (ptype.0 == 4 || ptype.0 == 7) && req == 4 {
+        if ptype == DEVPROP_TYPE_INT32 && req == 4 {
+            let val = i32::from_le_bytes(buf);
+            if (0..=100).contains(&val) {
+                return Some(val as u8);
+            }
+        } else if ptype == DEVPROP_TYPE_UINT32 && req == 4 {
             let val = u32::from_le_bytes(buf);
             if val <= 100 {
                 return Some(val as u8);
@@ -280,31 +295,33 @@ unsafe fn read_devprop_battery(hdev: HDEVINFO, dev: &SP_DEVINFO_DATA) -> Option<
 pub fn poll_wireless_batteries() -> Vec<DeviceBattery> {
     let mut raw_bt: Vec<RawBtBattery> = Vec::new();
     unsafe {
-        if let Ok(hdev) = SetupDiGetClassDevsW(None, PCWSTR::null(), None, DIGCF_PRESENT | DIGCF_ALLCLASSES) {
-            let mut idx = 0u32;
-            loop {
-                let mut dev = SP_DEVINFO_DATA {
-                    cbSize: size_of::<SP_DEVINFO_DATA>() as u32,
-                    ..Default::default()
-                };
-                if SetupDiEnumDeviceInfo(hdev, idx, &mut dev).is_err() {
-                    break;
-                }
-                idx += 1;
+        for enumerator in [w!("BTHENUM"), w!("BTHLE"), w!("BTHLEDevice")] {
+            if let Ok(hdev) = SetupDiGetClassDevsW(None, enumerator, None, DIGCF_PRESENT | DIGCF_ALLCLASSES) {
+                let mut idx = 0u32;
+                loop {
+                    let mut dev = SP_DEVINFO_DATA {
+                        cbSize: size_of::<SP_DEVINFO_DATA>() as u32,
+                        ..Default::default()
+                    };
+                    if SetupDiEnumDeviceInfo(hdev, idx, &mut dev).is_err() {
+                        break;
+                    }
+                    idx += 1;
 
-                if let Some(pct) = read_devprop_battery(hdev, &dev) {
-                    let name = read_devprop_string(hdev, &dev, &DEVPKEY_FRIENDLY_NAME)
-                        .or_else(|| read_devprop_string(hdev, &dev, &DEVPKEY_DEVICE_DESC))
-                        .unwrap_or_else(|| "Bluetooth Device".to_string());
-                    let container_id = read_devprop_container(hdev, &dev);
-                    raw_bt.push(RawBtBattery {
-                        container_id,
-                        raw_name: name,
-                        percent: pct,
-                    });
+                    if let Some(pct) = read_devprop_battery(hdev, &dev) {
+                        let name = read_devprop_string(hdev, &dev, &DEVPKEY_FRIENDLY_NAME)
+                            .or_else(|| read_devprop_string(hdev, &dev, &DEVPKEY_DEVICE_DESC))
+                            .unwrap_or_else(|| "Bluetooth Device".to_string());
+                        let container_id = read_devprop_container(hdev, &dev);
+                        raw_bt.push(RawBtBattery {
+                            container_id,
+                            raw_name: name,
+                            percent: pct,
+                        });
+                    }
                 }
+                let _ = SetupDiDestroyDeviceInfoList(hdev);
             }
-            let _ = SetupDiDestroyDeviceInfoList(hdev);
         }
     }
 
@@ -433,5 +450,14 @@ mod tests {
         assert_eq!(xinput_level_to_percent(1), 35);
         assert_eq!(xinput_level_to_percent(2), 65);
         assert_eq!(xinput_level_to_percent(3), 100);
+    }
+
+    #[test]
+    fn clean_bt_device_name_preserves_word_boundaries() {
+        assert_eq!(clean_bt_device_name("Apple"), "Apple");
+        assert_eq!(clean_bt_device_name("Google"), "Google");
+        assert_eq!(clean_bt_device_name("AirPods Pro LE"), "AirPods Pro");
+        assert_eq!(clean_bt_device_name("JBL Flip-LE"), "JBL Flip");
+        assert_eq!(clean_bt_device_name("Sony WH-1000XM5 Stereo"), "Sony WH-1000XM5");
     }
 }

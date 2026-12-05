@@ -96,6 +96,35 @@ pub fn month_name(month: u32) -> &'static str {
     }
 }
 
+pub fn short_month_name(month: u32) -> &'static str {
+    match month {
+        1 => "Jan",
+        2 => "Feb",
+        3 => "Mar",
+        4 => "Apr",
+        5 => "May",
+        6 => "Jun",
+        7 => "Jul",
+        8 => "Aug",
+        9 => "Sep",
+        10 => "Oct",
+        11 => "Nov",
+        12 => "Dec",
+        _ => "Mon",
+    }
+}
+
+#[inline]
+pub fn date_key(year: i32, month: u32, day: u32) -> String {
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+#[inline]
+pub fn short_date_label(year: i32, month: u32, day: u32) -> String {
+    let mon0 = weekday_mon0(year, month, day);
+    format!("{} {} {}", SHORT_DOW[mon0 as usize], short_month_name(month), day)
+}
+
 /// Howard Hinnant's Euclidean civil-to-days algorithm (days since 1970-01-01).
 pub fn days_from_civil(y: i32, m: u32, d: u32) -> i64 {
     let m = m.clamp(1, 12) as i64;

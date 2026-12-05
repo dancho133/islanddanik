@@ -24,6 +24,9 @@ ICON_MAP = [
     ("Shelf", "shelf.svg"),
     ("Pin", "pin.svg"),
     ("Waveform", "waveform.svg"),
+    ("Snowflake", "snowflake.svg"),
+    ("Palette", "palette.svg"),
+    ("CalendarPlus", "calendar_plus.svg"),
 ]
 
 
@@ -31,6 +34,13 @@ def fmt_opt_f32(val: float | None) -> str:
     if val is None:
         return "None"
     return f"Some({val:.4f}_f32)"
+
+
+def attr_any(a: dict[str, str], *keys: str, default: str) -> str:
+    for key in keys:
+        if key in a:
+            return a[key]
+    return default
 
 
 def parse_svg_file(path: Path) -> list[str]:
@@ -48,20 +58,23 @@ def parse_svg_file(path: Path) -> list[str]:
         if fill_attr == "none":
             fill_op = None
         elif fill_attr == "currentColor":
-            fill_op = float(a.get("fillOpacity", "1.0"))
+            fill_op = float(attr_any(a, "fill-opacity", "fillOpacity", default="1.0"))
         elif fill_attr is None and root_has_fill:
-            fill_op = float(a.get("fillOpacity", "1.0"))
+            fill_op = float(attr_any(a, "fill-opacity", "fillOpacity", default="1.0"))
         else:
             fill_op = None
 
         stroke_attr = a.get("stroke")
         if stroke_attr == "currentColor":
-            stroke_op = float(a.get("strokeOpacity", "1.0"))
+            stroke_op = float(attr_any(a, "stroke-opacity", "strokeOpacity", default="1.0"))
         else:
             stroke_op = None
 
-        stroke_w = float(a.get("strokeWidth", "0.0"))
-        round_cap = a.get("strokeLinecap") == "round" or a.get("strokeLinejoin") == "round"
+        stroke_w = float(attr_any(a, "stroke-width", "strokeWidth", default="0.0"))
+        round_cap = (
+            attr_any(a, "stroke-linecap", "strokeLinecap", default="") == "round"
+            or attr_any(a, "stroke-linejoin", "strokeLinejoin", default="") == "round"
+        )
 
         if tag == "path":
             d = a["d"].replace('"', '\\"')
@@ -96,36 +109,11 @@ def parse_svg_file(path: Path) -> list[str]:
 
 
 def chatgpt_rosette_paths() -> list[str]:
-    import math
-    # Official 6-link interwoven hexagonal OpenAI knot geometry around center (12, 12)
-    prims = []
-    cx, cy = 12.0, 12.0
-    r_in = 3.05
-    r_out = 9.0
-    half_w = 2.65
-    for k in range(6):
-        ang = math.radians(k * 60.0 - 90.0)
-        ca, sa = math.cos(ang), math.sin(ang)
-        def pt(lx: float, ly: float) -> tuple[float, float]:
-            return (cx + lx * ca - ly * sa, cy + lx * sa + ly * ca)
-        p0 = pt(r_in * 0.4, -half_w)
-        p1 = pt(r_out - 2.3, -half_w)
-        p2 = pt(r_out, -0.2)
-        p3 = pt(r_out - 2.3, half_w)
-        p4 = pt(r_in * 0.85, half_w)
-        c1 = pt(r_out + 0.5, -half_w)
-        c2 = pt(r_out + 0.5, half_w)
-        d = (
-            f"M{p0[0]:.2f} {p0[1]:.2f} "
-            f"L{p1[0]:.2f} {p1[1]:.2f} "
-            f"C{c1[0]:.2f} {c1[1]:.2f} {c2[0]:.2f} {c2[1]:.2f} {p3[0]:.2f} {p3[1]:.2f} "
-            f"L{p4[0]:.2f} {p4[1]:.2f}"
-        )
-        prims.append(
-            f'ShapePrim::Path {{ d: "{d}", fill_opacity: None, stroke_opacity: Some(0.9600_f32), stroke_width: 1.5000_f32, round: true }},'
-        )
-    return prims
-
+    # Authentic OpenAI / ChatGPT 6-petal interwoven hexagonal knot (24x24 viewBox)
+    d = "M22.28 9.82 a5.98 5.98 0 0 0 -0.52 -4.91 a6.05 6.05 0 0 0 -6.51 -2.90 a6.07 6.07 0 0 0 -10.27 2.17 a5.98 5.98 0 0 0 -4.00 2.90 a6.05 6.05 0 0 0 0.74 7.10 a5.98 5.98 0 0 0 0.51 4.91 a6.05 6.05 0 0 0 6.51 2.90 a5.98 5.98 0 0 0 4.52 2.01 a6.06 6.06 0 0 0 5.77 -4.21 a5.99 5.99 0 0 0 4.00 -2.90 a6.06 6.06 0 0 0 -0.75 -7.07 Z M13.26 22.43 a4.48 4.48 0 0 1 -2.88 -1.04 l0.14 -0.08 l4.78 -2.76 a0.79 0.79 0 0 0 0.39 -0.68 v-6.74 l2.02 1.17 a0.07 0.07 0 0 1 0.04 0.05 v5.58 a4.50 4.50 0 0 1 -4.49 4.50 Z M3.60 18.30 a4.47 4.47 0 0 1 -0.54 -3.01 l0.14 0.09 l4.78 2.76 a0.77 0.77 0 0 0 0.78 0 l5.84 -3.37 v2.33 a0.08 0.08 0 0 1 -0.03 0.06 L9.74 19.95 a4.50 4.50 0 0 1 -6.14 -1.65 Z M2.34 7.90 a4.49 4.49 0 0 1 2.37 -1.97 V11.60 a0.77 0.77 0 0 0 0.39 0.68 l5.81 3.35 l-2.02 1.17 a0.08 0.08 0 0 1 -0.07 0 l-4.83 -2.79 A4.50 4.50 0 0 1 2.34 7.90 Z M18.94 11.76 L13.10 8.36 L15.12 7.20 a0.08 0.08 0 0 1 0.07 0 l4.83 2.79 a4.49 4.49 0 0 1 -0.68 8.10 v-5.68 a0.79 0.79 0 0 0 -0.40 -0.65 Z M20.95 8.74 l-0.14 -0.09 l-4.77 -2.78 a0.78 0.78 0 0 0 -0.79 0 L9.41 9.23 V6.90 a0.07 0.07 0 0 1 0.03 -0.06 l4.83 -2.79 a4.50 4.50 0 0 1 6.68 4.66 Z M8.31 12.86 l-2.02 -1.16 a0.08 0.08 0 0 1 -0.04 -0.06 V6.07 a4.50 4.50 0 0 1 7.38 -3.45 l-0.14 0.08 l-4.78 2.76 a0.79 0.79 0 0 0 -0.40 0.68 Z M9.41 10.49 l2.60 -1.50 l2.61 1.50 v3.00 l-2.60 1.50 l-2.61 -1.50 Z"
+    return [
+        f'ShapePrim::Path {{ d: "{d}", fill_opacity: Some(0.9600_f32), stroke_opacity: None, stroke_width: 0.0000_f32, round: false }},',
+    ]
 
 def main() -> None:
     lines = [

@@ -2,6 +2,7 @@ use crate::platform::{SENSOR_MEDIA, post_sensor_wake};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
 use windows::Foundation::TypedEventHandler;
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSession,
@@ -26,6 +27,9 @@ use windows_core::Interface;
 
 pub const MAX_COVER_CACHE: usize = 5;
 pub const MAX_COVER_DIM: u32 = 128;
+const MAX_FAILED_COVER_CACHE: usize = 32;
+const MAX_WIC_SOURCE_DIM: u32 = 8192;
+const WINRT_ASYNC_TIMEOUT_MS: u64 = 1_500;
 
 const KNOWN_PLAYERS: &[&str] = &[
     "spotifast", "zapfast", "spotify", "music", "yandex", "chrome", "msedge", "edge", "firefox",
@@ -84,6 +88,10 @@ impl CoverLruCache {
 
     pub fn len(&self) -> usize {
         self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
     }
 }
 
@@ -210,11 +218,57 @@ fn send_media_vk(vk: VIRTUAL_KEY) {
     }
 }
 
+fn wait_until_done_or_cancel(
+    mut status_fn: impl FnMut() -> Option<i32>,
+    mut cancel_fn: impl FnMut(),
+    timeout_ms: u64,
+    shutdown: &AtomicBool,
+) -> bool {
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    let mut step_ms = 1u64;
+    loop {
+        match status_fn() {
+            Some(1) => return true,  // AsyncStatus::Completed
+            Some(0) => {}            // AsyncStatus::Started
+            _ => return false,
+        }
+        if shutdown.load(Ordering::Acquire) || Instant::now() >= deadline {
+            cancel_fn();
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(step_ms));
+        step_ms = (step_ms * 2).min(20);
+    }
+}
+
+macro_rules! await_op {
+    ($op_expr:expr, $timeout_ms:expr, $shutdown:expr) => {{
+        match $op_expr {
+            Ok(op) => {
+                if wait_until_done_or_cancel(
+                    || op.Status().ok().map(|s| s.0),
+                    || {
+                        let _ = op.Cancel();
+                    },
+                    $timeout_ms,
+                    $shutdown,
+                ) {
+                    op.GetResults().ok()
+                } else {
+                    None
+                }
+            }
+            Err(_) => None,
+        }
+    }};
+}
+
 fn decode_thumbnail_wic(
     wic: &IWICImagingFactory,
     thumb_ref: &IRandomAccessStreamReference,
+    shutdown: &AtomicBool,
 ) -> Option<CoverArt> {
-    let stream = thumb_ref.OpenReadAsync().ok()?.join().ok()?;
+    let stream = await_op!(thumb_ref.OpenReadAsync(), WINRT_ASYNC_TIMEOUT_MS, shutdown)?;
     let size_u64 = stream.Size().ok()?;
     if size_u64 == 0 || size_u64 > 12 * 1024 * 1024 {
         return None;
@@ -222,8 +276,8 @@ fn decode_thumbnail_wic(
     let size = size_u64 as u32;
     let input_stream = stream.GetInputStreamAt(0).ok()?;
     let reader = DataReader::CreateDataReader(&input_stream).ok()?;
-    let loaded = reader.LoadAsync(size).ok()?.join().ok()? as usize;
-    if loaded == 0 {
+    let loaded = await_op!(reader.LoadAsync(size), WINRT_ASYNC_TIMEOUT_MS, shutdown)? as usize;
+    if loaded == 0 || loaded > 12 * 1024 * 1024 {
         return None;
     }
     let mut encoded = vec![0u8; loaded];
@@ -242,7 +296,7 @@ fn decode_thumbnail_wic(
         let frame = decoder.GetFrame(0).ok()?;
         let (mut w, mut h) = (0u32, 0u32);
         frame.GetSize(&mut w, &mut h).ok()?;
-        if w == 0 || h == 0 {
+        if w == 0 || h == 0 || w > MAX_WIC_SOURCE_DIM || h > MAX_WIC_SOURCE_DIM {
             return None;
         }
 
@@ -331,15 +385,35 @@ fn make_session_handler<A: windows_core::RuntimeType>(
 struct WorkerState {
     wic: Option<IWICImagingFactory>,
     cover_cache: CoverLruCache,
+    failed_covers: VecDeque<String>,
     last_app_id: Option<String>,
     hooks: Vec<HookedSession>,
     active_session: Option<GlobalSystemMediaTransportControlsSession>,
     active_start_100ns: i64,
     tx_worker: mpsc::Sender<MediaMsg>,
     dirty: Arc<AtomicBool>,
+    shutdown: Arc<AtomicBool>,
 }
 
 impl WorkerState {
+    fn record_failed_cover(&mut self, key: &str) {
+        if self.failed_covers.iter().any(|k| k == key) {
+            return;
+        }
+        if self.failed_covers.len() >= MAX_FAILED_COVER_CACHE {
+            self.failed_covers.pop_front();
+        }
+        self.failed_covers.push_back(key.to_string());
+    }
+
+    fn is_failed_cover(&self, key: &str) -> bool {
+        self.failed_covers.iter().any(|k| k == key)
+    }
+
+    fn clear_failed_cover(&mut self, key: &str) {
+        self.failed_covers.retain(|k| k != key);
+    }
+
     fn reconcile_hooks(&mut self, sessions: &[(GlobalSystemMediaTransportControlsSession, Option<GlobalSystemMediaTransportControlsSessionMediaProperties>)]) {
         // Remove closed/gone sessions cleanly so restarts of the same player re-hook fresh instances
         self.hooks
@@ -407,7 +481,11 @@ impl WorkerState {
                 .and_then(|p| p.PlaybackStatus().ok())
                 .map(|st| st == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing)
                 .unwrap_or(false);
-            let props = s.TryGetMediaPropertiesAsync().ok().and_then(|op| op.join().ok());
+            let props = await_op!(
+                s.TryGetMediaPropertiesAsync(),
+                WINRT_ASYNC_TIMEOUT_MS,
+                &self.shutdown
+            );
             let title = props
                 .as_ref()
                 .and_then(|p| p.Title().ok())
@@ -468,6 +546,8 @@ impl WorkerState {
         let cover = if !c.title.is_empty() || !c.artist.is_empty() {
             if let Some(hit) = self.cover_cache.get_mut_promote(&cover_key) {
                 Some(hit)
+            } else if self.is_failed_cover(&cover_key) {
+                None
             } else if let Some(props) = props_opt.as_ref() {
                 if let Ok(tref) = props.Thumbnail() {
                     if self.wic.is_none() {
@@ -476,11 +556,17 @@ impl WorkerState {
                                 .ok()
                         };
                     }
-                    if let Some(art) = self.wic.as_ref().and_then(|wic| decode_thumbnail_wic(wic, &tref)) {
+                    if let Some(art) = self
+                        .wic
+                        .as_ref()
+                        .and_then(|wic| decode_thumbnail_wic(wic, &tref, &self.shutdown))
+                    {
                         let shared = Arc::new(art);
+                        self.clear_failed_cover(&cover_key);
                         self.cover_cache.insert(cover_key.clone(), Arc::clone(&shared));
                         Some(shared)
                     } else {
+                        self.record_failed_cover(&cover_key);
                         None
                     }
                 } else {
@@ -510,29 +596,34 @@ impl WorkerState {
     fn execute_command(&self, cmd: MediaCommand) {
         let ok = if let Some(s) = self.active_session.as_ref() {
             match cmd {
-                MediaCommand::TogglePlayPause => s
-                    .TryTogglePlayPauseAsync()
-                    .ok()
-                    .and_then(|op| op.join().ok())
-                    .unwrap_or(false),
-                MediaCommand::Next => s
-                    .TrySkipNextAsync()
-                    .ok()
-                    .and_then(|op| op.join().ok())
-                    .unwrap_or(false),
-                MediaCommand::Previous => s
-                    .TrySkipPreviousAsync()
-                    .ok()
-                    .and_then(|op| op.join().ok())
-                    .unwrap_or(false),
+                MediaCommand::TogglePlayPause => await_op!(
+                    s.TryTogglePlayPauseAsync(),
+                    WINRT_ASYNC_TIMEOUT_MS,
+                    &self.shutdown
+                )
+                .unwrap_or(false),
+                MediaCommand::Next => await_op!(
+                    s.TrySkipNextAsync(),
+                    WINRT_ASYNC_TIMEOUT_MS,
+                    &self.shutdown
+                )
+                .unwrap_or(false),
+                MediaCommand::Previous => await_op!(
+                    s.TrySkipPreviousAsync(),
+                    WINRT_ASYNC_TIMEOUT_MS,
+                    &self.shutdown
+                )
+                .unwrap_or(false),
                 MediaCommand::SeekToSecs(secs) => {
                     let target_100ns = self
                         .active_start_100ns
                         .saturating_add((secs as i64).saturating_mul(10_000_000));
-                    s.TryChangePlaybackPositionAsync(target_100ns)
-                        .ok()
-                        .and_then(|op| op.join().ok())
-                        .unwrap_or(false)
+                    await_op!(
+                        s.TryChangePlaybackPositionAsync(target_100ns),
+                        WINRT_ASYNC_TIMEOUT_MS,
+                        &self.shutdown
+                    )
+                    .unwrap_or(false)
                 }
             }
         } else {
@@ -552,6 +643,7 @@ impl WorkerState {
 pub struct MediaMonitor {
     state: Arc<Mutex<MediaSnapshot>>,
     tx: mpsc::Sender<MediaMsg>,
+    shutdown: Arc<AtomicBool>,
     join: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -561,6 +653,8 @@ impl MediaMonitor {
         let state_bg = Arc::clone(&state);
         let (tx, rx) = mpsc::channel::<MediaMsg>();
         let tx_worker = tx.clone();
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let shutdown_bg = Arc::clone(&shutdown);
 
         let join = std::thread::Builder::new()
             .name("smtc-sensor".into())
@@ -569,13 +663,32 @@ impl MediaMonitor {
                 let _com = ComGuard::init_mta();
                 let wic: Option<IWICImagingFactory> = None;
                 let mut manager = None;
+                let mut pending_cmds = Vec::new();
                 for delay_ms in [0u64, 500, 1_000, 2_000, 4_000] {
-                    if delay_ms > 0 {
-                        std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                    if shutdown_bg.load(Ordering::Acquire) {
+                        return;
                     }
-                    if let Ok(op) = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
-                        && let Ok(mgr) = op.join()
-                    {
+                    if delay_ms > 0 {
+                        let deadline = Instant::now() + Duration::from_millis(delay_ms);
+                        loop {
+                            let rem = deadline.saturating_duration_since(Instant::now());
+                            if rem.is_zero() {
+                                break;
+                            }
+                            match rx.recv_timeout(rem) {
+                                Ok(MediaMsg::Shutdown)
+                                | Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                                Ok(MediaMsg::Command(c)) => pending_cmds.push(c),
+                                Ok(MediaMsg::Refresh) => {}
+                                Err(mpsc::RecvTimeoutError::Timeout) => break,
+                            }
+                        }
+                    }
+                    if let Some(mgr) = await_op!(
+                        GlobalSystemMediaTransportControlsSessionManager::RequestAsync(),
+                        WINRT_ASYNC_TIMEOUT_MS,
+                        &shutdown_bg
+                    ) {
                         manager = Some(mgr);
                         break;
                     }
@@ -600,16 +713,25 @@ impl MediaMonitor {
                 let mut worker = WorkerState {
                     wic,
                     cover_cache: CoverLruCache::default(),
+                    failed_covers: VecDeque::with_capacity(MAX_FAILED_COVER_CACHE),
                     last_app_id: None,
                     hooks: Vec::new(),
                     active_session: None,
                     active_start_100ns: 0,
                     tx_worker,
                     dirty,
+                    shutdown: Arc::clone(&shutdown_bg),
                 };
                 worker.sync_and_publish(&manager, &state_bg, hwnd_raw);
+                for cmd in pending_cmds {
+                    worker.execute_command(cmd);
+                    worker.sync_and_publish(&manager, &state_bg, hwnd_raw);
+                }
 
-                while let Ok(msg) = rx.recv() {
+                while !shutdown_bg.load(Ordering::Acquire) {
+                    let Ok(msg) = rx.recv() else {
+                        break;
+                    };
                     match msg {
                         MediaMsg::Refresh => worker.sync_and_publish(&manager, &state_bg, hwnd_raw),
                         MediaMsg::Command(cmd) => {
@@ -627,7 +749,12 @@ impl MediaMonitor {
             })
             .ok();
 
-        Self { state, tx, join }
+        Self {
+            state,
+            tx,
+            shutdown,
+            join,
+        }
     }
 
     pub fn snapshot(&self) -> MediaSnapshot {
@@ -637,10 +764,23 @@ impl MediaMonitor {
     pub fn send(&self, cmd: MediaCommand) {
         let _ = self.tx.send(MediaMsg::Command(cmd));
     }
+
+    /// Updates local timeline state immediately for 144Hz scrubbing feedback while dispatching SMTC seek.
+    pub fn seek_optimistic(&self, secs: u64, now_ms: u64) {
+        if let Ok(mut guard) = self.state.lock()
+            && !guard.is_live
+            && guard.duration_secs > 0
+        {
+            guard.position_secs = secs.min(guard.duration_secs);
+            guard.updated_ms = now_ms;
+        }
+        let _ = self.tx.send(MediaMsg::Command(MediaCommand::SeekToSecs(secs)));
+    }
 }
 
 impl Drop for MediaMonitor {
     fn drop(&mut self) {
+        self.shutdown.store(true, Ordering::Release);
         let _ = self.tx.send(MediaMsg::Shutdown);
         if let Some(j) = self.join.take() {
             let _ = j.join();

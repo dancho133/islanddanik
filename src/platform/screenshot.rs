@@ -1,5 +1,6 @@
 use crate::platform::WM_APP_SCREENSHOT_DONE;
 use crate::services::clipboard::write_clipboard_bgra_dib;
+use std::cell::RefCell;
 use std::mem::size_of;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -7,33 +8,39 @@ use std::sync::{Mutex, OnceLock};
 use tiny_skia::{IntSize, Pixmap};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, BitBlt, CAPTUREBLT,
-    CreateCompatibleDC, CreateDIBSection, CreatePen, CreateSolidBrush, DIB_RGB_COLORS, DeleteDC,
-    DeleteObject, DrawTextW, GetDC, GetStockObject, HBITMAP, HDC, HGDIOBJ, HOLLOW_BRUSH,
-    PS_SOLID, PatBlt, ReleaseDC, SRCCOPY, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
-    AlphaBlend,
+    AC_SRC_OVER, AlphaBlend, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, BitBlt,
+    CAPTUREBLT, CreateCompatibleBitmap, CreateCompatibleDC, CreateDIBSection, CreatePen,
+    CreateSolidBrush, DIB_RGB_COLORS, DeleteDC, DeleteObject, DrawTextW, GetDC, GetStockObject,
+    HBITMAP, HDC, HGDIOBJ, HOLLOW_BRUSH, PS_SOLID, PatBlt, ReleaseDC, SRCCOPY, SelectObject,
+    SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetLocalTime;
-use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    HOT_KEY_MODIFIERS, RegisterHotKey, ReleaseCapture, SetCapture, UnregisterHotKey, VK_ESCAPE,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    GWLP_USERDATA, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, IDC_CROSS, LoadCursorW,
-    PostMessageW, PostQuitMessage, RegisterClassExW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_SHOW, SetForegroundWindow, SetWindowLongPtrW,
-    TranslateMessage, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    GWLP_USERDATA, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, IDC_CROSS, IsWindow,
+    LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassExW, SM_CXVIRTUALSCREEN,
+    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_SHOW, SetForegroundWindow,
+    SetWindowLongPtrW, TranslateMessage, WM_CAPTURECHANGED, WM_DESTROY, WM_ERASEBKGND, WM_HOTKEY,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY, WM_PAINT, WM_RBUTTONUP,
+    WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::w;
 
-static SCREENSHOT_ACTIVE: AtomicBool = AtomicBool::new(false);
-static LAST_SCREENSHOT_OUT: OnceLock<Mutex<Option<Result<Option<PathBuf>, String>>>> = OnceLock::new();
+const HOTKEY_CAPTURE_ESC: i32 = 1;
 
-fn result_slot() -> &'static Mutex<Option<Result<Option<PathBuf>, String>>> {
+type ScreenshotOutcome = Result<Option<PathBuf>, String>;
+static SCREENSHOT_ACTIVE: AtomicBool = AtomicBool::new(false);
+static LAST_SCREENSHOT_OUT: OnceLock<Mutex<Option<ScreenshotOutcome>>> = OnceLock::new();
+
+fn result_slot() -> &'static Mutex<Option<ScreenshotOutcome>> {
     LAST_SCREENSHOT_OUT.get_or_init(|| Mutex::new(None))
 }
 
-pub fn take_last_screenshot_result() -> Option<Result<Option<PathBuf>, String>> {
+pub fn take_last_screenshot_result() -> Option<ScreenshotOutcome> {
     result_slot().lock().unwrap_or_else(|e| e.into_inner()).take()
 }
 
@@ -76,7 +83,7 @@ pub fn crop_bgra_region(
     for row in 0..rh as usize {
         let row_off = ((ry as usize) + row) * src_stride + (rx as usize) * 4;
         let slice = &src_bgra[row_off..row_off + (rw as usize) * 4];
-        for px in slice.chunks_exact(4) {
+        for px in slice.as_chunks::<4>().0 {
             bgra.extend_from_slice(&[px[0], px[1], px[2], 255]);
             rgba.extend_from_slice(&[px[2], px[1], px[0], 255]);
         }
@@ -107,9 +114,64 @@ struct CaptureDib {
 impl Drop for CaptureDib {
     fn drop(&mut self) {
         unsafe {
-            let _ = SelectObject(self.mem_dc, self.old);
-            let _ = DeleteObject(self.bmp.into());
-            let _ = DeleteDC(self.mem_dc);
+            if !self.mem_dc.is_invalid() {
+                if !self.old.is_invalid() {
+                    let _ = SelectObject(self.mem_dc, self.old);
+                }
+                if !self.bmp.is_invalid() {
+                    let _ = DeleteObject(self.bmp.into());
+                }
+                let _ = DeleteDC(self.mem_dc);
+            } else if !self.bmp.is_invalid() {
+                let _ = DeleteObject(self.bmp.into());
+            }
+        }
+    }
+}
+
+struct CompatibleSurface {
+    dc: HDC,
+    bmp: HBITMAP,
+    old: HGDIOBJ,
+}
+
+impl CompatibleSurface {
+    fn new(screen_dc: HDC, w: i32, h: i32) -> Result<Self, String> {
+        unsafe {
+            let dc = CreateCompatibleDC(Some(screen_dc));
+            if dc.is_invalid() {
+                return Err("CreateCompatibleDC failed".into());
+            }
+            let bmp = CreateCompatibleBitmap(screen_dc, w, h);
+            if bmp.is_invalid() {
+                let _ = DeleteDC(dc);
+                return Err("CreateCompatibleBitmap failed".into());
+            }
+            let old = SelectObject(dc, HGDIOBJ(bmp.0));
+            if old.is_invalid() {
+                let _ = DeleteObject(bmp.into());
+                let _ = DeleteDC(dc);
+                return Err("SelectObject failed".into());
+            }
+            Ok(Self { dc, bmp, old })
+        }
+    }
+}
+
+impl Drop for CompatibleSurface {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.dc.is_invalid() {
+                if !self.old.is_invalid() {
+                    let _ = SelectObject(self.dc, self.old);
+                }
+                if !self.bmp.is_invalid() {
+                    let _ = DeleteObject(self.bmp.into());
+                }
+                let _ = DeleteDC(self.dc);
+            } else if !self.bmp.is_invalid() {
+                let _ = DeleteObject(self.bmp.into());
+            }
         }
     }
 }
@@ -121,6 +183,9 @@ pub fn capture_virtual_screen_bgra() -> Result<(i32, i32, u32, u32, Vec<u8>), St
         let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1) as u32;
         let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1) as u32;
         let screen_dc = GetDC(None);
+        if screen_dc.is_invalid() {
+            return Err("GetDC(None) failed".into());
+        }
         let mem_dc = CreateCompatibleDC(Some(screen_dc));
         if mem_dc.is_invalid() {
             let _ = ReleaseDC(None, screen_dc);
@@ -176,7 +241,9 @@ fn create_dib_from_bgra(bgra: &[u8], w: u32, h: u32) -> Result<CaptureDib, Strin
     unsafe {
         let screen_dc = GetDC(None);
         let mem_dc = CreateCompatibleDC(Some(screen_dc));
-        let _ = ReleaseDC(None, screen_dc);
+        if !screen_dc.is_invalid() {
+            let _ = ReleaseDC(None, screen_dc);
+        }
         if mem_dc.is_invalid() {
             return Err("CreateCompatibleDC failed".into());
         }
@@ -198,6 +265,11 @@ fn create_dib_from_bgra(bgra: &[u8], w: u32, h: u32) -> Result<CaptureDib, Strin
             return Err("CreateDIBSection failed".into());
         };
         let old = SelectObject(mem_dc, HGDIOBJ(bmp.0));
+        if old.is_invalid() {
+            let _ = DeleteObject(bmp.into());
+            let _ = DeleteDC(mem_dc);
+            return Err("SelectObject failed".into());
+        }
         if !bits.is_null() && bgra.len() == (w as usize * h as usize * 4) {
             std::ptr::copy_nonoverlapping(bgra.as_ptr(), bits as *mut u8, bgra.len());
         }
@@ -214,12 +286,8 @@ fn create_dib_from_bgra(bgra: &[u8], w: u32, h: u32) -> Result<CaptureDib, Strin
 
 struct CaptureState {
     dib: CaptureDib,
-    dim_dc: HDC,
-    dim_bmp: HBITMAP,
-    dim_old: HGDIOBJ,
-    back_dc: HDC,
-    back_bmp: HBITMAP,
-    back_old: HGDIOBJ,
+    dim: CompatibleSurface,
+    back: CompatibleSurface,
     dragging: bool,
     start_x: i32,
     start_y: i32,
@@ -229,161 +297,296 @@ struct CaptureState {
     outcome: Option<Result<Option<PathBuf>, String>>,
 }
 
-impl Drop for CaptureState {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = SelectObject(self.dim_dc, self.dim_old);
-            let _ = DeleteObject(self.dim_bmp.into());
-            let _ = DeleteDC(self.dim_dc);
-            let _ = SelectObject(self.back_dc, self.back_old);
-            let _ = DeleteObject(self.back_bmp.into());
-            let _ = DeleteDC(self.back_dc);
-        }
-    }
-}
-
 unsafe extern "system" fn capture_wnd_proc(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if msg == WM_ERASEBKGND {
+        return LRESULT(1);
+    }
+    if msg == WM_DESTROY {
+        unsafe {
+            let _ = UnregisterHotKey(Some(hwnd), HOTKEY_CAPTURE_ESC);
+            PostQuitMessage(0);
+        }
+        return LRESULT(0);
+    }
+    if msg == WM_NCDESTROY {
+        unsafe {
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        }
+    }
+
     let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
     if ptr == 0 {
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     }
-    let st = unsafe { &mut *(ptr as *mut CaptureState) };
+    let cell = unsafe { &*(ptr as *const RefCell<CaptureState>) };
     match msg {
-        WM_ERASEBKGND => LRESULT(1),
-        WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 => {
-            st.outcome = Some(Ok(None));
+        WM_HOTKEY if wparam.0 as i32 == HOTKEY_CAPTURE_ESC => {
+            let was_dragging = if let Ok(mut st) = cell.try_borrow_mut() {
+                let d = st.dragging;
+                st.dragging = false;
+                st.outcome = Some(Ok(None));
+                d
+            } else {
+                false
+            };
             unsafe {
+                if was_dragging {
+                    let _ = ReleaseCapture();
+                }
+                let _ = DestroyWindow(hwnd);
+            }
+            LRESULT(0)
+        }
+        WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 => {
+            let was_dragging = if let Ok(mut st) = cell.try_borrow_mut() {
+                let d = st.dragging;
+                st.dragging = false;
+                st.outcome = Some(Ok(None));
+                d
+            } else {
+                false
+            };
+            unsafe {
+                if was_dragging {
+                    let _ = ReleaseCapture();
+                }
                 let _ = DestroyWindow(hwnd);
             }
             LRESULT(0)
         }
         WM_RBUTTONUP => {
-            st.outcome = Some(Ok(None));
+            let was_dragging = if let Ok(mut st) = cell.try_borrow_mut() {
+                let d = st.dragging;
+                st.dragging = false;
+                st.outcome = Some(Ok(None));
+                d
+            } else {
+                false
+            };
             unsafe {
+                if was_dragging {
+                    let _ = ReleaseCapture();
+                }
                 let _ = DestroyWindow(hwnd);
+            }
+            LRESULT(0)
+        }
+        WM_CAPTURECHANGED => {
+            let changed = if let Ok(mut st) = cell.try_borrow_mut() {
+                let d = st.dragging;
+                st.dragging = false;
+                d
+            } else {
+                false
+            };
+            if changed {
+                unsafe {
+                    let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(hwnd), None, false);
+                }
             }
             LRESULT(0)
         }
         WM_LBUTTONDOWN => {
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
-            st.dragging = true;
-            st.start_x = x;
-            st.start_y = y;
-            st.cur_x = x;
-            st.cur_y = y;
-            unsafe {
-                let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(hwnd), None, false);
+            let changed = if let Ok(mut st) = cell.try_borrow_mut() {
+                st.dragging = true;
+                st.start_x = x;
+                st.start_y = y;
+                st.cur_x = x;
+                st.cur_y = y;
+                true
+            } else {
+                false
+            };
+            if changed {
+                unsafe {
+                    let _ = SetCapture(hwnd);
+                    let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(hwnd), None, false);
+                }
             }
             LRESULT(0)
         }
-        WM_MOUSEMOVE if st.dragging => {
-            st.cur_x = (lparam.0 & 0xFFFF) as i16 as i32;
-            st.cur_y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
-            unsafe {
-                let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(hwnd), None, false);
+        WM_MOUSEMOVE => {
+            let should_paint = if let Ok(mut st) = cell.try_borrow_mut() {
+                if st.dragging {
+                    st.cur_x = (lparam.0 & 0xFFFF) as i16 as i32;
+                    st.cur_y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            if should_paint {
+                unsafe {
+                    let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(hwnd), None, false);
+                }
+                return LRESULT(0);
             }
-            LRESULT(0)
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
-        WM_LBUTTONUP if st.dragging => {
-            st.dragging = false;
-            st.cur_x = (lparam.0 & 0xFFFF) as i16 as i32;
-            st.cur_y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
-            if let Some([rx, ry, rw, rh]) = normalize_drag_rect(
-                st.start_x,
-                st.start_y,
-                st.cur_x,
-                st.cur_y,
-                st.dib.width as i32,
-                st.dib.height as i32,
-            ) {
-                if let Some((bgra_crop, rgba_crop)) = crop_bgra_region(
-                    &st.dib.bgra,
-                    st.dib.width,
-                    st.dib.height,
-                    rx as u32,
-                    ry as u32,
-                    rw as u32,
-                    rh as u32,
-                ) {
-                    let _ = write_clipboard_bgra_dib(hwnd, &bgra_crop, rw as u32, rh as u32);
+        WM_LBUTTONUP => {
+            enum UpAction {
+                Ignore,
+                Cancel,
+                Save {
+                    bgra_crop: Vec<u8>,
+                    rgba_crop: Vec<u8>,
+                    rw: u32,
+                    rh: u32,
+                    save_dir: PathBuf,
+                },
+            }
+            let action = if let Ok(mut st) = cell.try_borrow_mut() {
+                if !st.dragging {
+                    UpAction::Ignore
+                } else {
+                    st.dragging = false;
+                    st.cur_x = (lparam.0 & 0xFFFF) as i16 as i32;
+                    st.cur_y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+                    if let Some([rx, ry, rw, rh]) = normalize_drag_rect(
+                        st.start_x,
+                        st.start_y,
+                        st.cur_x,
+                        st.cur_y,
+                        st.dib.width as i32,
+                        st.dib.height as i32,
+                    ) {
+                        if let Some((bgra_crop, rgba_crop)) = crop_bgra_region(
+                            &st.dib.bgra,
+                            st.dib.width,
+                            st.dib.height,
+                            rx as u32,
+                            ry as u32,
+                            rw as u32,
+                            rh as u32,
+                        ) {
+                            UpAction::Save {
+                                bgra_crop,
+                                rgba_crop,
+                                rw: rw as u32,
+                                rh: rh as u32,
+                                save_dir: st.save_dir.clone(),
+                            }
+                        } else {
+                            st.outcome = Some(Ok(None));
+                            UpAction::Cancel
+                        }
+                    } else {
+                        st.outcome = Some(Ok(None));
+                        UpAction::Cancel
+                    }
+                }
+            } else {
+                UpAction::Ignore
+            };
+
+            match action {
+                UpAction::Ignore => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+                UpAction::Cancel => {
+                    unsafe {
+                        let _ = ReleaseCapture();
+                        let _ = DestroyWindow(hwnd);
+                    }
+                    LRESULT(0)
+                }
+                UpAction::Save {
+                    bgra_crop,
+                    rgba_crop,
+                    rw,
+                    rh,
+                    save_dir,
+                } => {
+                    // RefCell borrow is dropped before calling ReleaseCapture, clipboard, or DestroyWindow.
+                    unsafe {
+                        let _ = ReleaseCapture();
+                    }
+                    let _ = write_clipboard_bgra_dib(hwnd, &bgra_crop, rw, rh);
                     let lt = unsafe { GetLocalTime() };
                     let fname = format!(
                         "shot_{:04}{:02}{:02}_{:02}{:02}{:02}_{:03}.png",
                         lt.wYear, lt.wMonth, lt.wDay, lt.wHour, lt.wMinute, lt.wSecond, lt.wMilliseconds
                     );
-                    let out_path = st.save_dir.join(fname);
-                    st.outcome = Some(
-                        save_rgba_png(&out_path, rgba_crop, rw as u32, rh as u32)
-                            .map(|_| Some(out_path)),
-                    );
+                    let out_path = save_dir.join(fname);
+                    let outcome = save_rgba_png(&out_path, rgba_crop, rw, rh).map(|_| Some(out_path));
+                    if let Ok(mut st) = cell.try_borrow_mut() {
+                        st.outcome = Some(outcome);
+                    }
+                    unsafe {
+                        let _ = DestroyWindow(hwnd);
+                    }
+                    LRESULT(0)
                 }
-            } else {
-                st.outcome = Some(Ok(None));
             }
-            unsafe {
-                let _ = DestroyWindow(hwnd);
-            }
-            LRESULT(0)
         }
         WM_PAINT => unsafe {
             let mut ps = windows::Win32::Graphics::Gdi::PAINTSTRUCT::default();
             let hdc = windows::Win32::Graphics::Gdi::BeginPaint(hwnd, &mut ps);
-            let w = st.dib.width as i32;
-            let h = st.dib.height as i32;
-            let _ = BitBlt(st.back_dc, 0, 0, w, h, Some(st.dib.mem_dc), 0, 0, SRCCOPY);
-            let blend = BLENDFUNCTION {
-                BlendOp: AC_SRC_OVER as u8,
-                BlendFlags: 0,
-                SourceConstantAlpha: 105,
-                AlphaFormat: 0,
-            };
-            let _ = AlphaBlend(st.back_dc, 0, 0, w, h, st.dim_dc, 0, 0, 1, 1, blend);
-
-            if st.dragging
-                && let Some([rx, ry, rw, rh]) =
-                    normalize_drag_rect(st.start_x, st.start_y, st.cur_x, st.cur_y, w, h)
-            {
-                let _ = BitBlt(st.back_dc, rx, ry, rw, rh, Some(st.dib.mem_dc), rx, ry, SRCCOPY);
-                let pen = CreatePen(PS_SOLID, 2, windows::Win32::Foundation::COLORREF(0x00FF840A));
-                let old_pen = SelectObject(st.back_dc, HGDIOBJ(pen.0));
-                let old_br = SelectObject(st.back_dc, GetStockObject(HOLLOW_BRUSH));
-                let _ = windows::Win32::Graphics::Gdi::Rectangle(st.back_dc, rx, ry, rx + rw, ry + rh);
-                let _ = SelectObject(st.back_dc, old_br);
-                let _ = SelectObject(st.back_dc, old_pen);
-                let _ = DeleteObject(pen.into());
-
-                let lbl = format!("{} × {}", rw, rh);
-                let mut wide: Vec<u16> = lbl.encode_utf16().collect();
-                let ty = if ry > 28 { ry - 26 } else { ry + 6 };
-                let mut tr = RECT {
-                    left: rx,
-                    top: ty,
-                    right: rx + 110,
-                    bottom: ty + 22,
+            if let Ok(st) = cell.try_borrow() {
+                let w = st.dib.width as i32;
+                let h = st.dib.height as i32;
+                let _ = BitBlt(st.back.dc, 0, 0, w, h, Some(st.dib.mem_dc), 0, 0, SRCCOPY);
+                let blend = BLENDFUNCTION {
+                    BlendOp: AC_SRC_OVER as u8,
+                    BlendFlags: 0,
+                    SourceConstantAlpha: 105,
+                    AlphaFormat: 0,
                 };
-                let bg_br = CreateSolidBrush(windows::Win32::Foundation::COLORREF(0x00101014));
-                let _ = windows::Win32::Graphics::Gdi::FillRect(st.back_dc, &tr, bg_br);
-                let _ = DeleteObject(bg_br.into());
-                let _ = SetBkMode(st.back_dc, TRANSPARENT);
-                let _ = SetTextColor(st.back_dc, windows::Win32::Foundation::COLORREF(0x00FFFFFF));
-                let _ = DrawTextW(st.back_dc, &mut wide, &mut tr, windows::Win32::Graphics::Gdi::DT_CENTER | windows::Win32::Graphics::Gdi::DT_VCENTER | windows::Win32::Graphics::Gdi::DT_SINGLELINE);
+                let _ = AlphaBlend(st.back.dc, 0, 0, w, h, st.dim.dc, 0, 0, 1, 1, blend);
+
+                if st.dragging
+                    && let Some([rx, ry, rw, rh]) =
+                        normalize_drag_rect(st.start_x, st.start_y, st.cur_x, st.cur_y, w, h)
+                {
+                    let _ = BitBlt(st.back.dc, rx, ry, rw, rh, Some(st.dib.mem_dc), rx, ry, SRCCOPY);
+                    let pen = CreatePen(PS_SOLID, 2, windows::Win32::Foundation::COLORREF(0x00FF840A));
+                    if !pen.is_invalid() {
+                        let old_pen = SelectObject(st.back.dc, HGDIOBJ(pen.0));
+                        let old_br = SelectObject(st.back.dc, GetStockObject(HOLLOW_BRUSH));
+                        let _ = windows::Win32::Graphics::Gdi::Rectangle(st.back.dc, rx, ry, rx + rw, ry + rh);
+                        let _ = SelectObject(st.back.dc, old_br);
+                        let _ = SelectObject(st.back.dc, old_pen);
+                        let _ = DeleteObject(pen.into());
+                    }
+
+                    let lbl = format!("{} × {}", rw, rh);
+                    let mut wide: Vec<u16> = lbl.encode_utf16().collect();
+                    let ty = if ry > 28 { ry - 26 } else { ry + 6 };
+                    let mut tr = RECT {
+                        left: rx,
+                        top: ty,
+                        right: rx + 110,
+                        bottom: ty + 22,
+                    };
+                    let bg_br = CreateSolidBrush(windows::Win32::Foundation::COLORREF(0x00101014));
+                    if !bg_br.is_invalid() {
+                        let _ = windows::Win32::Graphics::Gdi::FillRect(st.back.dc, &tr, bg_br);
+                        let _ = DeleteObject(bg_br.into());
+                    }
+                    let _ = SetBkMode(st.back.dc, TRANSPARENT);
+                    let _ = SetTextColor(st.back.dc, windows::Win32::Foundation::COLORREF(0x00FFFFFF));
+                    let _ = DrawTextW(
+                        st.back.dc,
+                        &mut wide,
+                        &mut tr,
+                        windows::Win32::Graphics::Gdi::DT_CENTER
+                            | windows::Win32::Graphics::Gdi::DT_VCENTER
+                            | windows::Win32::Graphics::Gdi::DT_SINGLELINE,
+                    );
+                }
+                let _ = BitBlt(hdc, 0, 0, w, h, Some(st.back.dc), 0, 0, SRCCOPY);
             }
-            let _ = BitBlt(hdc, 0, 0, w, h, Some(st.back_dc), 0, 0, SRCCOPY);
             let _ = windows::Win32::Graphics::Gdi::EndPaint(hwnd, &ps);
             LRESULT(0)
         },
-        WM_DESTROY => {
-            unsafe {
-                PostQuitMessage(0);
-            }
-            LRESULT(0)
-        }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
 }
@@ -426,15 +629,15 @@ fn run_capture_session(save_dir: PathBuf) -> Result<Option<PathBuf>, String> {
 
     unsafe {
         let screen_dc = GetDC(None);
-        let dim_dc = CreateCompatibleDC(Some(screen_dc));
-        let dim_bmp = windows::Win32::Graphics::Gdi::CreateCompatibleBitmap(screen_dc, 1, 1);
-        let dim_old = SelectObject(dim_dc, HGDIOBJ(dim_bmp.0));
-        let _ = PatBlt(dim_dc, 0, 0, 1, 1, windows::Win32::Graphics::Gdi::BLACKNESS);
-
-        let back_dc = CreateCompatibleDC(Some(screen_dc));
-        let back_bmp = windows::Win32::Graphics::Gdi::CreateCompatibleBitmap(screen_dc, vw as i32, vh as i32);
-        let back_old = SelectObject(back_dc, HGDIOBJ(back_bmp.0));
+        if screen_dc.is_invalid() {
+            return Err("GetDC(None) failed".into());
+        }
+        let dim_res = CompatibleSurface::new(screen_dc, 1, 1);
+        let back_res = CompatibleSurface::new(screen_dc, vw as i32, vh as i32);
         let _ = ReleaseDC(None, screen_dc);
+        let dim = dim_res?;
+        let back = back_res?;
+        let _ = PatBlt(dim.dc, 0, 0, 1, 1, windows::Win32::Graphics::Gdi::BLACKNESS);
 
         let hmod = GetModuleHandleW(None).map_err(|e| format!("GetModuleHandleW: {}", e))?;
         let cls = w!("LightIslandScreenshot");
@@ -465,14 +668,10 @@ fn run_capture_session(save_dir: PathBuf) -> Result<Option<PathBuf>, String> {
         )
         .map_err(|e| format!("capture CreateWindowExW: {}", e))?;
 
-        let state = Box::new(CaptureState {
+        let state = Box::new(RefCell::new(CaptureState {
             dib,
-            dim_dc,
-            dim_bmp,
-            dim_old,
-            back_dc,
-            back_bmp,
-            back_old,
+            dim,
+            back,
             dragging: false,
             start_x: 0,
             start_y: 0,
@@ -480,9 +679,15 @@ fn run_capture_session(save_dir: PathBuf) -> Result<Option<PathBuf>, String> {
             cur_y: 0,
             save_dir,
             outcome: None,
-        });
+        }));
         let ptr = Box::into_raw(state);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, ptr as isize);
+        let _ = RegisterHotKey(
+            Some(hwnd),
+            HOTKEY_CAPTURE_ESC,
+            HOT_KEY_MODIFIERS(0),
+            VK_ESCAPE.0 as u32,
+        );
         let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(hwnd, SW_SHOW);
         let _ = SetForegroundWindow(hwnd);
 
@@ -492,8 +697,14 @@ fn run_capture_session(save_dir: PathBuf) -> Result<Option<PathBuf>, String> {
             DispatchMessageW(&msg);
         }
 
-        let mut finished = Box::from_raw(ptr);
-        finished.outcome.take().unwrap_or(Ok(None))
+        if IsWindow(Some(hwnd)).as_bool() {
+            let _ = UnregisterHotKey(Some(hwnd), HOTKEY_CAPTURE_ESC);
+            let _ = SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            let _ = DestroyWindow(hwnd);
+        }
+        let finished = Box::from_raw(ptr);
+        let mut st = finished.borrow_mut();
+        st.outcome.take().unwrap_or(Ok(None))
     }
 }
 
@@ -508,7 +719,7 @@ mod tests {
 
         // 4x4 BGRA source (blue pixel = [255, 10, 20, 255])
         let mut src = vec![0u8; 4 * 4 * 4];
-        for px in src.chunks_exact_mut(4) {
+        for px in src.as_chunks_mut::<4>().0 {
             px.copy_from_slice(&[255, 10, 20, 255]);
         }
         let (bgra, rgba) = crop_bgra_region(&src, 4, 4, 1, 1, 2, 2).expect("crop 2x2");

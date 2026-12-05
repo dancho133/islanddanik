@@ -35,14 +35,18 @@ const ICON_VOLUMEMUTE: &[ShapePrim] = &[
 ];
 
 const ICON_AIRPODS: &[ShapePrim] = &[
-    ShapePrim::Path { d: "M7.2 5.25c-2.3 0-4.1 1.72-4.1 3.95 0 2.08 1.56 3.74 3.6 3.92l.35 4.88c.05.72.65 1.25 1.37 1.25.76 0 1.35-.64 1.29-1.4l-.45-5.65c1.12-.72 1.84-1.92 1.84-3.3 0-2.05-1.7-3.65-3.9-3.65Zm-.55 4.85a1.15 1.15 0 1 1 0-2.3 1.15 1.15 0 0 1 0 2.3Z", fill_opacity: Some(1.0000_f32), stroke_opacity: None, stroke_width: 0.0000_f32, round: false },
-    ShapePrim::Path { d: "M16.8 5.25c2.3 0 4.1 1.72 4.1 3.95 0 2.08-1.56 3.74-3.6 3.92l-.35 4.88c-.05.72-.65 1.25-1.37 1.25-.76 0-1.35-.64-1.29-1.4l.45-5.65c-1.12-.72-1.84-1.92-1.84-3.3 0-2.05 1.7-3.65 3.9-3.65Zm.55 4.85a1.15 1.15 0 1 0 0-2.3 1.15 1.15 0 0 0 0 2.3Z", fill_opacity: Some(0.7200_f32), stroke_opacity: None, stroke_width: 0.0000_f32, round: false },
+    ShapePrim::Path { d: "M4.55 5.15C3.05 5.05 1.55 6.05 1.45 7.65C1.35 9.25 2.75 10.45 4.45 10.35C3.92 9.45 3.92 6.35 4.45 5.15Z", fill_opacity: Some(0.4400_f32), stroke_opacity: None, stroke_width: 0.0000_f32, round: false },
+    ShapePrim::Path { d: "M4.45 5.05C5.35 3.15 8.25 2.95 9.85 4.55C11.15 5.85 10.85 8.55 9.45 10.55C9.00 11.20 9.10 12.60 9.35 15.10L9.75 19.65C9.80 20.65 7.55 20.75 7.45 19.75L7.05 13.75C6.95 12.15 6.35 11.35 4.85 10.65C3.95 10.15 3.85 6.35 4.45 5.05ZM7.55 5.45C6.65 5.50 6.50 8.55 7.45 8.65C8.35 8.55 8.45 5.50 7.55 5.45ZM8.55 14.35C8.20 14.35 8.15 16.75 8.55 16.75C8.95 16.75 8.90 14.35 8.55 14.35Z", fill_opacity: Some(0.9000_f32), stroke_opacity: None, stroke_width: 0.0000_f32, round: false },
+    ShapePrim::Path { d: "M6.15 4.05C7.35 3.70 8.85 4.25 9.75 5.45C9.35 5.65 8.75 5.15 8.05 4.75C7.35 4.40 6.55 4.35 6.15 4.05Z", fill_opacity: Some(0.9800_f32), stroke_opacity: None, stroke_width: 0.0000_f32, round: false },
+    ShapePrim::Path { d: "M19.45 5.15C20.95 5.05 22.45 6.05 22.55 7.65C22.65 9.25 21.25 10.45 19.55 10.35C20.08 9.45 20.08 6.35 19.55 5.15Z", fill_opacity: Some(0.4000_f32), stroke_opacity: None, stroke_width: 0.0000_f32, round: false },
+    ShapePrim::Path { d: "M19.55 5.05C20.15 6.35 20.05 10.15 19.15 10.65C17.65 11.35 17.05 12.15 16.95 13.75L16.55 19.75C16.45 20.75 14.20 20.65 14.25 19.65L14.65 15.10C14.90 12.60 15.00 11.20 14.55 10.55C13.15 8.55 12.85 5.85 14.15 4.55C15.75 2.95 18.65 3.15 19.55 5.05ZM16.45 5.45C15.55 5.50 15.65 8.55 16.55 8.65C17.50 8.55 17.35 5.50 16.45 5.45ZM15.45 14.35C15.10 14.35 15.05 16.75 15.45 16.75C15.85 16.75 15.80 14.35 15.45 14.35Z", fill_opacity: Some(0.8200_f32), stroke_opacity: None, stroke_width: 0.0000_f32, round: false },
+    ShapePrim::Path { d: "M17.85 4.05C16.65 3.70 15.15 4.25 14.25 5.45C14.65 5.65 15.25 5.15 15.95 4.75C16.65 4.40 17.45 4.35 17.85 4.05Z", fill_opacity: Some(0.9500_f32), stroke_opacity: None, stroke_width: 0.0000_f32, round: false },
 ];
 
 const ICON_HEADPHONES: &[ShapePrim] = &[
-    ShapePrim::Path { d: "M4.25 13.5v-1A7.75 7.75 0 0 1 19.75 12.5v1", fill_opacity: None, stroke_opacity: Some(0.4500_f32), stroke_width: 2.3000_f32, round: true },
-    ShapePrim::Rect { x: 2.7500_f32, y: 12.0000_f32, w: 4.5000_f32, h: 7.7500_f32, rx: 2.2500_f32, fill_opacity: Some(1.0000_f32), stroke_opacity: None, stroke_width: 0.0000_f32 },
-    ShapePrim::Rect { x: 16.7500_f32, y: 12.0000_f32, w: 4.5000_f32, h: 7.7500_f32, rx: 2.2500_f32, fill_opacity: Some(1.0000_f32), stroke_opacity: None, stroke_width: 0.0000_f32 },
+    ShapePrim::Rect { x: 3.2000_f32, y: 14.0000_f32, w: 4.6000_f32, h: 6.8000_f32, rx: 2.0000_f32, fill_opacity: Some(0.2800_f32), stroke_opacity: None, stroke_width: 0.0000_f32 },
+    ShapePrim::Rect { x: 16.2000_f32, y: 14.0000_f32, w: 4.6000_f32, h: 6.8000_f32, rx: 2.0000_f32, fill_opacity: Some(0.2800_f32), stroke_opacity: None, stroke_width: 0.0000_f32 },
+    ShapePrim::Path { d: "M3 14h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a9 9 0 0 1 18 0v7a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3", fill_opacity: None, stroke_opacity: Some(0.9600_f32), stroke_width: 1.9000_f32, round: true },
 ];
 
 const ICON_MOUSE: &[ShapePrim] = &[
@@ -100,6 +104,34 @@ const ICON_WAVEFORM: &[ShapePrim] = &[
     ShapePrim::Rect { x: 11.0000_f32, y: 3.5000_f32, w: 2.4000_f32, h: 17.0000_f32, rx: 1.2000_f32, fill_opacity: Some(1.0000_f32), stroke_opacity: None, stroke_width: 0.0000_f32 },
     ShapePrim::Rect { x: 15.0000_f32, y: 7.5000_f32, w: 2.4000_f32, h: 9.0000_f32, rx: 1.2000_f32, fill_opacity: Some(0.8000_f32), stroke_opacity: None, stroke_width: 0.0000_f32 },
     ShapePrim::Rect { x: 19.0000_f32, y: 10.0000_f32, w: 2.4000_f32, h: 4.0000_f32, rx: 1.2000_f32, fill_opacity: Some(0.4500_f32), stroke_opacity: None, stroke_width: 0.0000_f32 },
+];
+
+const ICON_SNOWFLAKE: &[ShapePrim] = &[
+    ShapePrim::Path { d: "m10 20-1.25-2.5L6 18", fill_opacity: None, stroke_opacity: Some(0.9200_f32), stroke_width: 1.8500_f32, round: true },
+    ShapePrim::Path { d: "M10 4 8.75 6.5 6 6", fill_opacity: None, stroke_opacity: Some(0.9200_f32), stroke_width: 1.8500_f32, round: true },
+    ShapePrim::Path { d: "m14 20 1.25-2.5L18 18", fill_opacity: None, stroke_opacity: Some(0.9200_f32), stroke_width: 1.8500_f32, round: true },
+    ShapePrim::Path { d: "m14 4 1.25 2.5L18 6", fill_opacity: None, stroke_opacity: Some(0.9200_f32), stroke_width: 1.8500_f32, round: true },
+    ShapePrim::Path { d: "m17 21-3-6h-4", fill_opacity: None, stroke_opacity: Some(0.9600_f32), stroke_width: 1.8500_f32, round: true },
+    ShapePrim::Path { d: "m17 3-3 6 1.5 3", fill_opacity: None, stroke_opacity: Some(0.9600_f32), stroke_width: 1.8500_f32, round: true },
+    ShapePrim::Path { d: "M2 12h6.5L10 9", fill_opacity: None, stroke_opacity: Some(0.9600_f32), stroke_width: 1.8500_f32, round: true },
+    ShapePrim::Path { d: "m20 10-1.5 2 1.5 2", fill_opacity: None, stroke_opacity: Some(0.9200_f32), stroke_width: 1.8500_f32, round: true },
+    ShapePrim::Path { d: "M22 12h-6.5L14 15", fill_opacity: None, stroke_opacity: Some(0.9600_f32), stroke_width: 1.8500_f32, round: true },
+    ShapePrim::Path { d: "m4 10 1.5 2L4 14", fill_opacity: None, stroke_opacity: Some(0.9200_f32), stroke_width: 1.8500_f32, round: true },
+    ShapePrim::Path { d: "m7 21 3-6-1.5-3", fill_opacity: None, stroke_opacity: Some(0.9600_f32), stroke_width: 1.8500_f32, round: true },
+    ShapePrim::Path { d: "m7 3 3 6h4", fill_opacity: None, stroke_opacity: Some(0.9600_f32), stroke_width: 1.8500_f32, round: true },
+];
+
+const ICON_PALETTE: &[ShapePrim] = &[
+    ShapePrim::Path { d: "M12 22a1 1 0 0 1 0-20 10 9 0 0 1 10 9 5 5 0 0 1-5 5h-2.25a1.75 1.75 0 0 0-1.4 2.8l.3.4a1.75 1.75 0 0 1-1.4 2.8z", fill_opacity: Some(0.2000_f32), stroke_opacity: Some(0.9500_f32), stroke_width: 1.8500_f32, round: true },
+    ShapePrim::Circle { cx: 13.5000_f32, cy: 6.8000_f32, r: 1.0000_f32, fill_opacity: Some(0.9600_f32), stroke_opacity: None, stroke_width: 0.0000_f32 },
+    ShapePrim::Circle { cx: 17.3000_f32, cy: 10.5000_f32, r: 1.0000_f32, fill_opacity: Some(0.9600_f32), stroke_opacity: None, stroke_width: 0.0000_f32 },
+    ShapePrim::Circle { cx: 6.7000_f32, cy: 12.5000_f32, r: 1.0000_f32, fill_opacity: Some(0.9600_f32), stroke_opacity: None, stroke_width: 0.0000_f32 },
+    ShapePrim::Circle { cx: 8.7000_f32, cy: 7.6000_f32, r: 1.0000_f32, fill_opacity: Some(0.9600_f32), stroke_opacity: None, stroke_width: 0.0000_f32 },
+];
+
+const ICON_CALENDARPLUS: &[ShapePrim] = &[
+    ShapePrim::Path { d: "M21 11.5V5.5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v13.5a2 2 0 0 0 2 2h7.8", fill_opacity: Some(0.1600_f32), stroke_opacity: Some(0.9400_f32), stroke_width: 1.7500_f32, round: true },
+    ShapePrim::Path { d: "M16 2.5v3M8 2.5v3M3 9h18M16 18h6M19 15v6", fill_opacity: None, stroke_opacity: Some(0.9600_f32), stroke_width: 1.8500_f32, round: true },
 ];
 
 const ICON_SPEAKERBASE: &[ShapePrim] = &[
@@ -174,12 +206,7 @@ const ICON_GEMINI: &[ShapePrim] = &[
 ];
 
 const ICON_CHATGPT: &[ShapePrim] = &[
-    ShapePrim::Path { d: "M9.35 10.78 L9.35 5.30 C9.35 2.50 14.65 2.50 14.65 5.30 L14.65 9.41", fill_opacity: None, stroke_opacity: Some(0.9600_f32), stroke_width: 1.5000_f32, round: true },
-    ShapePrim::Path { d: "M11.73 9.10 L16.48 6.36 C18.90 4.96 21.55 9.54 19.13 10.94 L15.57 13.00", fill_opacity: None, stroke_opacity: Some(0.9600_f32), stroke_width: 1.5000_f32, round: true },
-    ShapePrim::Path { d: "M14.38 10.32 L19.13 13.06 C21.55 14.46 18.90 19.04 16.48 17.64 L12.92 15.59", fill_opacity: None, stroke_opacity: Some(0.9600_f32), stroke_width: 1.5000_f32, round: true },
-    ShapePrim::Path { d: "M14.65 13.22 L14.65 18.70 C14.65 21.50 9.35 21.50 9.35 18.70 L9.35 14.59", fill_opacity: None, stroke_opacity: Some(0.9600_f32), stroke_width: 1.5000_f32, round: true },
-    ShapePrim::Path { d: "M12.27 14.90 L7.52 17.64 C5.10 19.04 2.45 14.46 4.87 13.06 L8.43 11.00", fill_opacity: None, stroke_opacity: Some(0.9600_f32), stroke_width: 1.5000_f32, round: true },
-    ShapePrim::Path { d: "M9.62 13.68 L4.87 10.94 C2.45 9.54 5.10 4.96 7.52 6.36 L11.08 8.41", fill_opacity: None, stroke_opacity: Some(0.9600_f32), stroke_width: 1.5000_f32, round: true },
+    ShapePrim::Path { d: "M22.28 9.82 a5.98 5.98 0 0 0 -0.52 -4.91 a6.05 6.05 0 0 0 -6.51 -2.90 a6.07 6.07 0 0 0 -10.27 2.17 a5.98 5.98 0 0 0 -4.00 2.90 a6.05 6.05 0 0 0 0.74 7.10 a5.98 5.98 0 0 0 0.51 4.91 a6.05 6.05 0 0 0 6.51 2.90 a5.98 5.98 0 0 0 4.52 2.01 a6.06 6.06 0 0 0 5.77 -4.21 a5.99 5.99 0 0 0 4.00 -2.90 a6.06 6.06 0 0 0 -0.75 -7.07 Z M13.26 22.43 a4.48 4.48 0 0 1 -2.88 -1.04 l0.14 -0.08 l4.78 -2.76 a0.79 0.79 0 0 0 0.39 -0.68 v-6.74 l2.02 1.17 a0.07 0.07 0 0 1 0.04 0.05 v5.58 a4.50 4.50 0 0 1 -4.49 4.50 Z M3.60 18.30 a4.47 4.47 0 0 1 -0.54 -3.01 l0.14 0.09 l4.78 2.76 a0.77 0.77 0 0 0 0.78 0 l5.84 -3.37 v2.33 a0.08 0.08 0 0 1 -0.03 0.06 L9.74 19.95 a4.50 4.50 0 0 1 -6.14 -1.65 Z M2.34 7.90 a4.49 4.49 0 0 1 2.37 -1.97 V11.60 a0.77 0.77 0 0 0 0.39 0.68 l5.81 3.35 l-2.02 1.17 a0.08 0.08 0 0 1 -0.07 0 l-4.83 -2.79 A4.50 4.50 0 0 1 2.34 7.90 Z M18.94 11.76 L13.10 8.36 L15.12 7.20 a0.08 0.08 0 0 1 0.07 0 l4.83 2.79 a4.49 4.49 0 0 1 -0.68 8.10 v-5.68 a0.79 0.79 0 0 0 -0.40 -0.65 Z M20.95 8.74 l-0.14 -0.09 l-4.77 -2.78 a0.78 0.78 0 0 0 -0.79 0 L9.41 9.23 V6.90 a0.07 0.07 0 0 1 0.03 -0.06 l4.83 -2.79 a4.50 4.50 0 0 1 6.68 4.66 Z M8.31 12.86 l-2.02 -1.16 a0.08 0.08 0 0 1 -0.04 -0.06 V6.07 a4.50 4.50 0 0 1 7.38 -3.45 l-0.14 0.08 l-4.78 2.76 a0.79 0.79 0 0 0 -0.40 0.68 Z M9.41 10.49 l2.60 -1.50 l2.61 1.50 v3.00 l-2.60 1.50 l-2.61 -1.50 Z", fill_opacity: Some(0.9600_f32), stroke_opacity: None, stroke_width: 0.0000_f32, round: false },
 ];
 
 const ICON_WHATSAPP: &[ShapePrim] = &[
@@ -264,6 +291,9 @@ pub fn icon_shapes(id: IconId) -> &'static [ShapePrim] {
         IconId::Shelf => ICON_SHELF,
         IconId::Pin => ICON_PIN,
         IconId::Waveform => ICON_WAVEFORM,
+        IconId::Snowflake => ICON_SNOWFLAKE,
+        IconId::Palette => ICON_PALETTE,
+        IconId::CalendarPlus => ICON_CALENDARPLUS,
         IconId::SpeakerBase => ICON_SPEAKERBASE,
         IconId::SpeakerWave1 => ICON_SPEAKERWAVE1,
         IconId::SpeakerWave2 => ICON_SPEAKERWAVE2,
