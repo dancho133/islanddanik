@@ -125,7 +125,12 @@ pub struct QuickAppEntry {
 /// Persistent application settings stored under `%LOCALAPPDATA%\LightIsland\settings.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
+fn missing_schema_version() -> u32 {
+    0
+}
+
 pub struct AppConfig {
+    #[serde(default = "missing_schema_version")]
     pub schema_version: u32,
     pub monitor_device: Option<String>,
     pub dock_position: DockPosition,
@@ -288,7 +293,7 @@ pub fn load_config_with_migration(path: &Path, legacy_path: &Path) -> AppConfig 
     let mut cfg = if path.exists() {
         let prev_ver = raw_schema_version(path);
         let loaded = load_config(path);
-        if prev_ver.is_some_and(|v| v < CONFIG_SCHEMA_VERSION) {
+        if prev_ver.is_none_or(|v| v < CONFIG_SCHEMA_VERSION) {
             let _ = save_config(path, &loaded);
         }
         loaded
@@ -377,6 +382,26 @@ pub fn save_config(path: &Path, cfg: &AppConfig) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn legacy_config_without_schema_version_migrates_to_current_schema() {
+        let dir = std::env::temp_dir().join("light_island_test_missing_schema_v5");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let legacy = dir.join("legacy.json");
+        std::fs::write(&path, r#"{"focus_minutes": 40, "user_hidden": true}"#).unwrap();
+        let cfg = load_config_with_migration(&path, &legacy);
+        assert_eq!(cfg.schema_version, CONFIG_SCHEMA_VERSION);
+        assert_eq!(cfg.focus_minutes, 40);
+        assert!(!cfg.user_hidden);
+        assert_eq!(cfg.theme_style, ThemeStyle::Obsidian);
+        assert_eq!(cfg.font_preset, FontPreset::Onest);
+        assert_eq!(cfg.clock_font_preset, FontPreset::Manrope);
+        let persisted = std::fs::read_to_string(&path).unwrap();
+        assert!(persisted.contains(&format!("\"schema_version\": {}", CONFIG_SCHEMA_VERSION)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::*;
 
     fn temp_test_dir(name: &str) -> std::path::PathBuf {

@@ -1,4 +1,4 @@
-# DESIGN LOCK — Light Island v2.2.1 (Pure Obsidian & 3D Winter Edition)
+# DESIGN LOCK — Light Island v2.2.2 (Pure Obsidian & Physics 3D Snow Edition)
 
 This specification defines the authoritative visual tokens, layout geometry, typography, and vector assets implemented across `src/ui/` and `assets/`.
 
@@ -9,7 +9,7 @@ This specification defines the authoritative visual tokens, layout geometry, typ
 * **Pure Obsidian Glass Fill (`ThemeStyle::Obsidian`, default):** Deep matte/glossy obsidian black `#040406`–`#070709` at `94.5%` opacity (`alpha = 241`) with Bayer dithering and a delicate silver-white hairline contour (macOS Notch / Alcove style, zero flat `#000000` solid 255-alpha fills and zero default RGB perimeter glare).
 * **Optional Ambient Themes:** `Frost` (icy silver shimmer), `Aurora`, `Prism`.
 * **Borderless Frosted Glass Controls:** Cards, Quick Launch tiles, Settings panels, and the Now Playing macOS Control Center dock use borderless dark frosted glass (`fill_glass_surface_fast`) with top-to-bottom luminance gradients and delicate top specular catchlights (zero `1px` gray wireframe borders).
-* **Volumetric 3D Winter Snow:** Zero-allocation procedural 3D snowcap/snowy ridge along the top edge of the Dynamic Island with ambient shadow + 24 deterministic 3D-shaded parallax snowflakes (`SNOW_SEEDS`) falling from above onto the snowcap and around the outer perimeter edges (zero interior 1px text noise, strictly bounded within `dirty_bounds_for_layout`).
+* **Physics-Driven Volumetric 3D Snow (`SnowSimState`):** Zero-allocation (~2.9 KB inline) 240Hz-safe snow physics engine with a live 96-bin heightfield + smooth lagging drape along the Dynamic Island top contour, 36 falling/perimeter 3D-shaded snowflakes that deposit real snow mass on impact, angle-of-repose relaxation sliding snow off the rounded shoulders, and 24 shedding powder puffs triggered by hover or pill morphs — strictly bounded inside `dirty_bounds_for_layout` with zero interior text noise.
 
 ## 2. Variable Typography (`src/ui/fonts.rs` & `assets/fonts/`)
 

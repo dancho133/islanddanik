@@ -35,10 +35,10 @@ const ICON_VOLUMEMUTE: &[ShapePrim] = &[
 ];
 
 const ICON_AIRPODS: &[ShapePrim] = &[
-    ShapePrim::Path { d: "M4.55 5.15C3.05 5.05 1.55 6.05 1.45 7.65C1.35 9.25 2.75 10.45 4.45 10.35C4.85 9.35 4.90 6.25 4.55 5.15Z", fill_opacity: Some(0.4400_f32), stroke_opacity: None, stroke_width: 0.0000_f32, round: false },
+    ShapePrim::Path { d: "M4.55 5.15C3.05 5.05 1.55 6.05 1.45 7.65C1.35 9.25 2.75 10.45 4.45 10.35C3.92 9.45 3.92 6.35 4.45 5.15Z", fill_opacity: Some(0.4400_f32), stroke_opacity: None, stroke_width: 0.0000_f32, round: false },
     ShapePrim::Path { d: "M4.45 5.05C5.35 3.15 8.25 2.95 9.85 4.55C11.15 5.85 10.85 8.55 9.45 10.55C9.00 11.20 9.10 12.60 9.35 15.10L9.75 19.65C9.80 20.65 7.55 20.75 7.45 19.75L7.05 13.75C6.95 12.15 6.35 11.35 4.85 10.65C3.95 10.15 3.85 6.35 4.45 5.05ZM7.55 5.45C6.65 5.50 6.50 8.55 7.45 8.65C8.35 8.55 8.45 5.50 7.55 5.45ZM8.55 14.35C8.20 14.35 8.15 16.75 8.55 16.75C8.95 16.75 8.90 14.35 8.55 14.35Z", fill_opacity: Some(0.9000_f32), stroke_opacity: None, stroke_width: 0.0000_f32, round: false },
     ShapePrim::Path { d: "M6.15 4.05C7.35 3.70 8.85 4.25 9.75 5.45C9.35 5.65 8.75 5.15 8.05 4.75C7.35 4.40 6.55 4.35 6.15 4.05Z", fill_opacity: Some(0.9800_f32), stroke_opacity: None, stroke_width: 0.0000_f32, round: false },
-    ShapePrim::Path { d: "M19.45 5.15C20.95 5.05 22.45 6.05 22.55 7.65C22.65 9.25 21.25 10.45 19.55 10.35C19.15 9.35 19.10 6.25 19.45 5.15Z", fill_opacity: Some(0.4000_f32), stroke_opacity: None, stroke_width: 0.0000_f32, round: false },
+    ShapePrim::Path { d: "M19.45 5.15C20.95 5.05 22.45 6.05 22.55 7.65C22.65 9.25 21.25 10.45 19.55 10.35C20.08 9.45 20.08 6.35 19.55 5.15Z", fill_opacity: Some(0.4000_f32), stroke_opacity: None, stroke_width: 0.0000_f32, round: false },
     ShapePrim::Path { d: "M19.55 5.05C20.15 6.35 20.05 10.15 19.15 10.65C17.65 11.35 17.05 12.15 16.95 13.75L16.55 19.75C16.45 20.75 14.20 20.65 14.25 19.65L14.65 15.10C14.90 12.60 15.00 11.20 14.55 10.55C13.15 8.55 12.85 5.85 14.15 4.55C15.75 2.95 18.65 3.15 19.55 5.05ZM16.45 5.45C15.55 5.50 15.65 8.55 16.55 8.65C17.50 8.55 17.35 5.50 16.45 5.45ZM15.45 14.35C15.10 14.35 15.05 16.75 15.45 16.75C15.85 16.75 15.80 14.35 15.45 14.35Z", fill_opacity: Some(0.8200_f32), stroke_opacity: None, stroke_width: 0.0000_f32, round: false },
     ShapePrim::Path { d: "M17.85 4.05C16.65 3.70 15.15 4.25 14.25 5.45C14.65 5.65 15.25 5.15 15.95 4.75C16.65 4.40 17.45 4.35 17.85 4.05Z", fill_opacity: Some(0.9500_f32), stroke_opacity: None, stroke_width: 0.0000_f32, round: false },
 ];

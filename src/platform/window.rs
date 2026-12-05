@@ -1955,6 +1955,7 @@ impl AppController {
                     self.arbiter.vol_expand_spring.value,
                     self.note_input_focused,
                     self.home_calendar_open,
+                    self.selected_date.is_some(),
                 );
                 if matches!(target, Some(HitTarget::AppVolSlider(_)))
                     && let Some(HitTarget::AppVolSlider(idx)) = target
@@ -2042,6 +2043,7 @@ impl AppController {
                     self.arbiter.vol_expand_spring.value,
                     self.note_input_focused,
                     self.home_calendar_open,
+                    self.selected_date.is_some(),
                 );
                 let over_vol_capsule = visual == IslandVisualState::Expanded
                     && self.arbiter.active_tab == IslandTab::NowPlaying
@@ -2091,6 +2093,7 @@ impl AppController {
                     self.arbiter.vol_expand_spring.value,
                     self.note_input_focused,
                     self.home_calendar_open,
+                    self.selected_date.is_some(),
                 );
                 if !self.cfg.drag_locked
                     && (matches!(target, Some(HitTarget::PillBody))
@@ -2124,6 +2127,7 @@ impl AppController {
                     self.arbiter.vol_expand_spring.value,
                     self.note_input_focused,
                     self.home_calendar_open,
+                    self.selected_date.is_some(),
                 ) {
                     match target {
                         HitTarget::PillBody => {

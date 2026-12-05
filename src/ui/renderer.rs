@@ -361,6 +361,7 @@ pub fn expanded_hit_regions(
     vol_expand_t: f32,
     note_input_focused: bool,
     home_calendar_open: bool,
+    has_selected_date: bool,
 ) -> Vec<HitRegion> {
     let x0 = pill.left;
     let y0 = pill.top;
@@ -486,10 +487,12 @@ pub fn expanded_hit_regions(
                 });
             } else {
                 // Left column: inline date-filtered To-Do checklist + Today reset + quick-add
-                regions.push(HitRegion {
-                    rect: DipRect::from_xywh(x0 + 194.0, y0 + 126.0, 44.0, 22.0),
-                    target: HitTarget::SelectToday,
-                });
+                if has_selected_date {
+                    regions.push(HitRegion {
+                        rect: DipRect::from_xywh(x0 + 194.0, y0 + 126.0, 44.0, 22.0),
+                        target: HitTarget::SelectToday,
+                    });
+                }
                 regions.push(HitRegion {
                     rect: DipRect::from_xywh(x0 + 244.0, y0 + 126.0, 22.0, 22.0),
                     target: HitTarget::NoteAddSubmit,
@@ -528,9 +531,9 @@ pub fn expanded_hit_regions(
                     let row = (i / 2) as f32;
                     regions.push(HitRegion {
                         rect: DipRect::from_xywh(
-                            x0 + 280.0 + col * 129.0,
+                            x0 + 280.0 + col * 130.0,
                             y0 + 152.0 + row * 39.0,
-                            123.0,
+                            124.0,
                             35.0,
                         ),
                         target: HitTarget::QuickApp(i),
@@ -544,7 +547,7 @@ pub fn expanded_hit_regions(
                 target: HitTarget::ToggleEqColor,
             });
             regions.push(HitRegion {
-                rect: DipRect::from_xywh(x0 + 504.0, y0 + 56.0, 28.0, 28.0),
+                rect: DipRect::from_xywh(x0 + 502.0, y0 + 56.0, 28.0, 28.0),
                 target: HitTarget::DismissMedia,
             });
             regions.push(HitRegion {
@@ -578,28 +581,36 @@ pub fn expanded_hit_regions(
                     target: HitTarget::ToggleMixer,
                 });
                 regions.push(HitRegion {
-                    rect: DipRect::from_xywh(x0 + 202.0, y0 + 207.0, 46.0, 46.0),
+                    rect: DipRect::from_xywh(x0 + 201.0, y0 + 207.0, 46.0, 46.0),
                     target: HitTarget::PrevTrack,
                 });
                 regions.push(HitRegion {
-                    rect: DipRect::from_xywh(x0 + 251.0, y0 + 204.0, 52.0, 52.0),
+                    rect: DipRect::from_xywh(x0 + 250.0, y0 + 204.0, 52.0, 52.0),
                     target: HitTarget::PlayPause,
                 });
                 regions.push(HitRegion {
-                    rect: DipRect::from_xywh(x0 + 306.0, y0 + 207.0, 46.0, 46.0),
+                    rect: DipRect::from_xywh(x0 + 305.0, y0 + 207.0, 46.0, 46.0),
                     target: HitTarget::NextTrack,
                 });
                 let (cap_r, ve) = volume_capsule_rect(pill, vol_expand_t);
-                regions.push(HitRegion {
-                    rect: DipRect::from_xywh(cap_r.left, pill.top + 206.0, 36.0, 48.0),
-                    target: HitTarget::VolumeMute,
-                });
-                if ve > VOL_TRACK_VISIBLE_T
-                    && let Some(track) = volume_track_rect(pill, IslandVisualState::Expanded, false, ve)
-                {
+                if ve > VOL_TRACK_VISIBLE_T {
                     regions.push(HitRegion {
-                        rect: DipRect::from_xywh(track.left, pill.top + 208.0, track.width() + 4.0, 44.0),
+                        rect: DipRect::from_xywh(cap_r.left, cap_r.top, 36.0, cap_r.height()),
+                        target: HitTarget::VolumeMute,
+                    });
+                    regions.push(HitRegion {
+                        rect: DipRect::from_xywh(
+                            cap_r.left + 36.0,
+                            cap_r.top,
+                            (cap_r.width() - 36.0).max(1.0),
+                            cap_r.height(),
+                        ),
                         target: HitTarget::VolumeBar,
+                    });
+                } else {
+                    regions.push(HitRegion {
+                        rect: cap_r,
+                        target: HitTarget::VolumeMute,
                     });
                 }
             }
@@ -772,6 +783,7 @@ pub fn hit_test(
     vol_expand_t: f32,
     note_input_focused: bool,
     home_calendar_open: bool,
+    has_selected_date: bool,
 ) -> Option<HitTarget> {
     if state == IslandVisualState::Expanded
         && let Some(&pill) = layout.rects.first()
@@ -791,6 +803,7 @@ pub fn hit_test(
             vol_expand_t,
             note_input_focused,
             home_calendar_open,
+            has_selected_date,
         ) {
             if r.rect.contains(x_dip, y_dip) {
                 return Some(r.target);
@@ -1778,53 +1791,435 @@ pub fn has_pending_for_ymd(
     })
 }
 
+const SNOW_BINS: usize = 96;
+const SNOW_PARTICLES: usize = 36;
+const SNOW_PUFFS: usize = 24;
+
 #[derive(Clone, Copy)]
-struct SnowSeed {
-    x0: f32,
-    y0: f32,
+struct SnowParticle {
+    u: f32,
+    y: f32,
     speed: f32,
-    drift: f32,
     sway_freq: f32,
     sway_amp: f32,
     phase: f32,
     radius_dip: f32,
     alpha: f32,
     depth: u8,
-    /// 0 = falling from above onto top snowcap, 1 = left perimeter, 2 = right perimeter
     zone: u8,
 }
 
-// 24 volumetric 3D-shaded parallax snowflakes (~1 KB in .rodata, 0 heap allocs/frame).
-// Flakes fall from above onto the snowcap and drift beside the outer edges — never over interior text.
-const SNOW_SEEDS: [SnowSeed; 24] = [
-    // Top-landing flakes (falling onto the Dynamic Island ridge)
-    SnowSeed { x0: 0.08, y0: 0.14, speed: 0.145, drift: 0.010, sway_freq: 1.05, sway_amp: 0.025, phase: 0.3, radius_dip: 1.75, alpha: 0.62, depth: 0, zone: 0 },
-    SnowSeed { x0: 0.18, y0: 0.58, speed: 0.185, drift: -0.008, sway_freq: 1.25, sway_amp: 0.030, phase: 1.2, radius_dip: 2.35, alpha: 0.80, depth: 1, zone: 0 },
-    SnowSeed { x0: 0.27, y0: 0.32, speed: 0.220, drift: 0.012, sway_freq: 1.40, sway_amp: 0.032, phase: 2.4, radius_dip: 2.95, alpha: 0.92, depth: 2, zone: 0 },
-    SnowSeed { x0: 0.36, y0: 0.79, speed: 0.155, drift: 0.007, sway_freq: 0.98, sway_amp: 0.024, phase: 3.1, radius_dip: 1.85, alpha: 0.66, depth: 0, zone: 0 },
-    SnowSeed { x0: 0.45, y0: 0.09, speed: 0.195, drift: -0.011, sway_freq: 1.18, sway_amp: 0.028, phase: 4.3, radius_dip: 2.55, alpha: 0.84, depth: 1, zone: 0 },
-    SnowSeed { x0: 0.55, y0: 0.46, speed: 0.235, drift: 0.009, sway_freq: 1.36, sway_amp: 0.034, phase: 5.1, radius_dip: 3.15, alpha: 0.95, depth: 2, zone: 0 },
-    SnowSeed { x0: 0.64, y0: 0.88, speed: 0.160, drift: -0.006, sway_freq: 1.08, sway_amp: 0.022, phase: 0.9, radius_dip: 1.90, alpha: 0.68, depth: 0, zone: 0 },
-    SnowSeed { x0: 0.73, y0: 0.24, speed: 0.205, drift: 0.014, sway_freq: 1.28, sway_amp: 0.030, phase: 1.9, radius_dip: 2.65, alpha: 0.86, depth: 1, zone: 0 },
-    SnowSeed { x0: 0.82, y0: 0.63, speed: 0.228, drift: -0.010, sway_freq: 1.34, sway_amp: 0.033, phase: 2.8, radius_dip: 3.05, alpha: 0.93, depth: 2, zone: 0 },
-    SnowSeed { x0: 0.91, y0: 0.41, speed: 0.175, drift: 0.008, sway_freq: 1.12, sway_amp: 0.026, phase: 3.9, radius_dip: 2.25, alpha: 0.76, depth: 1, zone: 0 },
-    SnowSeed { x0: 0.31, y0: 0.67, speed: 0.190, drift: -0.009, sway_freq: 1.22, sway_amp: 0.027, phase: 4.8, radius_dip: 2.40, alpha: 0.80, depth: 1, zone: 0 },
-    SnowSeed { x0: 0.68, y0: 0.15, speed: 0.215, drift: 0.011, sway_freq: 1.32, sway_amp: 0.031, phase: 5.7, radius_dip: 2.85, alpha: 0.90, depth: 2, zone: 0 },
-    // Left perimeter parallax flakes
-    SnowSeed { x0: 0.18, y0: 0.12, speed: 0.085, drift: 0.00, sway_freq: 1.05, sway_amp: 0.90, phase: 0.6, radius_dip: 1.70, alpha: 0.60, depth: 0, zone: 1 },
-    SnowSeed { x0: 0.48, y0: 0.44, speed: 0.110, drift: 0.00, sway_freq: 1.22, sway_amp: 1.15, phase: 1.7, radius_dip: 2.45, alpha: 0.82, depth: 1, zone: 1 },
-    SnowSeed { x0: 0.72, y0: 0.76, speed: 0.132, drift: 0.00, sway_freq: 1.35, sway_amp: 1.25, phase: 2.9, radius_dip: 3.00, alpha: 0.92, depth: 2, zone: 1 },
-    SnowSeed { x0: 0.34, y0: 0.91, speed: 0.095, drift: 0.00, sway_freq: 1.15, sway_amp: 0.95, phase: 4.0, radius_dip: 2.15, alpha: 0.74, depth: 1, zone: 1 },
-    SnowSeed { x0: 0.60, y0: 0.28, speed: 0.125, drift: 0.00, sway_freq: 1.30, sway_amp: 1.10, phase: 5.2, radius_dip: 2.80, alpha: 0.88, depth: 2, zone: 1 },
-    SnowSeed { x0: 0.25, y0: 0.61, speed: 0.088, drift: 0.00, sway_freq: 0.98, sway_amp: 0.85, phase: 3.4, radius_dip: 1.80, alpha: 0.62, depth: 0, zone: 1 },
-    // Right perimeter parallax flakes
-    SnowSeed { x0: 0.22, y0: 0.20, speed: 0.088, drift: 0.00, sway_freq: 1.08, sway_amp: 0.90, phase: 1.1, radius_dip: 1.75, alpha: 0.62, depth: 0, zone: 2 },
-    SnowSeed { x0: 0.52, y0: 0.55, speed: 0.114, drift: 0.00, sway_freq: 1.24, sway_amp: 1.15, phase: 2.2, radius_dip: 2.50, alpha: 0.84, depth: 1, zone: 2 },
-    SnowSeed { x0: 0.76, y0: 0.84, speed: 0.136, drift: 0.00, sway_freq: 1.38, sway_amp: 1.25, phase: 3.5, radius_dip: 3.05, alpha: 0.93, depth: 2, zone: 2 },
-    SnowSeed { x0: 0.38, y0: 0.05, speed: 0.098, drift: 0.00, sway_freq: 1.16, sway_amp: 0.95, phase: 4.6, radius_dip: 2.20, alpha: 0.76, depth: 1, zone: 2 },
-    SnowSeed { x0: 0.64, y0: 0.37, speed: 0.128, drift: 0.00, sway_freq: 1.32, sway_amp: 1.10, phase: 5.5, radius_dip: 2.85, alpha: 0.89, depth: 2, zone: 2 },
-    SnowSeed { x0: 0.29, y0: 0.70, speed: 0.092, drift: 0.00, sway_freq: 1.02, sway_amp: 0.85, phase: 0.4, radius_dip: 1.85, alpha: 0.64, depth: 0, zone: 2 },
-];
+#[derive(Clone, Copy, Default)]
+struct SnowPuff {
+    active: bool,
+    x_rel: f32,
+    y_rel: f32,
+    vx: f32,
+    vy: f32,
+    radius_dip: f32,
+    age: f32,
+    max_age: f32,
+}
+
+#[inline(always)]
+fn pill_top_y_dip(x_dip: f32, rect: DipRect, rad_dip: f32) -> f32 {
+    if x_dip < rect.left + rad_dip {
+        let dx = (rect.left + rad_dip) - x_dip;
+        let dy = (rad_dip * rad_dip - dx * dx).max(0.0).sqrt();
+        rect.top + rad_dip - dy
+    } else if x_dip > rect.right - rad_dip {
+        let dx = x_dip - (rect.right - rad_dip);
+        let dy = (rad_dip * rad_dip - dx * dx).max(0.0).sqrt();
+        rect.top + rad_dip - dy
+    } else {
+        rect.top
+    }
+}
+
+struct SnowSimState {
+    height: [f32; SNOW_BINS],
+    drape: [f32; SNOW_BINS],
+    particles: [SnowParticle; SNOW_PARTICLES],
+    puffs: [SnowPuff; SNOW_PUFFS],
+    last_now_ms: Option<u64>,
+    prev_rect: Option<DipRect>,
+    prev_hovered: bool,
+    wind_phase: f32,
+    wind_vel: f32,
+    shake_energy: f32,
+    hover_impulse_cd: f32,
+    puff_spawn_accum: f32,
+    rng_state: u32,
+    total_landed: u32,
+}
+
+impl SnowSimState {
+    fn new() -> Self {
+        let mut sim = Self {
+            height: [0.0; SNOW_BINS],
+            drape: [0.0; SNOW_BINS],
+            particles: [SnowParticle {
+                u: 0.5,
+                y: -4.0,
+                speed: 8.0,
+                sway_freq: 1.2,
+                sway_amp: 0.02,
+                phase: 0.0,
+                radius_dip: 2.0,
+                alpha: 0.8,
+                depth: 1,
+                zone: 0,
+            }; SNOW_PARTICLES],
+            puffs: [SnowPuff::default(); SNOW_PUFFS],
+            last_now_ms: None,
+            prev_rect: None,
+            prev_hovered: false,
+            wind_phase: 0.4,
+            wind_vel: 1.5,
+            shake_energy: 0.0,
+            hover_impulse_cd: 0.0,
+            puff_spawn_accum: 0.0,
+            rng_state: 0x5EED_C0DE,
+            total_landed: 0,
+        };
+
+        let denom = (SNOW_BINS - 1) as f32;
+        for i in 0..SNOW_BINS {
+            let u = (i as f32) / denom;
+            let env = (std::f32::consts::PI * u).sin().powf(0.55);
+            let ripple = 0.88 + 0.12 * (u * 11.0 + 0.6).sin();
+            let h0 = 1.05 * env * ripple;
+            sim.height[i] = h0;
+            sim.drape[i] = h0 * 0.80;
+        }
+
+        for i in 0..SNOW_PARTICLES {
+            let zone = if i < 24 {
+                0
+            } else if i < 30 {
+                1
+            } else {
+                2
+            };
+            let depth = (i % 3) as u8;
+            let r_base = match depth {
+                0 => 1.65,
+                1 => 2.25,
+                _ => 2.85,
+            };
+            let alpha_base = match depth {
+                0 => 0.62,
+                1 => 0.80,
+                _ => 0.93,
+            };
+            let u0 = if zone == 0 {
+                0.05 + 0.90 * ((i as f32 + 0.5) / 24.0)
+            } else {
+                0.15 + 0.72 * sim.next_f32()
+            };
+            let y0 = if zone == 0 {
+                lerp(-7.6, -0.4, sim.next_f32())
+            } else {
+                sim.next_f32()
+            };
+            let speed = if zone == 0 {
+                lerp(4.2, 8.2, (depth as f32) * 0.4 + sim.next_f32() * 0.2)
+            } else {
+                lerp(0.085, 0.145, (depth as f32) * 0.35 + sim.next_f32() * 0.3)
+            };
+            sim.particles[i] = SnowParticle {
+                u: u0,
+                y: y0,
+                speed,
+                sway_freq: lerp(0.95, 1.45, sim.next_f32()),
+                sway_amp: if zone == 0 {
+                    lerp(0.014, 0.028, sim.next_f32())
+                } else {
+                    lerp(0.75, 1.25, sim.next_f32())
+                },
+                phase: sim.next_f32() * std::f32::consts::TAU,
+                radius_dip: r_base + sim.next_f32() * 0.28,
+                alpha: alpha_base,
+                depth,
+                zone,
+            };
+        }
+
+        sim
+    }
+
+    #[inline(always)]
+    fn next_u32(&mut self) -> u32 {
+        let mut x = self.rng_state;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        self.rng_state = x;
+        x
+    }
+
+    #[inline(always)]
+    fn next_f32(&mut self) -> f32 {
+        ((self.next_u32() >> 8) as f32) * (1.0 / 16_777_216.0)
+    }
+
+    fn step_from_now_ms(&mut self, rect: DipRect, radius: f32, hovered: bool, now_ms: u64) {
+        let dt_secs = match self.last_now_ms {
+            Some(prev) if now_ms >= prev => ((now_ms - prev) as f32) * 0.001,
+            Some(_) => 0.0,
+            None => 1.0 / 60.0,
+        };
+        self.last_now_ms = Some(now_ms);
+        self.step(dt_secs, rect, radius, hovered, now_ms);
+    }
+
+    fn step(&mut self, dt_secs: f32, rect: DipRect, radius: f32, hovered: bool, now_ms: u64) {
+        let dt = dt_secs.clamp(0.0, 0.05);
+        if dt <= 1e-6 {
+            return;
+        }
+        let w = rect.width();
+        let h = rect.height();
+        if w < 12.0 || h < 8.0 {
+            return;
+        }
+
+        let rad_dip = radius.clamp(2.0, w.min(h) * 0.5);
+        let cap_pad_dip = rad_dip * 0.22;
+        let x_cap_l = rect.left + cap_pad_dip;
+        let x_cap_r = rect.right - cap_pad_dip;
+        let span_w_dip = (x_cap_r - x_cap_l).max(8.0);
+        let compact_pill = h < 64.0;
+        let max_cap_dip = if compact_pill { 2.75 } else { 4.25 };
+        let frost_floor_dip = if compact_pill { 0.72 } else { 0.85 };
+        let t_secs = ((now_ms % 600_000) as f32) * 0.001;
+
+        self.wind_phase = (self.wind_phase + dt * 0.42).rem_euclid(std::f32::consts::TAU);
+        let target_wind = 4.0 * self.wind_phase.sin() + 1.8 * (self.wind_phase * 2.3 + 1.1).cos();
+        let wind_alpha = 1.0 - (-dt * 2.5).exp();
+        self.wind_vel += (target_wind - self.wind_vel) * wind_alpha;
+
+        if let Some(prev) = self.prev_rect {
+            let morph_delta = (rect.width() - prev.width()).abs()
+                + (rect.height() - prev.height()).abs()
+                + (rect.center_x() - prev.center_x()).abs()
+                + (rect.top - prev.top).abs();
+            let morph_speed = morph_delta / dt.max(0.004);
+            if morph_speed > 26.0 {
+                let impulse = ((morph_speed - 26.0) / 340.0).clamp(0.0, 1.0);
+                self.shake_energy = (self.shake_energy + impulse * 0.58).min(1.0);
+            }
+        }
+        self.hover_impulse_cd = (self.hover_impulse_cd - dt).max(0.0);
+        if hovered && !self.prev_hovered && self.hover_impulse_cd <= 0.0 {
+            self.shake_energy = (self.shake_energy + 0.42).min(1.0);
+            self.hover_impulse_cd = 0.45;
+        }
+        self.prev_hovered = hovered;
+        self.prev_rect = Some(rect);
+
+        if self.shake_energy > 0.04 {
+            let shed_rate = 1.0 - (-dt * (2.6 * self.shake_energy)).exp();
+            self.puff_spawn_accum += dt * (18.0 + 42.0 * self.shake_energy);
+            let mut spawns_left = (self.puff_spawn_accum.floor() as u32).min(4);
+            self.puff_spawn_accum -= spawns_left as f32;
+
+            let denom = (SNOW_BINS - 1) as f32;
+            for h_bin in &mut self.height[2..(SNOW_BINS - 2)] {
+                let removable = (*h_bin - frost_floor_dip).max(0.0);
+                if removable > 0.05 {
+                    *h_bin -= removable * shed_rate * 0.42;
+                }
+            }
+
+            while spawns_left > 0 {
+                spawns_left -= 1;
+                let bin = 4 + ((self.next_u32() as usize) % (SNOW_BINS - 8));
+                let u = (bin as f32) / denom;
+                let x_dip = lerp(x_cap_l, x_cap_r, u);
+                let top_rel = (pill_top_y_dip(x_dip, rect, rad_dip) - rect.top) - self.height[bin];
+                let outward = if u < 0.5 { -1.0 } else { 1.0 };
+                let vx = self.wind_vel * 0.8 + outward * lerp(6.0, 18.0, self.next_f32());
+                let vy = -lerp(4.0, 13.0, self.next_f32()) * (0.5 + 0.5 * self.shake_energy);
+                let r_dip = lerp(1.3, 2.35, self.next_f32());
+                let max_age = lerp(0.45, 0.95, self.next_f32());
+                self.spawn_puff(x_dip - rect.center_x(), top_rel - 0.6, vx, vy, r_dip, max_age);
+            }
+            self.shake_energy *= (-dt * 4.4).exp();
+        } else {
+            self.shake_energy = 0.0;
+            self.puff_spawn_accum = 0.0;
+        }
+
+        let wind_u_per_sec = (self.wind_vel * 0.55) / span_w_dip;
+        for i in 0..SNOW_PARTICLES {
+            let p = self.particles[i];
+            if p.zone == 0 {
+                let flutter = (t_secs * p.sway_freq + p.phase).sin() * p.sway_amp * dt * 2.2;
+                let mut u_next = p.u + wind_u_per_sec * dt + flutter;
+                if u_next < 0.03 {
+                    u_next += 0.94;
+                } else if u_next > 0.97 {
+                    u_next -= 0.94;
+                }
+                let y_next = p.y + p.speed * dt;
+                let x_dip = lerp(x_cap_l, x_cap_r, u_next);
+                let surface_rel = (pill_top_y_dip(x_dip, rect, rad_dip) - rect.top) - self.sample_height(u_next);
+
+                if y_next >= surface_rel {
+                    let deposit = 0.085 + 0.055 * (p.radius_dip / 2.85);
+                    self.deposit_snow(u_next, deposit, max_cap_dip);
+                    self.total_landed = self.total_landed.saturating_add(1);
+
+                    let respawn_u = 0.04 + 0.92 * self.next_f32();
+                    let respawn_y = -7.0 - 1.4 * self.next_f32();
+                    self.particles[i].u = respawn_u;
+                    self.particles[i].y = respawn_y;
+                    self.particles[i].phase = self.next_f32() * std::f32::consts::TAU;
+                } else {
+                    self.particles[i].u = u_next;
+                    self.particles[i].y = y_next;
+                }
+            } else {
+                let mut y_next = p.y + p.speed * dt;
+                if y_next >= 1.0 {
+                    y_next -= 1.0;
+                    self.particles[i].u = 0.14 + 0.74 * self.next_f32();
+                }
+                self.particles[i].y = y_next;
+            }
+        }
+
+        let denom = (SNOW_BINS - 1) as f32;
+        let dx_dip = (span_w_dip / denom).max(1.0);
+        let max_dh = dx_dip * 0.48;
+        let relax_rate = (dt * 26.0).clamp(0.0, 0.42);
+        let mut base_elev = [0.0_f32; SNOW_BINS];
+        for (i, elev) in base_elev.iter_mut().enumerate() {
+            let u = (i as f32) / denom;
+            let x_dip = lerp(x_cap_l, x_cap_r, u);
+            *elev = rect.top - pill_top_y_dip(x_dip, rect, rad_dip);
+        }
+
+        for _ in 0..2 {
+            for i in 0..(SNOW_BINS - 1) {
+                let e0 = base_elev[i] + self.height[i];
+                let e1 = base_elev[i + 1] + self.height[i + 1];
+                let diff = e0 - e1;
+                if diff > max_dh {
+                    let transfer = ((diff - max_dh) * relax_rate).min(self.height[i] * 0.5);
+                    self.height[i] -= transfer;
+                    self.height[i + 1] += transfer;
+                } else if diff < -max_dh {
+                    let transfer = ((-diff - max_dh) * relax_rate).min(self.height[i + 1] * 0.5);
+                    self.height[i + 1] -= transfer;
+                    self.height[i] += transfer;
+                }
+            }
+        }
+
+        let edge_decay = (-dt * 2.2).exp();
+        let drape_alpha = 1.0 - (-dt * 2.0).exp();
+        for i in 0..SNOW_BINS {
+            let u = (i as f32) / denom;
+            let corner_env = smoothstep((u / 0.08).min(1.0)) * smoothstep(((1.0 - u) / 0.08).min(1.0));
+            let bin_cap = max_cap_dip * (0.20 + 0.80 * corner_env);
+            if !(3..(SNOW_BINS - 3)).contains(&i) {
+                self.height[i] *= edge_decay;
+            }
+            if self.height[i] > bin_cap {
+                let excess = self.height[i] - bin_cap;
+                self.height[i] -= excess * (1.0 - (-dt * 5.0).exp());
+            } else if self.height[i] > bin_cap * 0.84 {
+                self.height[i] -= (self.height[i] - bin_cap * 0.84) * dt * 0.07;
+            }
+            self.height[i] = self.height[i].clamp(0.0, max_cap_dip);
+
+            let target_drape = (self.height[i] * 0.84).min(if compact_pill { 2.5 } else { 3.9 });
+            self.drape[i] += (target_drape - self.drape[i]) * drape_alpha;
+        }
+
+        let puff_drag = 1.0 - (-dt * 2.8).exp();
+        for puff in &mut self.puffs {
+            if !puff.active {
+                continue;
+            }
+            puff.age += dt;
+            if puff.age >= puff.max_age {
+                puff.active = false;
+                continue;
+            }
+            puff.vx += (self.wind_vel * 0.65 - puff.vx) * puff_drag;
+            puff.vy = (puff.vy + 28.0 * dt).min(24.0);
+            puff.x_rel += puff.vx * dt;
+            puff.y_rel += puff.vy * dt;
+            if puff.y_rel < -9.5 || puff.y_rel > h + 9.0 || puff.x_rel.abs() > w * 0.5 + 10.5 {
+                puff.active = false;
+            }
+        }
+    }
+
+    fn deposit_snow(&mut self, u: f32, amount: f32, max_cap_dip: f32) {
+        let f_idx = u.clamp(0.0, 1.0) * ((SNOW_BINS - 1) as f32);
+        let c = (f_idx.round() as usize).min(SNOW_BINS - 1);
+        let weights: [(isize, f32); 3] = [(-1, 0.22), (0, 0.56), (1, 0.22)];
+        for (offset, w) in weights {
+            let idx = (c as isize) + offset;
+            if idx >= 0 && (idx as usize) < SNOW_BINS {
+                let k = idx as usize;
+                self.height[k] = (self.height[k] + amount * w).min(max_cap_dip);
+            }
+        }
+    }
+
+    fn spawn_puff(&mut self, x_rel: f32, y_rel: f32, vx: f32, vy: f32, radius_dip: f32, max_age: f32) {
+        if let Some(slot) = self.puffs.iter_mut().find(|p| !p.active) {
+            *slot = SnowPuff {
+                active: true,
+                x_rel,
+                y_rel,
+                vx,
+                vy,
+                radius_dip,
+                age: 0.0,
+                max_age,
+            };
+        }
+    }
+
+    #[inline(always)]
+    fn sample_array(arr: &[f32; SNOW_BINS], u: f32) -> f32 {
+        let f = u.clamp(0.0, 1.0) * ((SNOW_BINS - 1) as f32);
+        let i0 = (f.floor() as usize).min(SNOW_BINS - 1);
+        let i1 = (i0 + 1).min(SNOW_BINS - 1);
+        lerp(arr[i0], arr[i1], f - (i0 as f32))
+    }
+
+    #[inline(always)]
+    fn sample_height(&self, u: f32) -> f32 {
+        Self::sample_array(&self.height, u)
+    }
+
+    #[inline(always)]
+    fn sample_drape(&self, u: f32) -> f32 {
+        Self::sample_array(&self.drape, u)
+    }
+
+    #[cfg(test)]
+    fn total_height(&self) -> f32 {
+        self.height.iter().sum()
+    }
+
+    #[cfg(test)]
+    fn total_landed(&self) -> u32 {
+        self.total_landed
+    }
+
+    #[cfg(test)]
+    fn active_puff_count(&self) -> usize {
+        self.puffs.iter().filter(|p| p.active).count()
+    }
+}
 
 #[inline(always)]
 fn theme_body_endpoints(style: ThemeStyle) -> ([f32; 3], [f32; 3]) {
@@ -1906,6 +2301,7 @@ pub struct RenderAssets {
     active_clip_px: [i32; 4],
     clip_mask: Option<Mask>,
     clip_mask_rect: [i32; 4],
+    snow_sim: SnowSimState,
 }
 
 pub struct Renderer {
@@ -1943,6 +2339,7 @@ impl Renderer {
                 active_clip_px: [0, 0, i32::MAX, i32::MAX],
                 clip_mask: None,
                 clip_mask_rect: [0, 0, 0, 0],
+                snow_sim: SnowSimState::new(),
             },
         })
     }
@@ -1970,6 +2367,7 @@ impl Renderer {
                 active_clip_px: [0, 0, i32::MAX, i32::MAX],
                 clip_mask: None,
                 clip_mask_rect: [0, 0, 0, 0],
+                snow_sim: SnowSimState::new(),
             },
         })
     }
@@ -3100,10 +3498,17 @@ impl RenderAssets {
         }
     }
 
-    /// Soft volumetric 3D winter snowcap along the top edge of the Dynamic Island + 3D-shaded parallax
-    /// snowflakes falling from above onto the ridge and around the outer edges (zero interior text noise,
-    /// zero heap allocs, strictly bounded inside dirty_bounds_for_layout).
-    fn draw_winter_snow_3d(&self, pixmap: &mut PixmapMut<'_>, rect: DipRect, radius: f32, now_ms: u64) {
+    /// Real physics-driven volumetric 3D snowdrift along the Dynamic Island top contour +
+    /// 3D-shaded falling snowflakes & morph/hover shedding puffs (0 heap allocs/frame,
+    /// strictly bounded inside dirty_bounds_for_layout, zero interior text noise).
+    fn draw_winter_snow_3d(
+        &self,
+        pixmap: &mut PixmapMut<'_>,
+        rect: DipRect,
+        radius: f32,
+        now_ms: u64,
+        is_primary: bool,
+    ) {
         let scale = self.scale;
         let is_bgra = self.is_bgra;
         let l = rect.left * scale;
@@ -3115,26 +3520,29 @@ impl RenderAssets {
         if hw < 10.0 || hh < 6.0 {
             return;
         }
-        let rad = (radius.clamp(2.0, rect.width().min(rect.height()) * 0.5) * scale).max(1.0);
+        let rad_dip = radius.clamp(2.0, rect.width().min(rect.height()) * 0.5);
+        let rad = (rad_dip * scale).max(1.0);
         let mx = (l + r) * 0.5;
         let my = (t + b) * 0.5;
         let ix = (hw - rad).max(0.0);
         let iy = (hh - rad).max(0.0);
         let pm_w = pixmap.width() as i32;
         let pm_h = pixmap.height() as i32;
-        let bound_x0 = ((rect.left - 10.5) * scale).floor().clamp(0.0, pm_w as f32) as i32;
-        let bound_x1 = ((rect.right + 10.5) * scale).ceil().clamp(bound_x0 as f32, pm_w as f32) as i32;
-        let bound_y0 = ((rect.top - 8.5) * scale).floor().clamp(0.0, pm_h as f32) as i32;
-        let bound_y1 = ((rect.bottom + 8.5) * scale).ceil().clamp(bound_y0 as f32, pm_h as f32) as i32;
+
+        let bound_x0 = ((rect.left - 11.0) * scale).floor().clamp(0.0, pm_w as f32) as i32;
+        let bound_x1 = ((rect.right + 11.0) * scale).ceil().clamp(bound_x0 as f32, pm_w as f32) as i32;
+        let bound_y0 = ((rect.top - 10.0) * scale).floor().clamp(0.0, pm_h as f32) as i32;
+        let bound_y1 = ((rect.bottom + 10.0) * scale).ceil().clamp(bound_y0 as f32, pm_h as f32) as i32;
         if bound_x0 >= bound_x1 || bound_y0 >= bound_y1 {
             return;
         }
+
         let stride = (pm_w as usize) * 4;
         let data = pixmap.data_mut();
         let compact_pill = rect.height() < 64.0;
-        let t_secs = ((now_ms % 600_000) as f64) * 0.001;
+        let t_secs = ((now_ms % 600_000) as f32) * 0.001;
+        let sim = &self.snow_sim;
 
-        // 1. Soft volumetric 3D snowcap / snowy ridge hugging the top edge & upper shoulders of the pill
         let cap_pad = rad * 0.22;
         let x_cap_l = (l + cap_pad).max(bound_x0 as f32);
         let x_cap_r = (r - cap_pad).min(bound_x1 as f32);
@@ -3142,22 +3550,29 @@ impl RenderAssets {
         if span_w > 8.0 * scale {
             let px_l = (x_cap_l.floor() as i32).max(bound_x0);
             let px_r = (x_cap_r.ceil() as i32).min(bound_x1);
-            let rise_px = (if compact_pill { 2.2 } else { 3.3 }) * scale;
-            let drape_px = (if compact_pill { 2.5 } else { 4.0 }) * scale;
-            let ao_spread = 2.2 * scale;
-            let halo_spread = 1.3 * scale;
+            let ao_spread = 2.4 * scale;
+            let halo_spread = 1.35 * scale;
             let aa_band = (0.75 * scale).max(0.75);
+            let du = 1.0 / ((SNOW_BINS - 1) as f32);
+            let cap_scale = if is_primary { 1.0 } else { 0.65 };
 
             for px in px_l..px_r {
                 let pfx = (px as f32) + 0.5;
                 let u = ((pfx - x_cap_l) / span_w).clamp(0.0, 1.0);
-                let env = (std::f32::consts::PI * u).sin().powf(0.50);
                 let edge_fade = smoothstep((u / 0.055).min(1.0)) * smoothstep(((1.0 - u) / 0.055).min(1.0));
                 if edge_fade <= 0.01 {
                     continue;
                 }
-                let mound = 0.72 + 0.16 * (u * 9.4 + 0.5).sin() + 0.12 * (u * 19.2 + 1.4).cos();
-                let belly_wave = 0.76 + 0.16 * (u * 12.6 + 2.1).sin() + 0.08 * (u * 25.0 + 0.3).cos();
+
+                let h_dip = sim.sample_height(u) * cap_scale;
+                let d_dip = sim.sample_drape(u) * cap_scale;
+                if h_dip <= 0.06 && d_dip <= 0.06 {
+                    continue;
+                }
+
+                let h_l = sim.sample_height((u - du).max(0.0));
+                let h_r = sim.sample_height((u + du).min(1.0));
+                let slope_x = ((h_r - h_l) * 3.2).clamp(-0.65, 0.65);
 
                 let pill_top_y = if pfx < l + rad {
                     let dx = (l + rad) - pfx;
@@ -3171,10 +3586,12 @@ impl RenderAssets {
                     t
                 };
 
-                let snow_top = pill_top_y - rise_px * env * mound;
-                let snow_bot = pill_top_y + drape_px * env * belly_wave;
+                let belly_mod = 0.88 + 0.12 * (u * 14.0 + 1.8).sin();
+                let snow_top = pill_top_y - h_dip * scale;
+                let snow_bot = pill_top_y + d_dip * belly_mod * scale;
                 let thick = (snow_bot - snow_top).max(1.0);
-                let sparkle = (u * 34.0 + (t_secs as f32) * 0.95).sin().max(0.0).powi(6) * 0.16;
+                let thick_ao = (thick / (4.5 * scale)).clamp(0.35, 1.15);
+                let sparkle = (u * 34.0 + t_secs * 0.95).sin().max(0.0).powi(6) * 0.16;
 
                 let col_y0 = ((snow_top - halo_spread - 1.0).floor() as i32).max(bound_y0);
                 let col_y1 = ((snow_bot + ao_spread + 1.0).ceil() as i32).min(bound_y1);
@@ -3182,12 +3599,11 @@ impl RenderAssets {
                     let pfy = (py as f32) + 0.5;
                     let off = (py as usize) * stride + (px as usize) * 4;
 
-                    // Soft ambient occlusion shadow cast directly onto the dark glass below the snow overhang
                     if pfy > snow_bot {
                         let d_ao = pfy - snow_bot;
                         if d_ao < ao_spread && pfy >= pill_top_y - 0.5 {
                             let u_ao = 1.0 - d_ao / ao_spread;
-                            let sa = (0.42 * u_ao * u_ao * edge_fade * 255.0).round() as u32;
+                            let sa = (0.44 * u_ao * u_ao * thick_ao * edge_fade * 255.0).round() as u32;
                             if sa > 0 {
                                 blend_premul_pixel(&mut data[off..off + 4], 0, 0, 0, sa);
                             }
@@ -3195,17 +3611,17 @@ impl RenderAssets {
                     }
 
                     let sd_snow = (snow_top - pfy).max(pfy - snow_bot);
-                    // Subtle dark depth rim above crest so snow stays readable over bright white desktops
                     if sd_snow > 0.0 && sd_snow < halo_spread && pfy < snow_top {
                         let uh = 1.0 - sd_snow / halo_spread;
                         let ha = (0.16 * uh * uh * edge_fade * 255.0).round() as u32;
                         if ha > 0 {
-                            let inv = 255_u32.saturating_sub(ha);
-                            let h_pre = fast_div255(16 * ha);
-                            data[off] = (h_pre + fast_div255(data[off] as u32 * inv)).min(255) as u8;
-                            data[off + 1] = (h_pre + fast_div255(data[off + 1] as u32 * inv)).min(255) as u8;
-                            data[off + 2] = (h_pre + fast_div255(data[off + 2] as u32 * inv)).min(255) as u8;
-                            data[off + 3] = (ha + fast_div255(data[off + 3] as u32 * inv)).min(255) as u8;
+                            let (h0, h1, h2) = order_rgb(
+                                is_bgra,
+                                fast_div255(16 * ha) as u8,
+                                fast_div255(18 * ha) as u8,
+                                fast_div255(22 * ha) as u8,
+                            );
+                            blend_premul_pixel(&mut data[off..off + 4], h0 as u32, h1 as u32, h2 as u32, ha);
                         }
                     }
 
@@ -3214,20 +3630,22 @@ impl RenderAssets {
                         continue;
                     }
                     let v = ((pfy - snow_top) / thick).clamp(0.0, 1.0);
-                    let (mut sr, mut sg, mut sb) = if v < 0.34 {
-                        let k = v / 0.34;
+                    let slope_light = (-slope_x * 0.14).clamp(-0.08, 0.08);
+                    let v_lit = (v - slope_light).clamp(0.0, 1.0);
+                    let (mut sr, mut sg, mut sb) = if v_lit < 0.34 {
+                        let k = v_lit / 0.34;
                         (lerp(255.0, 242.0, k), lerp(255.0, 247.0, k), lerp(255.0, 253.0, k))
-                    } else if v < 0.74 {
-                        let k = (v - 0.34) / 0.40;
+                    } else if v_lit < 0.74 {
+                        let k = (v_lit - 0.34) / 0.40;
                         (lerp(242.0, 218.0, k), lerp(247.0, 228.0, k), lerp(253.0, 241.0, k))
                     } else {
-                        let k = (v - 0.74) / 0.26;
-                        (lerp(218.0, 178.0, k), lerp(228.0, 190.0, k), lerp(241.0, 206.0, k))
+                        let k = (v_lit - 0.74) / 0.26;
+                        (lerp(218.0, 180.0, k), lerp(228.0, 192.0, k), lerp(241.0, 206.0, k))
                     };
                     if v < 0.36 && sparkle > 0.0 {
                         let boost = sparkle * (1.0 - v / 0.36);
-                        sr = (sr + 20.0 * boost).min(255.0);
-                        sg = (sg + 16.0 * boost).min(255.0);
+                        sr = (sr + 18.0 * boost).min(255.0);
+                        sg = (sg + 15.0 * boost).min(255.0);
                         sb = (sb + 12.0 * boost).min(255.0);
                     }
                     let fa = (cov * 0.96).clamp(0.0, 0.98);
@@ -3245,43 +3663,52 @@ impl RenderAssets {
             }
         }
 
-        // 2. Volumetric 3D-shaded parallax snowflakes falling from above & drifting around the outer edges
+        if !is_primary {
+            return;
+        }
+
         let r_scale = if compact_pill { 0.82 } else { 1.0 };
-        for (idx, seed) in SNOW_SEEDS.iter().enumerate() {
-            if compact_pill && seed.zone != 0 && !idx.is_multiple_of(2) {
+        let cap_pad_dip = rad_dip * 0.22;
+        let x_cap_l_dip = rect.left + cap_pad_dip;
+        let x_cap_r_dip = rect.right - cap_pad_dip;
+
+        for (idx, p) in sim.particles.iter().enumerate() {
+            if compact_pill && p.zone != 0 && !idx.is_multiple_of(2) {
                 continue;
             }
-            let y_frac = ((seed.y0 as f64) + t_secs * (seed.speed as f64)).fract() as f32;
-            let edge_fade = smoothstep((y_frac / 0.22).min(1.0))
-                * smoothstep(((1.0 - y_frac) / 0.24).min(1.0));
+            let sway = (t_secs * p.sway_freq + p.phase).sin() * p.sway_amp;
+            let (cx_px, cy_px, edge_fade) = match p.zone {
+                0 => {
+                    let xf = p.u.clamp(0.03, 0.97);
+                    let x_dip = lerp(x_cap_l_dip, x_cap_r_dip, xf);
+                    let y_dip = rect.top + p.y;
+                    let fade_in = smoothstep(((p.y + 8.4) / 2.2).clamp(0.0, 1.0));
+                    (x_dip * scale, y_dip * scale, fade_in)
+                }
+                1 => {
+                    let ef = smoothstep((p.y / 0.18).min(1.0)) * smoothstep(((1.0 - p.y) / 0.20).min(1.0));
+                    (
+                        (rect.left - lerp(2.2, 7.6, p.u) + sway) * scale,
+                        lerp(rect.top - 4.5, rect.bottom + 4.5, p.y) * scale,
+                        ef,
+                    )
+                }
+                _ => {
+                    let ef = smoothstep((p.y / 0.18).min(1.0)) * smoothstep(((1.0 - p.y) / 0.20).min(1.0));
+                    (
+                        (rect.right + lerp(2.2, 7.6, p.u) + sway) * scale,
+                        lerp(rect.top - 4.5, rect.bottom + 4.5, p.y) * scale,
+                        ef,
+                    )
+                }
+            };
             if edge_fade <= 0.02 {
                 continue;
             }
 
-            let sway = ((t_secs * (seed.sway_freq as f64) + (seed.phase as f64)).sin() as f32)
-                * seed.sway_amp;
-            let (cx_px, cy_px) = match seed.zone {
-                0 => {
-                    let xf = ((seed.x0 as f64) + t_secs * (seed.drift as f64) + (sway as f64))
-                        .clamp(0.04, 0.96) as f32;
-                    (
-                        lerp(rect.left + 8.0, rect.right - 8.0, xf) * scale,
-                        lerp(rect.top - 6.8, rect.top + 1.2, y_frac) * scale,
-                    )
-                }
-                1 => (
-                    (rect.left - lerp(2.2, 7.2, seed.x0) + sway) * scale,
-                    lerp(rect.top - 4.0, rect.bottom + 4.2, y_frac) * scale,
-                ),
-                _ => (
-                    (rect.right + lerp(2.2, 7.2, seed.x0) + sway) * scale,
-                    lerp(rect.top - 4.0, rect.bottom + 4.2, y_frac) * scale,
-                ),
-            };
-
-            let r_px = (seed.radius_dip * r_scale * scale).max(1.25);
-            let rot = (t_secs as f32) * 0.55 + seed.phase;
-            let peak_a = seed.alpha * edge_fade * if compact_pill { 0.90 } else { 1.0 };
+            let r_px = (p.radius_dip * r_scale * scale).max(1.25);
+            let rot = t_secs * 0.55 + p.phase;
+            let peak_a = p.alpha * edge_fade * if compact_pill { 0.90 } else { 1.0 };
             let x0 = (cx_px - r_px - 1.0).floor().clamp(bound_x0 as f32, bound_x1 as f32) as i32;
             let x1 = (cx_px + r_px + 1.0).ceil().clamp(x0 as f32, bound_x1 as f32) as i32;
             let y0 = (cy_px - r_px - 1.0).floor().clamp(bound_y0 as f32, bound_y1 as f32) as i32;
@@ -3303,8 +3730,7 @@ impl RenderAssets {
                         continue;
                     }
 
-                    // Never paint snowflakes over interior text or controls
-                    if seed.zone != 0 {
+                    if p.zone != 0 {
                         let sd_x = (pfx - mx).abs() - ix;
                         let ox = sd_x.max(0.0);
                         let sd = if ox <= 0.0 || oy <= 0.0 {
@@ -3317,7 +3743,7 @@ impl RenderAssets {
                         }
                     }
 
-                    let d_norm = if seed.depth == 2 {
+                    let d_norm = if p.depth == 2 {
                         let ang = ny.atan2(nx) + rot;
                         let crystal = 0.80 + 0.20 * (6.0 * ang).cos();
                         r2.sqrt() / crystal
@@ -3345,7 +3771,7 @@ impl RenderAssets {
                         (lerp(240.0, 255.0, k), lerp(246.0, 255.0, k), lerp(252.0, 255.0, k))
                     } else {
                         let k = ndotl / 0.70;
-                        (lerp(178.0, 240.0, k), lerp(190.0, 246.0, k), lerp(206.0, 252.0, k))
+                        (lerp(180.0, 240.0, k), lerp(192.0, 246.0, k), lerp(206.0, 252.0, k))
                     };
                     let fa = (peak_a * cov).clamp(0.0, 0.95);
                     let sa = (fa * 255.0).round() as u32;
@@ -3357,6 +3783,50 @@ impl RenderAssets {
                         fast_div255((fr as u32) * sa) as u8,
                         fast_div255((fg as u32) * sa) as u8,
                         fast_div255((fb as u32) * sa) as u8,
+                    );
+                    blend_premul_pixel(&mut data[off..off + 4], c0 as u32, c1 as u32, c2 as u32, sa);
+                }
+            }
+        }
+
+        for puff in &sim.puffs {
+            if !puff.active {
+                continue;
+            }
+            let life = (puff.age / puff.max_age.max(0.05)).clamp(0.0, 1.0);
+            let fade = smoothstep((life / 0.15).min(1.0)) * (1.0 - life * life);
+            if fade <= 0.02 {
+                continue;
+            }
+            let cx_px = (rect.center_x() + puff.x_rel) * scale;
+            let cy_px = (rect.top + puff.y_rel) * scale;
+            let r_px = (puff.radius_dip * (1.0 + 0.35 * life) * scale).max(1.2);
+            let x0 = (cx_px - r_px - 1.0).floor().clamp(bound_x0 as f32, bound_x1 as f32) as i32;
+            let x1 = (cx_px + r_px + 1.0).ceil().clamp(x0 as f32, bound_x1 as f32) as i32;
+            let y0 = (cy_px - r_px - 1.0).floor().clamp(bound_y0 as f32, bound_y1 as f32) as i32;
+            let y1 = (cy_px + r_px + 1.0).ceil().clamp(y0 as f32, bound_y1 as f32) as i32;
+            for py in y0..y1 {
+                let pfy = (py as f32) + 0.5;
+                let dy = (pfy - cy_px) / r_px;
+                let row_off = (py as usize) * stride;
+                for px in x0..x1 {
+                    let pfx = (px as f32) + 0.5;
+                    let dx = (pfx - cx_px) / r_px;
+                    let r2 = dx * dx + dy * dy;
+                    if r2 >= 1.0 {
+                        continue;
+                    }
+                    let cov = (1.0 - r2) * (1.0 - r2);
+                    let sa = (0.72 * fade * cov * 255.0).round() as u32;
+                    if sa == 0 {
+                        continue;
+                    }
+                    let off = row_off + (px as usize) * 4;
+                    let (c0, c1, c2) = order_rgb(
+                        is_bgra,
+                        fast_div255(238 * sa) as u8,
+                        fast_div255(244 * sa) as u8,
+                        fast_div255(250 * sa) as u8,
                     );
                     blend_premul_pixel(&mut data[off..off + 4], c0 as u32, c1 as u32, c2 as u32, sa);
                 }
@@ -3811,8 +4281,16 @@ impl RenderAssets {
             }
         }
         if frame.snowfall_enabled && !snap_active {
-            for rect in &frame.layout.rects {
-                self.draw_winter_snow_3d(pm, *rect, frame.layout.radius_dip, frame.now_ms);
+            if let Some(&main_pill) = frame.layout.rects.first() {
+                self.snow_sim.step_from_now_ms(
+                    main_pill,
+                    frame.layout.radius_dip,
+                    frame.hover_target.is_some(),
+                    frame.now_ms,
+                );
+            }
+            for (idx, rect) in frame.layout.rects.iter().enumerate() {
+                self.draw_winter_snow_3d(pm, *rect, frame.layout.radius_dip, frame.now_ms, idx == 0);
             }
         }
     }
@@ -3864,8 +4342,16 @@ impl RenderAssets {
             d_mask = t2.elapsed().as_secs_f64() * 1000.0;
         }
         if frame.snowfall_enabled && !snap_active {
-            for rect in &frame.layout.rects {
-                self.draw_winter_snow_3d(pm, *rect, frame.layout.radius_dip, frame.now_ms);
+            if let Some(&main_pill) = frame.layout.rects.first() {
+                self.snow_sim.step_from_now_ms(
+                    main_pill,
+                    frame.layout.radius_dip,
+                    frame.hover_target.is_some(),
+                    frame.now_ms,
+                );
+            }
+            for (idx, rect) in frame.layout.rects.iter().enumerate() {
+                self.draw_winter_snow_3d(pm, *rect, frame.layout.radius_dip, frame.now_ms, idx == 0);
             }
         }
         (d_clear, d_shell, d_mask, d_body)
@@ -4309,7 +4795,7 @@ impl RenderAssets {
 
         if let Some(toast) = frame.toast_msg {
             let tw = 192.0;
-            let tr = DipRect::from_xywh(pill.center_x() - tw * 0.5, pill.bottom - 21.0, tw, 18.0);
+            let tr = DipRect::from_xywh(pill.center_x() - tw * 0.5, pill.bottom - 22.0, tw, 16.0);
             self.fill_rr(pm, tr, 9.0, 234, 236, 240, 0.94 * alpha);
             self.draw_text(pm, toast, tr, pill, 10.5, FontRole::SemiBold, AlignX::Center, true, 18, 19, 23, 0.96 * alpha);
         }
@@ -4812,7 +5298,7 @@ impl RenderAssets {
         for (i, app) in frame.quick_apps.iter().take(8).enumerate() {
             let col = (i % 2) as f32;
             let row = (i / 2) as f32;
-            let card = DipRect::from_xywh(x0 + 280.0 + col * 129.0, y0 + 152.0 + row * 39.0, 123.0, 35.0);
+            let card = DipRect::from_xywh(x0 + 280.0 + col * 130.0, y0 + 152.0 + row * 39.0, 124.0, 35.0);
             let hovered = frame.hover_target == Some(HitTarget::QuickApp(i));
             self.draw_surface_card(pm, card, 11.0, hovered, false, false, alpha);
             let badge_r = DipRect::from_xywh(card.left + 6.0, card.center_y() - 12.0, 24.0, 24.0);
@@ -5079,7 +5565,7 @@ impl RenderAssets {
             frame.now_ms,
             alpha,
         );
-        let dis_r = DipRect::from_xywh(x0 + 504.0, y0 + 56.0, 28.0, 28.0);
+        let dis_r = DipRect::from_xywh(x0 + 502.0, y0 + 56.0, 28.0, 28.0);
         if frame.hover_target == Some(HitTarget::DismissMedia) {
             self.fill_rr(pm, dis_r, 14.0, 229, 72, 77, 0.24 * alpha);
         }
@@ -5179,10 +5665,10 @@ impl RenderAssets {
         self.draw_surface_card(pm, mix_r, 24.0, frame.hover_target == Some(HitTarget::ToggleMixer), false, false, alpha);
         self.draw_icon_clipped(pm, IconId::Sliders, mix_r.center_x() - 10.0, mix_r.center_y() - 10.0, 20.0, 236, 238, 244, 0.92 * alpha);
 
-        let transport_dock = DipRect::from_xywh(x0 + 194.0, y0 + 201.0, 166.0, 58.0);
+        let transport_dock = DipRect::from_xywh(x0 + 193.0, y0 + 201.0, 166.0, 58.0);
         self.draw_surface_card(pm, transport_dock, 29.0, false, false, false, alpha);
 
-        let prev_r = DipRect::from_xywh(x0 + 202.0, y0 + 207.0, 46.0, 46.0);
+        let prev_r = DipRect::from_xywh(x0 + 201.0, y0 + 207.0, 46.0, 46.0);
         if frame.hover_target == Some(HitTarget::PrevTrack) {
             fill_glass_surface_fast(
                 pm,
@@ -5199,12 +5685,12 @@ impl RenderAssets {
         }
         self.draw_icon_clipped(pm, IconId::Prev, prev_r.center_x() - 11.0, prev_r.center_y() - 11.0, 22.0, 244, 246, 250, 0.96 * alpha);
 
-        let play_r = DipRect::from_xywh(x0 + 251.0, y0 + 204.0, 52.0, 52.0);
+        let play_r = DipRect::from_xywh(x0 + 250.0, y0 + 204.0, 52.0, 52.0);
         let play_hov = frame.hover_target == Some(HitTarget::PlayPause);
         self.draw_surface_card(pm, play_r, 26.0, play_hov, true, false, alpha);
         self.draw_icon_clipped(pm, if frame.media.is_playing { IconId::Pause } else { IconId::Play }, play_r.center_x() - 12.0, play_r.center_y() - 12.0, 24.0, 16, 17, 21, 0.98 * alpha);
 
-        let next_r = DipRect::from_xywh(x0 + 306.0, y0 + 207.0, 46.0, 46.0);
+        let next_r = DipRect::from_xywh(x0 + 305.0, y0 + 207.0, 46.0, 46.0);
         if frame.hover_target == Some(HitTarget::NextTrack) {
             fill_glass_surface_fast(
                 pm,
@@ -5599,7 +6085,7 @@ impl RenderAssets {
         self.draw_icon_clipped(pm, IconId::Waveform, eq_card.right - 26.0, eq_card.top + 6.5, 15.0, 232, 234, 238, 0.90 * alpha);
 
         // Row 5: Split Clock Display Font vs UI & Cyrillic Font visible 3x3 selectors
-        let clock_panel = DipRect::from_xywh(x0 + 18.0, y0 + 180.0, 254.0, 128.0);
+        let clock_panel = DipRect::from_xywh(x0 + 18.0, y0 + 180.0, 254.0, 124.0);
         self.draw_surface_card(pm, clock_panel, 14.0, false, false, true, alpha);
         self.draw_text(
             pm,
@@ -5631,7 +6117,7 @@ impl RenderAssets {
             0.96 * alpha,
         );
 
-        let ui_panel = DipRect::from_xywh(x0 + 280.0, y0 + 180.0, 254.0, 128.0);
+        let ui_panel = DipRect::from_xywh(x0 + 280.0, y0 + 180.0, 254.0, 124.0);
         self.draw_surface_card(pm, ui_panel, 14.0, false, false, true, alpha);
         self.draw_text(
             pm,
@@ -5766,6 +6252,7 @@ mod tests {
                 vol_t,
                 note_focus,
                 cal_open,
+                true,
             );
             assert!(!regions.is_empty(), "empty hit regions for {:?}", tab);
             for (i, a) in regions.iter().enumerate() {
@@ -6263,6 +6750,7 @@ mod tests {
             0.0,
             false,
             false,
+            false,
         );
         assert_eq!(hit, Some(HitTarget::PillBody));
     }
@@ -6576,5 +7064,75 @@ mod tests {
             }),
             "expected bright 3D snowcap crest along top edge of Idle pill"
         );
+    }
+
+    #[test]
+    fn physics_snow_accumulates_relaxes_and_sheds_on_morph_and_hover() {
+        let mut sim = SnowSimState::new();
+        let (pill, r) = compute_target_rect(
+            IslandVisualState::Expanded,
+            DockPosition::TopCenter,
+            HOST_W_DIP,
+            HOST_H_DIP,
+        );
+        let initial_mass = sim.total_height();
+        let mut now_ms = 1_000_u64;
+        for _ in 0..180 {
+            now_ms += 16;
+            sim.step(1.0 / 60.0, pill, r, false, now_ms);
+        }
+        assert!(sim.total_landed() > 10, "expected falling flakes to land, got {}", sim.total_landed());
+        assert!(sim.total_height() > initial_mass + 2.0, "expected snowdrift accumulation");
+
+        let before_hover = sim.total_height();
+        for _ in 0..15 {
+            now_ms += 16;
+            sim.step(1.0 / 60.0, pill, r, true, now_ms);
+        }
+        assert!(sim.active_puff_count() > 0, "expected hover impulse to spawn powder puffs");
+        assert!(sim.total_height() < before_hover, "expected hover shake to shed excess snow mass");
+    }
+
+    #[test]
+    fn volume_capsule_has_zero_dead_zones_and_select_today_hidden_when_viewing_today() {
+        let (pill, _) = compute_target_rect(
+            IslandVisualState::Expanded,
+            DockPosition::TopCenter,
+            HOST_W_DIP,
+            HOST_H_DIP,
+        );
+        let (cap_collapsed, _) = volume_capsule_rect(pill, 0.0);
+        let hit_badge = hit_test(
+            cap_collapsed.right - 10.0,
+            cap_collapsed.center_y(),
+            IslandVisualState::Expanded,
+            &PillLayout { rects: vec![pill], radius_dip: EXPANDED_R_DIP },
+            IslandTab::NowPlaying,
+            0, 8, 0, 0, false, 0, 0.0, false, false, false,
+        );
+        assert_eq!(hit_badge, Some(HitTarget::VolumeMute));
+
+        let (cap_exp, _) = volume_capsule_rect(pill, 1.0);
+        for probe_x in [cap_exp.left + 36.5, cap_exp.right - 2.0] {
+            let hit_bar = hit_test(
+                probe_x,
+                cap_exp.center_y(),
+                IslandVisualState::Expanded,
+                &PillLayout { rects: vec![pill], radius_dip: EXPANDED_R_DIP },
+                IslandTab::NowPlaying,
+                0, 8, 0, 0, false, 0, 1.0, false, false, false,
+            );
+            assert_eq!(hit_bar, Some(HitTarget::VolumeBar));
+        }
+
+        let hit_today = hit_test(
+            pill.left + 210.0,
+            pill.top + 135.0,
+            IslandVisualState::Expanded,
+            &PillLayout { rects: vec![pill], radius_dip: EXPANDED_R_DIP },
+            IslandTab::Home,
+            0, 8, 0, 0, false, 0, 0.0, false, false, false,
+        );
+        assert_ne!(hit_today, Some(HitTarget::SelectToday));
     }
 }
