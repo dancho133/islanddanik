@@ -6,12 +6,12 @@
 
 <p align="center">
   Featherweight pure-Rust <strong>Dynamic Island &amp; productivity overlay</strong> for Windows 11.<br/>
-  <strong>1.24 MB</strong> single <code>.exe</code> &bull; <strong>6.5–8.8 MB</strong> private RAM &bull; <strong>144 / 240 / 360 Hz</strong> QPC pacing &bull; <strong>Zero</strong> third-party DLLs.
+  <strong>1.7 MB</strong> single <code>.exe</code> &bull; <strong>~6.4 MB</strong> private RAM &bull; <strong>144 / 240 / 360 Hz</strong> QPC pacing &bull; <strong>Zero</strong> third-party DLLs.
 </p>
 
 <p align="center">
-  <a href="https://github.com/dancho133/islanddanik/releases/tag/v2.1.1">
-    <img src="https://img.shields.io/badge/Release-v2.1.1-F4F6FA?style=for-the-badge&labelColor=16181E" alt="Release v2.1.1" />
+  <a href="https://github.com/dancho133/islanddanik/releases/tag/v2.2.3">
+    <img src="https://img.shields.io/badge/Release-v2.2.3-F4F6FA?style=for-the-badge&labelColor=16181E" alt="Release v2.2.3" />
   </a>
   <a href="https://github.com/dancho133/islanddanik/actions/workflows/release.yml">
     <img src="https://img.shields.io/github/actions/workflow/status/dancho133/islanddanik/release.yml?branch=main&style=for-the-badge&label=CI%20Build&labelColor=16181E&color=D2D6DF" alt="GitHub Actions CI" />
@@ -24,7 +24,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/dancho133/islanddanik/releases/tag/v2.1.1"><strong>Download LightIsland.exe (v2.1.1)</strong></a>
+  <a href="https://github.com/dancho133/islanddanik/releases/tag/v2.2.3"><strong>Download LightIsland.exe (v2.2.3)</strong></a>
+  &nbsp;&bull;&nbsp;
+  <a href="https://light-island.vercel.app"><strong>Interactive Website</strong></a>
   &nbsp;&bull;&nbsp;
   <a href="#preview-gallery"><strong>Rendered Gallery</strong></a>
   &nbsp;&bull;&nbsp;
@@ -36,18 +38,18 @@
 <br/>
 
 <p align="center">
-  <img src="assets/readme/hero-morph.svg" width="880" alt="Light Island v2.1.1 live animated morph across Idle Clock, Compact Equalizer, and 552x328 Expanded Home Hub" />
+  <img src="assets/readme/hero-morph.svg" width="880" alt="Light Island v2.2.3 live animated morph across Idle Clock, Compact Equalizer, and 552x328 Expanded Home Hub" />
 </p>
 
 <p align="center">
-  <img src="assets/readme/showcase-states.svg" width="880" alt="Light Island v2.1.1 animated metrics: 2.83 ms frame render, WASAPI equalizer & battery rings, and 6.5 MB idle footprint" />
+  <img src="assets/readme/showcase-states.svg" width="880" alt="Light Island v2.2.3 animated metrics: 2.83 ms frame render, WASAPI equalizer & battery rings, and 6.5 MB idle footprint" />
 </p>
 
 ---
 
 ## Preview Gallery
 
-Real frames captured directly from the live v2.1.1 `tiny-skia` + DirectWrite compositor on both dark studio surfaces and pure `#FFFFFF` light backdrops:
+Real frames captured directly from the live v2.2.3 `tiny-skia` + DirectWrite compositor on both dark studio surfaces and pure `#FFFFFF` light backdrops:
 
 <table>
   <tr>
@@ -76,9 +78,9 @@ Real frames captured directly from the live v2.1.1 `tiny-skia` + DirectWrite com
 
 ## Why Pure Rust + Direct `UpdateLayeredWindow`?
 
-| Metric | Electron / WebView2 Overlays | Light Island v2.1.1 (Pure Rust) |
+| Metric | Electron / WebView2 Overlays | Light Island v2.2.3 (Pure Rust) |
 | :--- | :---: | :---: |
-| **Executable size** | ~150–200+ MB + runtime helpers | **1.24 MB** CI (`1,298,944` bytes) / **1.26 MB** local MinGW |
+| **Executable size** | ~150–200+ MB + runtime helpers | **1.7 MB** CI (`1,298,944` bytes) / **1.26 MB** local MinGW |
 | **Private RAM** | ~150–350+ MB | **6.50 MB** cold idle &bull; **8.79 MB** active warm (`PrivateMemorySize64`) |
 | **Idle CPU** | 1–5% background renderer | **0.0%** when hidden or static Idle (`MsgWaitForMultipleObjectsEx`) |
 | **Frame pacing** | Chromium vsync / IPC jitter | **2.83 ms** warm Expanded &bull; **3.30 ms** mid-transition (`< 6.94 ms` @ 144 Hz, `< 4.17 ms` @ 240 Hz) |
@@ -89,7 +91,7 @@ By rasterizing antialiased SDF geometry directly into a pre-allocated 32-bpp pre
 
 ---
 
-## Highlights (v2.1.1)
+## Highlights (v2.2.3)
 
 * **Native 144 / 240 / 360 Hz Frame Pacing &amp; Zero-Shake Cross-Monitor Drag:** Non-starving QPC deadline scheduler synchronized to live refresh rate (`DwmGetCompositionTimingInfo` + `EnumDisplaySettingsW`), critically damped screen-space springs (`Arbiter::screen_x`, `Arbiter::screen_y`), DIP grab-anchor preservation across mixed-DPI monitors, and pure position commits via `UpdateLayeredWindow`.
 * **Monochrome Smoked-Graphite Palette:** Layered Bayer-dithered graphite chassis (`#1E2025 -> #131418` at uniform ~94.5% alpha `241`), asymmetric top silver specular bevel, double silver-white snap reticle (`44 DIP` edge snap), and WCAG AA `>= 4.5:1` typography contrast.
