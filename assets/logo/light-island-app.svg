@@ -1,25 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="title">
-  <title id="title">Light Island App Icon</title>
-  <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#FCFDFF"/>
-      <stop offset="100%" stop-color="#E8EDF6"/>
-    </linearGradient>
-    <linearGradient id="eq" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#FF7EB6"/>
-      <stop offset="100%" stop-color="#C084FC"/>
-    </linearGradient>
-  </defs>
-  <rect x="14" y="14" width="228" height="228" rx="56" fill="url(#bg)" stroke="#C8D0DC" stroke-width="2"/>
-  <rect x="42" y="54" width="120" height="52" rx="26" fill="#09090D"/>
-  <rect x="114" y="73" width="6" height="14" rx="3" fill="url(#eq)"/>
-  <rect x="124" y="67" width="6" height="26" rx="3" fill="url(#eq)"/>
-  <rect x="134" y="71" width="6" height="18" rx="3" fill="url(#eq)"/>
-  <rect x="144" y="75" width="6" height="10" rx="3" fill="url(#eq)"/>
-  <rect x="170" y="54" width="44" height="52" rx="22" fill="#09090D"/>
-  <circle cx="192" cy="80" r="13" fill="none" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="4.5"/>
-  <path d="M192 67 A13 13 0 1 1 180.5 86" fill="none" stroke="#30D158" stroke-width="4.5" stroke-linecap="round"/>
-  <rect x="42" y="126" width="172" height="76" rx="28" fill="#E0E6F1" stroke="#FFFFFF" stroke-opacity="0.85" stroke-width="2"/>
-  <rect x="66" y="158" width="76" height="12" rx="6" fill="#A6B1C4"/>
-  <rect x="154" y="158" width="36" height="12" rx="6" fill="#0A84FF"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="li-app-title">
+  <title id="li-app-title">Light Island Logo</title>
+  <!-- Obsidian squircle tile -->
+  <path fill="#0B0D12" d="M 68 12 H 188 A 56 56 0 0 1 244 68 V 188 A 56 56 0 0 1 188 244 H 68 A 56 56 0 0 1 12 188 V 68 A 56 56 0 0 1 68 12 Z"/>
+  <!-- Hollow architectural capsule ring (evenodd negative-space chamber) -->
+  <path fill="#F4F5F7" fill-rule="evenodd" d="M 84 72 H 172 A 40 40 0 0 1 212 112 A 40 40 0 0 1 172 152 H 84 A 40 40 0 0 1 44 112 A 40 40 0 0 1 84 72 Z M 86 92 A 20 20 0 0 0 66 112 A 20 20 0 0 0 86 132 H 170 A 20 20 0 0 0 190 112 A 20 20 0 0 0 170 92 Z"/>
+  <!-- Active optical pulse orb inside left of capsule -->
+  <circle cx="88" cy="112" r="12" fill="#7DD3FC"/>
+  <!-- Dynamic morph bar inside right of capsule -->
+  <path fill="#F4F5F7" d="M 122 102 H 168 A 10 10 0 0 1 178 112 A 10 10 0 0 1 168 122 H 122 A 10 10 0 0 1 112 112 A 10 10 0 0 1 122 102 Z"/>
+  <!-- Floating horizon / Windows 11 dock reflection bar -->
+  <path fill="#7DD3FC" d="M 92 172 H 164 A 10 10 0 0 1 174 182 A 10 10 0 0 1 164 192 H 92 A 10 10 0 0 1 82 182 A 10 10 0 0 1 92 172 Z"/>
 </svg>
