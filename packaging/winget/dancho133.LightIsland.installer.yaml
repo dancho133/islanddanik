@@ -6,6 +6,6 @@ Commands:
 Installers:
   - Architecture: x64
     InstallerUrl: https://github.com/dancho133/islanddanik/releases/download/v2.4.0/LightIsland.exe
-    InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
+    InstallerSha256: 4ECDBDC698B55202ED711A9E1A00ED763B1DEC427516B6DC07F882BD04D9AFF6
 ManifestType: installer
 ManifestVersion: 1.6.0
