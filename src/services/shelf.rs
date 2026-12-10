@@ -351,9 +351,11 @@ enum ThumbJob {
     Stop,
 }
 
+type ThumbReadyList = Vec<(PathBuf, u64, Arc<CoverArt>)>;
+
 pub struct ShelfThumbWorker {
     tx: mpsc::Sender<ThumbJob>,
-    ready: Arc<Mutex<Vec<(PathBuf, u64, Arc<CoverArt>)>>>,
+    ready: Arc<Mutex<ThumbReadyList>>,
     inflight: Arc<Mutex<HashSet<(PathBuf, u64)>>>,
     join: Option<std::thread::JoinHandle<()>>,
 }
@@ -449,7 +451,7 @@ impl ShelfThumbWorker {
         }
     }
 
-    pub fn take_ready(&self) -> Vec<(PathBuf, u64, Arc<CoverArt>)> {
+    pub fn take_ready(&self) -> ThumbReadyList {
         let mut guard = self.ready.lock().unwrap_or_else(|e| e.into_inner());
         std::mem::take(&mut *guard)
     }

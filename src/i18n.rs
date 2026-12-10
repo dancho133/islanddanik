@@ -14,8 +14,18 @@ pub struct I18nStrings {
     // Home & Calendar
     pub cal_today: &'static str,
     pub cal_todays_tasks: &'static str,
+    pub cal_add_reminder_placeholder: &'static str,
+    pub cal_add_reminder: &'static str,
     pub home_quick_launch: &'static str,
     pub home_back_to_apps: &'static str,
+    pub home_selected_prefix: &'static str,
+    pub home_tasks_title: &'static str,
+    pub home_audio_ready: &'static str,
+    pub home_vol_prefix: &'static str,
+    pub home_input_today_placeholder: &'static str,
+    pub home_input_date_prefix: &'static str,
+    pub home_empty_today: &'static str,
+    pub home_empty_date: &'static str,
     pub home_no_tasks: &'static str,
     pub home_add_task_hint: &'static str,
     pub home_nothing_playing: &'static str,
@@ -27,12 +37,15 @@ pub struct I18nStrings {
     pub month_genitive_names: [&'static str; 12],
     pub short_months: [&'static str; 12],
 
-    // Media & Mixer
+    // Media, Notifications & Mixer
+    pub notif_default_title: &'static str,
     pub media_playing: &'static str,
+    pub media_paused: &'static str,
     pub media_nothing_playing: &'static str,
     pub media_source_hint: &'static str,
     pub media_live: &'static str,
     pub media_audio: &'static str,
+    pub media_mute: &'static str,
     pub media_mixer: &'static str,
     pub media_app_mixer: &'static str,
     pub media_controls: &'static str,
@@ -51,6 +64,11 @@ pub struct I18nStrings {
     pub stopwatch_label: &'static str,
     pub timer_tab_timer: &'static str,
     pub timer_tab_stopwatch: &'static str,
+    pub timer_ready: &'static str,
+    pub timer_running: &'static str,
+    pub timer_paused: &'static str,
+    pub timer_complete: &'static str,
+    pub timer_min_suffix: &'static str,
     pub timer_start: &'static str,
     pub timer_pause: &'static str,
     pub timer_resume: &'static str,
@@ -114,6 +132,13 @@ pub struct I18nStrings {
     pub toast_display_switched: &'static str,
     pub toast_lang_switched: &'static str,
     pub toast_capture_failed: &'static str,
+    pub toast_launch_failed: &'static str,
+    pub toast_media_dismissed: &'static str,
+    pub toast_history_cleared: &'static str,
+    pub toast_clock_font_prefix: &'static str,
+    pub toast_ui_font_prefix: &'static str,
+    pub toast_snow_on: &'static str,
+    pub toast_snow_off: &'static str,
 
     // Tray
     pub tray_active: &'static str,
@@ -146,8 +171,18 @@ pub static EN_STRINGS: I18nStrings = I18nStrings {
 
     cal_today: "Today",
     cal_todays_tasks: "Today's Tasks",
+    cal_add_reminder_placeholder: "Add reminder...",
+    cal_add_reminder: "+ Add reminder",
     home_quick_launch: "Quick Launch",
-    home_back_to_apps: "Apps",
+    home_back_to_apps: "Back to Apps",
+    home_selected_prefix: "Selected",
+    home_tasks_title: "Tasks",
+    home_audio_ready: "Audio Ready",
+    home_vol_prefix: "Vol",
+    home_input_today_placeholder: "Type reminder & Enter...",
+    home_input_date_prefix: "Add for",
+    home_empty_today: "+ Add reminder or task...",
+    home_empty_date: "+ Add reminder for this day...",
     home_no_tasks: "No tasks yet",
     home_add_task_hint: "Click + or open Notes to add",
     home_nothing_playing: "Nothing Playing",
@@ -195,11 +230,14 @@ pub static EN_STRINGS: I18nStrings = I18nStrings {
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ],
 
+    notif_default_title: "Notification",
     media_playing: "Playing",
+    media_paused: "Paused",
     media_nothing_playing: "Nothing Playing",
     media_source_hint: "Spotifast, browser, or local audio",
     media_live: "LIVE",
     media_audio: "Audio",
+    media_mute: "Mute",
     media_mixer: "Mixer",
     media_app_mixer: "App Mixer",
     media_controls: "Controls",
@@ -216,6 +254,11 @@ pub static EN_STRINGS: I18nStrings = I18nStrings {
     stopwatch_label: "Stopwatch",
     timer_tab_timer: "Timer",
     timer_tab_stopwatch: "Stopwatch",
+    timer_ready: "Ready",
+    timer_running: "Running",
+    timer_paused: "Paused",
+    timer_complete: "Complete!",
+    timer_min_suffix: "m",
     timer_start: "Start",
     timer_pause: "Pause",
     timer_resume: "Resume",
@@ -274,7 +317,14 @@ pub static EN_STRINGS: I18nStrings = I18nStrings {
     toast_single_display: "Single Display",
     toast_display_switched: "Display Switched",
     toast_lang_switched: "Language: English",
-    toast_capture_failed: "Capture failed",
+    toast_capture_failed: "Capture Failed",
+    toast_launch_failed: "Launch Failed",
+    toast_media_dismissed: "Media Dismissed",
+    toast_history_cleared: "History Cleared",
+    toast_clock_font_prefix: "Clock Font:",
+    toast_ui_font_prefix: "UI Font:",
+    toast_snow_on: "Snowfall: On",
+    toast_snow_off: "Snowfall: Off",
 
     tray_active: "Active",
     tray_hidden: "Hidden",
@@ -306,8 +356,18 @@ pub static RU_STRINGS: I18nStrings = I18nStrings {
 
     cal_today: "Сегодня",
     cal_todays_tasks: "Задачи на сегодня",
+    cal_add_reminder_placeholder: "Напоминание...",
+    cal_add_reminder: "+ Напоминание",
     home_quick_launch: "Быстрый запуск",
-    home_back_to_apps: "Приложения",
+    home_back_to_apps: "К приложениям",
+    home_selected_prefix: "Выбрано",
+    home_tasks_title: "Задачи",
+    home_audio_ready: "Аудио готово",
+    home_vol_prefix: "Громк.",
+    home_input_today_placeholder: "Напоминание и Enter...",
+    home_input_date_prefix: "На",
+    home_empty_today: "+ Добавить задачу...",
+    home_empty_date: "+ Добавить на этот день...",
     home_no_tasks: "Задач пока нет",
     home_add_task_hint: "Нажмите + или откройте Заметки",
     home_nothing_playing: "Ничего не играет",
@@ -355,11 +415,14 @@ pub static RU_STRINGS: I18nStrings = I18nStrings {
         "янв", "фев", "мар", "апр", "май", "июн", "июл", "авг", "сен", "окт", "ноя", "дек",
     ],
 
-    media_playing: "Воспроизведение",
+    notif_default_title: "Уведомление",
+    media_playing: "Играет",
+    media_paused: "Пауза",
     media_nothing_playing: "Ничего не играет",
     media_source_hint: "Spotifast, браузер или звук системы",
     media_live: "ЭФИР",
     media_audio: "Звук",
+    media_mute: "Тихо",
     media_mixer: "Микшер",
     media_app_mixer: "Микшер программ",
     media_controls: "Плеер",
@@ -376,6 +439,11 @@ pub static RU_STRINGS: I18nStrings = I18nStrings {
     stopwatch_label: "Секундомер",
     timer_tab_timer: "Таймер",
     timer_tab_stopwatch: "Секундомер",
+    timer_ready: "Готов",
+    timer_running: "Идёт",
+    timer_paused: "Пауза",
+    timer_complete: "Готово!",
+    timer_min_suffix: "м",
     timer_start: "Старт",
     timer_pause: "Пауза",
     timer_resume: "Далее",
@@ -435,6 +503,13 @@ pub static RU_STRINGS: I18nStrings = I18nStrings {
     toast_display_switched: "Экран переключён",
     toast_lang_switched: "Язык: Русский",
     toast_capture_failed: "Ошибка захвата",
+    toast_launch_failed: "Ошибка запуска",
+    toast_media_dismissed: "Плеер скрыт",
+    toast_history_cleared: "История очищена",
+    toast_clock_font_prefix: "Шрифт часов:",
+    toast_ui_font_prefix: "Шрифт:",
+    toast_snow_on: "Снег: Вкл",
+    toast_snow_off: "Снег: Выкл",
 
     tray_active: "Активен",
     tray_hidden: "Скрыт",
@@ -460,6 +535,31 @@ pub fn tr(lang: UiLanguage) -> &'static I18nStrings {
     match lang {
         UiLanguage::En => &EN_STRINGS,
         UiLanguage::Ru => &RU_STRINGS,
+    }
+}
+
+/// Formats the compact Shelf pill label with English/Russian pluralization.
+pub fn format_shelf_compact(lang: UiLanguage, count: usize) -> String {
+    match lang {
+        UiLanguage::En => {
+            if count == 1 {
+                "Shelf · 1 file".to_string()
+            } else {
+                format!("Shelf · {count} files")
+            }
+        }
+        UiLanguage::Ru => {
+            let m10 = count % 10;
+            let m100 = count % 100;
+            let word = if m10 == 1 && m100 != 11 {
+                "файл"
+            } else if (2..=4).contains(&m10) && !(12..=14).contains(&m100) {
+                "файла"
+            } else {
+                "файлов"
+            };
+            format!("Полка · {count} {word}")
+        }
     }
 }
 

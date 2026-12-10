@@ -121,10 +121,11 @@ pub fn parse_bt_mac_from_str(s: &str) -> Option<u64> {
         }
     }
     for seg in trimmed.split(['\\', '&', '_']) {
-        if seg.len() == 12 && seg.chars().all(|c| c.is_ascii_hexdigit()) {
-            if let Ok(mac) = u64::from_str_radix(seg, 16) {
-                return Some(mac);
-            }
+        if seg.len() == 12
+            && seg.chars().all(|c| c.is_ascii_hexdigit())
+            && let Ok(mac) = u64::from_str_radix(seg, 16)
+        {
+            return Some(mac);
         }
     }
     None
@@ -386,9 +387,9 @@ fn get_bt_api_fns() -> Option<&'static BtApiFns> {
                     && let Some(s3) = GetProcAddress(module, windows::core::s!("BluetoothFindDeviceClose"))
                 {
                     return Some(BtApiFns {
-                        find_first: std::mem::transmute::<_, FnBtFindFirst>(s1),
-                        find_next: std::mem::transmute::<_, FnBtFindNext>(s2),
-                        find_close: std::mem::transmute::<_, FnBtFindClose>(s3),
+                        find_first: std::mem::transmute::<unsafe extern "system" fn() -> isize, FnBtFindFirst>(s1),
+                        find_next: std::mem::transmute::<unsafe extern "system" fn() -> isize, FnBtFindNext>(s2),
+                        find_close: std::mem::transmute::<unsafe extern "system" fn() -> isize, FnBtFindClose>(s3),
                     });
                 }
             }

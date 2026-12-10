@@ -1252,13 +1252,13 @@ impl AppController {
             Some(&self.active_monitor),
             self.cfg.language,
         ));
-        self.show_toast("Centered Top", now_ms);
+        self.show_toast(tr(self.cfg.language).toast_centered, now_ms);
     }
 
     fn cycle_monitor(&mut self, now_ms: u64) {
         self.monitors = enumerate_monitors();
         if self.monitors.len() <= 1 {
-            self.show_toast("Single Display", now_ms);
+            self.show_toast(tr(self.cfg.language).toast_single_display, now_ms);
             return;
         }
         let cur_idx = self
@@ -1276,7 +1276,7 @@ impl AppController {
             Some(&self.active_monitor),
             self.cfg.language,
         ));
-        self.show_toast("Display Switched", now_ms);
+        self.show_toast(tr(self.cfg.language).toast_display_switched, now_ms);
     }
 
     fn handle_click_target(
@@ -1342,10 +1342,8 @@ impl AppController {
             HitTarget::ScreenshotTrigger => self.trigger_screenshot(),
             HitTarget::PinToggle => {
                 self.arbiter.pinned = !self.arbiter.pinned;
-                self.show_toast(
-                    if self.arbiter.pinned { "Pinned Open" } else { "Unpinned" },
-                    now_ms,
-                );
+                let s = tr(self.cfg.language);
+                self.show_toast(if self.arbiter.pinned { s.toast_pinned } else { s.toast_unpinned }, now_ms);
             }
             HitTarget::CycleMonitor => self.cycle_monitor(now_ms),
             HitTarget::QuickApp(idx) => {
@@ -1360,7 +1358,7 @@ impl AppController {
                             }
                             Err(err) => {
                                 log_line("WARN", &err);
-                                self.show_toast("Launch Failed", now_ms);
+                                self.show_toast(tr(self.cfg.language).toast_launch_failed, now_ms);
                             }
                         }
                     }
@@ -1371,7 +1369,7 @@ impl AppController {
                 self.arbiter.dismiss_media(&key);
                 self.arbiter.pinned = false;
                 self.arbiter.collapse();
-                self.show_toast("Media Dismissed", now_ms);
+                self.show_toast(tr(self.cfg.language).toast_media_dismissed, now_ms);
             }
             HitTarget::DismissNotification => self.arbiter.dismiss_notification(),
             HitTarget::PrevTrack => self.media.send(MediaCommand::Previous),
@@ -1401,7 +1399,7 @@ impl AppController {
             HitTarget::RefreshDevices => {
                 self.battery_poll_tick_ms = now_ms;
                 self.battery.trigger_refresh();
-                self.show_toast("Scanning...", now_ms);
+                self.show_toast(tr(self.cfg.language).devices_scanning, now_ms);
             }
             HitTarget::TimerModeToggle => {
                 let mode = if let Some(pill) = layout.rects.first()
@@ -1505,12 +1503,12 @@ impl AppController {
                 if let Some(entry) = self.clipboard.entries().get(idx).cloned()
                     && write_clipboard_text(self.hwnd, &entry.text)
                 {
-                    self.show_toast("Copied!", now_ms);
+                    self.show_toast(tr(self.cfg.language).clip_copied, now_ms);
                 }
             }
             HitTarget::ClipClear => {
                 self.clipboard.clear();
-                self.show_toast("History Cleared", now_ms);
+                self.show_toast(tr(self.cfg.language).toast_history_cleared, now_ms);
             }
             HitTarget::SetDock(idx) => {
                 self.cfg.dock_position = match idx {
@@ -1554,11 +1552,12 @@ impl AppController {
                     EqColorMode::Adaptive => EqColorMode::Silver,
                 };
                 self.save_cfg();
+                let s = tr(self.cfg.language);
                 self.show_toast(
                     match self.cfg.eq_color_mode {
-                        EqColorMode::Silver => "Equalizer: Monochrome Silver",
-                        EqColorMode::Rgb => "Equalizer: RGB",
-                        EqColorMode::Adaptive => "Equalizer: Cover Art",
+                        EqColorMode::Silver => s.settings_eq_silver,
+                        EqColorMode::Rgb => s.settings_eq_rgb,
+                        EqColorMode::Adaptive => s.settings_eq_adaptive,
                     },
                     now_ms,
                 );
@@ -1566,13 +1565,19 @@ impl AppController {
             HitTarget::SetClockFont(preset) => {
                 self.cfg.clock_font_preset = preset;
                 self.save_cfg();
-                self.show_toast(format!("Clock Font: {}", preset.display_name()), now_ms);
+                self.show_toast(
+                    format!("{} {}", tr(self.cfg.language).toast_clock_font_prefix, preset.display_name()),
+                    now_ms,
+                );
             }
             HitTarget::SetUiFont(preset) => {
                 self.cfg.font_preset = preset;
                 self.renderer.set_font_preset(preset);
                 self.save_cfg();
-                self.show_toast(format!("UI Font: {}", preset.display_name()), now_ms);
+                self.show_toast(
+                    format!("{} {}", tr(self.cfg.language).toast_ui_font_prefix, preset.display_name()),
+                    now_ms,
+                );
             }
             HitTarget::CycleThemeStyle => {
                 self.cfg.theme_style = match self.cfg.theme_style {
@@ -1582,12 +1587,13 @@ impl AppController {
                     ThemeStyle::Prism => ThemeStyle::Obsidian,
                 };
                 self.save_cfg();
+                let s = tr(self.cfg.language);
                 self.show_toast(
                     match self.cfg.theme_style {
-                        ThemeStyle::Obsidian => "Theme: Pure Obsidian",
-                        ThemeStyle::Frost => "Theme: Winter Frost",
-                        ThemeStyle::Aurora => "Theme: Northern Aurora",
-                        ThemeStyle::Prism => "Theme: Obsidian Prism",
+                        ThemeStyle::Obsidian => s.settings_theme_obsidian,
+                        ThemeStyle::Frost => s.settings_theme_frost,
+                        ThemeStyle::Aurora => s.settings_theme_aurora,
+                        ThemeStyle::Prism => s.settings_theme_prism,
                     },
                     now_ms,
                 );
@@ -1595,11 +1601,13 @@ impl AppController {
             HitTarget::ToggleSnowfall => {
                 self.cfg.snowfall_enabled = !self.cfg.snowfall_enabled;
                 self.save_cfg();
+                let s = tr(self.cfg.language);
                 self.show_toast(
-                    if self.cfg.snowfall_enabled { "Snowfall: On" } else { "Snowfall: Off" },
+                    if self.cfg.snowfall_enabled { s.toast_snow_on } else { s.toast_snow_off },
                     now_ms,
                 );
             }
+            HitTarget::ToggleLanguage => self.toggle_language(now_ms),
             HitTarget::HomeCalendarToggle => {
                 self.home_calendar_open = !self.home_calendar_open;
                 if !self.home_calendar_open {
@@ -1923,7 +1931,7 @@ impl AppController {
                     Some(Ok(None)) => {}
                     Some(Err(err)) => {
                         log_line("WARN", &err);
-                        self.show_toast("Capture Failed", now_ms);
+                        self.show_toast(tr(self.cfg.language).toast_capture_failed, now_ms);
                     }
                     None => {}
                 }

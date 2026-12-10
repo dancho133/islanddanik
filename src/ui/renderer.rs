@@ -1,11 +1,11 @@
 use crate::config::{DockPosition, EqColorMode, FontPreset, QuickAppEntry, ThemeStyle, UiLanguage};
-use crate::i18n::{format_relative_age, tr};
+use crate::i18n::{format_relative_age, format_shelf_compact, tr};
 use crate::sensors::audio::{AppAudioSession, AudioSnapshot};
 use crate::sensors::battery::DeviceBattery;
 use crate::sensors::media::{CoverArt, MediaSnapshot};
 use crate::sensors::notifications::ToastNotification;
 use crate::services::arbiter::{Arbiter, IslandTab, IslandVisualState};
-use crate::services::calendar::{CalendarSnapshot, date_key, day_label, short_date_label};
+use crate::services::calendar::{CalendarSnapshot, date_key, day_label, short_date_label_lang};
 use crate::services::clipboard::ClipEntry;
 use crate::services::notes::NoteItem;
 use crate::services::shelf::ShelfItem;
@@ -32,8 +32,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 pub const HOST_W_DIP: f32 = 584.0;
-pub const HOST_H_DIP: f32 = 360.0;
-pub const TOP_MARGIN_DIP: f32 = 8.0;
+pub const HOST_H_DIP: f32 = 364.0;
+pub const TOP_MARGIN_DIP: f32 = 12.0;
 pub const SPLIT_GAP_DIP: f32 = 12.0;
 
 pub const EXPANDED_W_DIP: f32 = 552.0;
@@ -181,6 +181,7 @@ pub enum HitTarget {
     SetUiFont(FontPreset),
     CycleThemeStyle,
     ToggleSnowfall,
+    ToggleLanguage,
     HomeCalendarToggle,
     HomeMonthNav(i32),
     SelectWeekDay(u8),
@@ -749,17 +750,21 @@ pub fn expanded_hit_regions(
         IslandTab::Settings => {
             for i in 0..4u8 {
                 regions.push(HitRegion {
-                    rect: DipRect::from_xywh(x0 + 18.0 + (i as f32) * 58.0, y0 + 50.0, 54.0, 26.0),
+                    rect: DipRect::from_xywh(x0 + 18.0 + (i as f32) * 51.0, y0 + 50.0, 48.0, 26.0),
                     target: HitTarget::SetDock(i),
                 });
             }
             regions.push(HitRegion {
-                rect: DipRect::from_xywh(x0 + 252.0, y0 + 50.0, 82.0, 26.0),
+                rect: DipRect::from_xywh(x0 + 224.0, y0 + 50.0, 58.0, 26.0),
                 target: HitTarget::ResetPosition,
             });
             regions.push(HitRegion {
-                rect: DipRect::from_xywh(x0 + 340.0, y0 + 50.0, 194.0, 26.0),
+                rect: DipRect::from_xywh(x0 + 287.0, y0 + 50.0, 166.0, 26.0),
                 target: HitTarget::CycleMonitor,
+            });
+            regions.push(HitRegion {
+                rect: DipRect::from_xywh(x0 + 458.0, y0 + 50.0, 76.0, 26.0),
+                target: HitTarget::ToggleLanguage,
             });
 
             let toggles = [
@@ -1940,11 +1945,12 @@ impl SnowSimState {
         let denom = (SNOW_BINS - 1) as f32;
         for i in 0..SNOW_BINS {
             let u = (i as f32) / denom;
-            let env = (std::f32::consts::PI * u).sin().max(0.0).powf(0.62);
-            let ripple = 0.74 + 0.22 * (u * 9.5 + 0.5).sin() + 0.14 * (u * 21.0 + 1.4).cos();
-            let h0 = (1.12 * env * ripple).max(0.0);
+            let env = (std::f32::consts::PI * u).sin().max(0.0).powf(0.56);
+            let mound = 0.56 + 0.44 * (u * 7.2).sin().abs().powf(0.82);
+            let ripple = 0.78 + 0.18 * (u * 10.5 + 0.4).sin() + 0.10 * (u * 23.0 + 1.3).cos();
+            let h0 = (2.75 * env * mound * ripple).max(0.0);
             sim.height[i] = h0;
-            sim.drape[i] = h0 * 0.82;
+            sim.drape[i] = h0 * 0.86;
         }
 
         for i in 0..SNOW_PARTICLES {
@@ -1952,18 +1958,18 @@ impl SnowSimState {
             let zone = 0u8;
             let depth = (i % 3) as u8;
             let r_base = match depth {
-                0 => 1.65,
-                1 => 2.25,
-                _ => 2.85,
+                0 => 1.45,
+                1 => 2.35,
+                _ => 4.25,
             };
             let alpha_base = match depth {
-                0 => 0.62,
-                1 => 0.80,
-                _ => 0.93,
+                0 => 0.58,
+                1 => 0.82,
+                _ => 0.96,
             };
             let u0 = 0.08 + 0.84 * ((i as f32 + 0.5) / (SNOW_PARTICLES as f32));
             let y0 = if zone == 0 {
-                lerp(-7.6, -0.4, sim.next_f32())
+                lerp(-10.4, -0.4, sim.next_f32())
             } else {
                 sim.next_f32()
             };
@@ -2035,8 +2041,8 @@ impl SnowSimState {
         let x_cap_r = rect.right - cap_pad_dip;
         let span_w_dip = (x_cap_r - x_cap_l).max(8.0);
         let compact_pill = h < 64.0;
-        let max_cap_dip = if compact_pill { 3.75 } else { 4.35 };
-        let frost_floor_dip = if compact_pill { 0.72 } else { 0.85 };
+        let max_cap_dip = if compact_pill { 4.85 } else { 6.20 };
+        let frost_floor_dip = if compact_pill { 1.45 } else { 1.75 };
         let t_secs = ((now_ms % 600_000) as f32) * 0.001;
 
         self.wind_phase = (self.wind_phase + dt * 0.42).rem_euclid(std::f32::consts::TAU);
@@ -2117,7 +2123,7 @@ impl SnowSimState {
                     self.total_landed = self.total_landed.saturating_add(1);
 
                     let respawn_u = 0.08 + 0.84 * self.next_f32();
-                    let respawn_y = -7.0 - 1.4 * self.next_f32();
+                    let respawn_y = -10.2 - 1.2 * self.next_f32();
                     self.particles[i].u = respawn_u;
                     self.particles[i].y = respawn_y;
                     self.particles[i].phase = self.next_f32() * std::f32::consts::TAU;
@@ -2180,7 +2186,7 @@ impl SnowSimState {
             }
             self.height[i] = self.height[i].clamp(0.0, max_cap_dip);
 
-            let target_drape = (self.height[i] * 0.84).min(if compact_pill { 2.5 } else { 3.9 });
+            let target_drape = (self.height[i] * 0.88).min(if compact_pill { 3.1 } else { 4.8 });
             self.drape[i] += (target_drape - self.drape[i]) * drape_alpha;
         }
 
@@ -3594,7 +3600,7 @@ impl RenderAssets {
 
         let bound_x0 = ((rect.left - 11.0) * scale).floor().clamp(0.0, pm_w as f32) as i32;
         let bound_x1 = ((rect.right + 11.0) * scale).ceil().clamp(bound_x0 as f32, pm_w as f32) as i32;
-        let bound_y0 = ((rect.top - 10.0) * scale).floor().clamp(0.0, pm_h as f32) as i32;
+        let bound_y0 = ((rect.top - 11.5) * scale).floor().clamp(0.0, pm_h as f32) as i32;
         let bound_y1 = ((rect.bottom + 10.0) * scale).ceil().clamp(bound_y0 as f32, pm_h as f32) as i32;
         if bound_x0 >= bound_x1 || bound_y0 >= bound_y1 {
             return;
@@ -3613,8 +3619,8 @@ impl RenderAssets {
         if span_w > 8.0 * scale {
             let px_l = (x_cap_l.floor() as i32).max(bound_x0);
             let px_r = (x_cap_r.ceil() as i32).min(bound_x1);
-            let ao_spread = 2.4 * scale;
-            let halo_spread = 1.35 * scale;
+            let ao_spread = 3.0 * scale;
+            let halo_spread = 1.45 * scale;
             let aa_band = (0.75 * scale).max(0.75);
             let du = 1.0 / ((SNOW_BINS - 1) as f32);
             let cap_scale = if is_primary { 1.0 } else { 0.65 };
@@ -3635,7 +3641,7 @@ impl RenderAssets {
 
                 let h_l = sim.sample_height((u - du).max(0.0));
                 let h_r = sim.sample_height((u + du).min(1.0));
-                let slope_x = ((h_r - h_l) * 3.2).clamp(-0.65, 0.65);
+                let slope_x = ((h_r - h_l) * 3.4).clamp(-0.72, 0.72);
 
                 let pill_top_y = if pfx < l + rad {
                     let dx = (l + rad) - pfx;
@@ -3649,12 +3655,13 @@ impl RenderAssets {
                     t
                 };
 
-                let belly_mod = 0.88 + 0.12 * (u * 14.0 + 1.8).sin();
-                let snow_top = pill_top_y - h_dip * scale;
+                let mound_lobe = 1.0 + 0.16 * (u * 13.0 + 0.4).sin() + 0.09 * (u * 27.0 + 1.1).cos();
+                let belly_mod = 0.86 + 0.14 * (u * 15.0 + 1.8).sin() + 0.07 * (u * 31.0).cos();
+                let snow_top = pill_top_y - h_dip * mound_lobe * scale;
                 let snow_bot = pill_top_y + d_dip * belly_mod * scale;
                 let thick = (snow_bot - snow_top).max(1.0);
-                let thick_ao = (thick / (4.5 * scale)).clamp(0.35, 1.15);
-                let sparkle = (u * 34.0 + t_secs * 0.95).sin().max(0.0).powi(6) * 0.16;
+                let thick_ao = (thick / (4.5 * scale)).clamp(0.40, 1.25);
+                let sparkle = (u * 38.0 + t_secs * 0.95).sin().max(0.0).powi(6) * 0.18;
 
                 let col_y0 = ((snow_top - halo_spread - 1.0).floor() as i32).max(bound_y0);
                 let col_y1 = ((snow_bot + ao_spread + 1.0).ceil() as i32).min(bound_y1);
@@ -3666,7 +3673,7 @@ impl RenderAssets {
                         let d_ao = pfy - snow_bot;
                         if d_ao < ao_spread && pfy >= pill_top_y - 0.5 {
                             let u_ao = 1.0 - d_ao / ao_spread;
-                            let sa = (0.44 * u_ao * u_ao * thick_ao * edge_fade * 255.0).round() as u32;
+                            let sa = (0.52 * u_ao * u_ao * thick_ao * edge_fade * 255.0).round() as u32;
                             if sa > 0 {
                                 blend_premul_pixel(&mut data[off..off + 4], 0, 0, 0, sa);
                             }
@@ -3676,7 +3683,7 @@ impl RenderAssets {
                     let sd_snow = (snow_top - pfy).max(pfy - snow_bot);
                     if sd_snow > 0.0 && sd_snow < halo_spread && pfy < snow_top {
                         let uh = 1.0 - sd_snow / halo_spread;
-                        let ha = (0.16 * uh * uh * edge_fade * 255.0).round() as u32;
+                        let ha = (0.18 * uh * uh * edge_fade * 255.0).round() as u32;
                         if ha > 0 {
                             let (h0, h1, h2) = order_rgb(
                                 is_bgra,
@@ -3693,23 +3700,24 @@ impl RenderAssets {
                         continue;
                     }
                     let v = ((pfy - snow_top) / thick).clamp(0.0, 1.0);
-                    let slope_light = (-slope_x * 0.14).clamp(-0.08, 0.08);
+                    let slope_light = (-slope_x * 0.16).clamp(-0.09, 0.09);
                     let v_lit = (v - slope_light).clamp(0.0, 1.0);
-                    let (mut sr, mut sg, mut sb) = if v_lit < 0.34 {
-                        let k = v_lit / 0.34;
-                        (lerp(255.0, 242.0, k), lerp(255.0, 247.0, k), lerp(255.0, 253.0, k))
-                    } else if v_lit < 0.74 {
-                        let k = (v_lit - 0.34) / 0.40;
-                        (lerp(242.0, 218.0, k), lerp(247.0, 228.0, k), lerp(253.0, 241.0, k))
+                    // Cool-silver 4-stop gradient: #FFFFFF -> #F0F4FA -> #D2DAE4 -> #B4BECB (preserves blue_px == 0).
+                    let (mut sr, mut sg, mut sb) = if v_lit < 0.28 {
+                        let k = v_lit / 0.28;
+                        (lerp(255.0, 240.0, k), lerp(255.0, 244.0, k), lerp(255.0, 250.0, k))
+                    } else if v_lit < 0.68 {
+                        let k = (v_lit - 0.28) / 0.40;
+                        (lerp(240.0, 210.0, k), lerp(244.0, 218.0, k), lerp(250.0, 228.0, k))
                     } else {
-                        let k = (v_lit - 0.74) / 0.26;
-                        (lerp(218.0, 180.0, k), lerp(228.0, 192.0, k), lerp(241.0, 206.0, k))
+                        let k = (v_lit - 0.68) / 0.32;
+                        (lerp(210.0, 180.0, k), lerp(218.0, 190.0, k), lerp(228.0, 203.0, k))
                     };
-                    if v < 0.36 && sparkle > 0.0 {
-                        let boost = sparkle * (1.0 - v / 0.36);
-                        sr = (sr + 18.0 * boost).min(255.0);
+                    if v < 0.32 && sparkle > 0.0 {
+                        let boost = sparkle * (1.0 - v / 0.32);
+                        sr = (sr + 16.0 * boost).min(255.0);
                         sg = (sg + 15.0 * boost).min(255.0);
-                        sb = (sb + 12.0 * boost).min(255.0);
+                        sb = (sb + 13.0 * boost).min(255.0);
                     }
                     let fa = (cov * 0.96).clamp(0.0, 0.98);
                     let sa = (fa * 255.0).round() as u32;
@@ -3745,7 +3753,7 @@ impl RenderAssets {
                     let xf = p.u.clamp(0.03, 0.97);
                     let x_dip = lerp(x_cap_l_dip, x_cap_r_dip, xf);
                     let y_dip = rect.top + p.y;
-                    let fade_in = smoothstep(((p.y + 8.4) / 2.2).clamp(0.0, 1.0));
+                    let fade_in = smoothstep(((p.y + 10.6) / 2.4).clamp(0.0, 1.0));
                     (x_dip * scale, y_dip * scale, fade_in)
                 }
                 1 => {
@@ -3771,6 +3779,8 @@ impl RenderAssets {
 
             let r_px = (p.radius_dip * r_scale * scale).max(1.25);
             let rot = t_secs * 0.55 + p.phase;
+            let (sin_r, cos_r) = rot.sin_cos();
+            let crystal_aa = (0.85 / r_px).max(0.11);
             let peak_a = p.alpha * edge_fade * if compact_pill { 0.90 } else { 1.0 };
             let x0 = (cx_px - r_px - 1.0).floor().clamp(bound_x0 as f32, bound_x1 as f32) as i32;
             let x1 = (cx_px + r_px + 1.0).ceil().clamp(x0 as f32, bound_x1 as f32) as i32;
@@ -3807,9 +3817,26 @@ impl RenderAssets {
                     }
 
                     let d_norm = if p.depth == 2 {
-                        let ang = ny.atan2(nx) + rot;
-                        let crystal = 0.80 + 0.20 * (6.0 * ang).cos();
-                        r2.sqrt() / crystal
+                        // Analytical 6-branch dendritic crystal SDF (folded into 0..30 deg sector, 0 trig per pixel)
+                        let lx = nx * cos_r - ny * sin_r;
+                        let ly = nx * sin_r + ny * cos_r;
+                        let (ax, ay) = (lx.abs(), ly.abs());
+                        let (u, v) = if ay > ax * 0.57735027 {
+                            (ax * 0.5 + ay * 0.8660254, (ax * 0.8660254 - ay * 0.5).abs())
+                        } else {
+                            (ax, ay)
+                        };
+                        let w_spine = 0.088 * (1.0 - 0.30 * u);
+                        let d_spine = (v - w_spine).max(-u).max(u - 0.95);
+                        let b1x = u - 0.56;
+                        let b1u = b1x * 0.5 + v * 0.8660254;
+                        let b1v = (b1x * 0.8660254 - v * 0.5).abs();
+                        let d_b1 = (b1v - 0.062).max(-b1u).max(b1u - 0.30);
+                        let d_hex = u - 0.22;
+                        let sdf = d_spine.min(d_b1).min(d_hex);
+                        (0.88 + sdf / crystal_aa).max(0.0)
+                    } else if p.depth == 1 {
+                        ((nx.abs() + ny.abs()) * 0.78).max(r2.sqrt() * 0.95)
                     } else {
                         r2.sqrt()
                     };
@@ -3829,12 +3856,12 @@ impl RenderAssets {
                     let cov = ((1.0 - d_norm) * 2.1).clamp(0.0, 1.0);
                     let nz = (1.0 - (d_norm * d_norm).min(1.0)).sqrt();
                     let ndotl = (nx * -0.55 + ny * -0.75 + nz * 0.72).clamp(0.0, 1.0);
-                    let (fr, fg, fb) = if ndotl > 0.70 {
-                        let k = (ndotl - 0.70) / 0.30;
-                        (lerp(240.0, 255.0, k), lerp(246.0, 255.0, k), lerp(252.0, 255.0, k))
+                    let (fr, fg, fb) = if ndotl > 0.68 {
+                        let k = (ndotl - 0.68) / 0.32;
+                        (lerp(240.0, 255.0, k), lerp(244.0, 255.0, k), lerp(250.0, 255.0, k))
                     } else {
-                        let k = ndotl / 0.70;
-                        (lerp(180.0, 240.0, k), lerp(192.0, 246.0, k), lerp(206.0, 252.0, k))
+                        let k = ndotl / 0.68;
+                        (lerp(180.0, 240.0, k), lerp(190.0, 244.0, k), lerp(203.0, 250.0, k))
                     };
                     let fa = (peak_a * cov).clamp(0.0, 0.95);
                     let sa = (fa * 255.0).round() as u32;
@@ -4558,7 +4585,7 @@ impl RenderAssets {
 
         let text_x = av_r.right + 12.0;
         let text_w = (pill.right - 40.0 - text_x).max(60.0);
-        let title = if notif.title.is_empty() { "Notification" } else { &notif.title };
+        let title = if notif.title.is_empty() { tr(frame.language).notif_default_title } else { &notif.title };
         if notif.body.trim().is_empty() {
             self.draw_text(
                 pm,
@@ -4621,8 +4648,9 @@ impl RenderAssets {
             self.draw_sf_icon(pm, IconId::Waveform, pill.left + 12.0, pill.top + 10.0, 16.0, 240, 242, 246, 0.88 * alpha);
         }
 
+        let s = tr(frame.language);
         let right_reserve = if frame.batteries.is_empty() { 40.0 } else { 62.0 };
-        let label = if frame.media.title.is_empty() { "Playing" } else { &frame.media.title };
+        let label = if frame.media.title.is_empty() { s.media_playing } else { &frame.media.title };
         self.draw_text(
             pm,
             label,
@@ -4642,8 +4670,7 @@ impl RenderAssets {
             let cx = pill.right - 46.0;
             let cy = pill.center_y();
             let pct = bat.percent;
-            let (cr, cg, cb) = if pct <= 10 { (229, 72, 77) } else { (220, 224, 232) };
-            self.draw_arc_ring(pm, cx, cy, 7.0, 2.1, (pct as f32) / 100.0, cr, cg, cb, alpha);
+            self.draw_arc_ring(pm, cx, cy, 7.0, 2.1, (pct as f32) / 100.0, 236, 238, 244, alpha);
         }
 
         self.draw_waveform_bars(
@@ -4678,7 +4705,12 @@ impl RenderAssets {
                 238,
                 alpha,
             );
-            let mode_lbl = if frame.focus.mode == TimerMode::Stopwatch { "Stopwatch" } else { "Focus" };
+            let s = tr(frame.language);
+            let mode_lbl = if frame.focus.mode == TimerMode::Stopwatch {
+                s.stopwatch_label
+            } else {
+                s.focus_label
+            };
             self.draw_text(
                 pm,
                 &format!("{mode_lbl}  {}", frame.focus.formatted_remaining()),
@@ -4694,7 +4726,7 @@ impl RenderAssets {
                 0.96 * alpha,
             );
         } else {
-            let msg = format!("Shelf · {} files", frame.shelf.len());
+            let msg = format_shelf_compact(frame.language, frame.shelf.len());
             self.draw_text(
                 pm,
                 &msg,
@@ -5083,10 +5115,15 @@ impl RenderAssets {
             242,
             0.92 * alpha,
         );
+        let s = tr(frame.language);
         let cal_title = if viewing_today {
             frame.calendar.header_label.clone()
         } else {
-            format!("Selected · {}", short_date_label(sel_ymd.0, sel_ymd.1, sel_ymd.2))
+            format!(
+                "{} · {}",
+                s.home_selected_prefix,
+                short_date_label_lang(sel_ymd.0, sel_ymd.1, sel_ymd.2, frame.language)
+            )
         };
         self.draw_text(
             pm,
@@ -5199,7 +5236,7 @@ impl RenderAssets {
                 0.96 * alpha,
             );
             let sub = if frame.media.artist.is_empty() {
-                if frame.media.is_playing { "Playing" } else { "Paused" }
+                if frame.media.is_playing { s.media_playing } else { s.media_paused }
             } else {
                 &frame.media.artist
             };
@@ -5235,15 +5272,14 @@ impl RenderAssets {
             let cx = chip.left + 26.0;
             let cy = chip.center_y();
             let pct = bat.percent;
-            let (cr, cg, cb) = if pct <= 10 { (229, 72, 77) } else { (232, 234, 238) };
-            self.draw_arc_ring(pm, cx, cy, 13.0, 2.5, (pct as f32) / 100.0, cr, cg, cb, alpha);
+            self.draw_arc_ring(pm, cx, cy, 13.0, 2.5, (pct as f32) / 100.0, 236, 238, 244, alpha);
             self.draw_icon_clipped(pm, bat.kind.icon(), cx - 7.0, cy - 7.0, 14.0, 236, 238, 244, 0.94 * alpha);
             self.draw_text(pm, &bat.name, DipRect::from_xywh(chip.left + 48.0, chip.top + 12.0, 132.0, 18.0), pill, 11.8, FontRole::SemiBold, AlignX::Leading, true, 242, 244, 248, 0.94 * alpha);
-            self.draw_text(pm, &format!("{}% · Vol {}%", bat.percent, frame.audio.volume_pct), DipRect::from_xywh(chip.left + 48.0, chip.top + 32.0, 132.0, 16.0), pill, 10.5, FontRole::Regular, AlignX::Leading, true, 164, 170, 181, 0.90 * alpha);
+            self.draw_text(pm, &format!("{}% · {} {}%", bat.percent, s.home_vol_prefix, frame.audio.volume_pct), DipRect::from_xywh(chip.left + 48.0, chip.top + 32.0, 132.0, 16.0), pill, 10.5, FontRole::Regular, AlignX::Leading, true, 164, 170, 181, 0.90 * alpha);
         } else {
             self.draw_icon_clipped(pm, IconId::Waveform, chip.left + 14.0, chip.center_y() - 9.0, 18.0, 224, 228, 235, 0.80 * alpha);
-            self.draw_text(pm, "Audio Ready", DipRect::from_xywh(chip.left + 40.0, chip.top + 12.0, 138.0, 18.0), pill, 12.0, FontRole::SemiBold, AlignX::Leading, true, 242, 244, 248, 0.94 * alpha);
-            self.draw_text(pm, &format!("Vol {}% · {}", frame.audio.volume_pct, frame.monitor_label), DipRect::from_xywh(chip.left + 40.0, chip.top + 32.0, 138.0, 16.0), pill, 10.5, FontRole::Regular, AlignX::Leading, true, 164, 170, 181, 0.90 * alpha);
+            self.draw_text(pm, s.home_audio_ready, DipRect::from_xywh(chip.left + 40.0, chip.top + 12.0, 138.0, 18.0), pill, 12.0, FontRole::SemiBold, AlignX::Leading, true, 242, 244, 248, 0.94 * alpha);
+            self.draw_text(pm, &format!("{} {}% · {}", s.home_vol_prefix, frame.audio.volume_pct, frame.monitor_label), DipRect::from_xywh(chip.left + 40.0, chip.top + 32.0, 138.0, 16.0), pill, 10.5, FontRole::Regular, AlignX::Leading, true, 164, 170, 181, 0.90 * alpha);
         }
 
         // Subtle horizontal divider above lower workspace
@@ -5267,11 +5303,11 @@ impl RenderAssets {
         // Bottom-Left: Date-Filtered Inline To-Do & Reminders Checklist
         let done_cnt = visible_notes.iter().filter(|n| n.done).count();
         let task_hdr = if viewing_today {
-            format!("Tasks  {}/{}", done_cnt, visible_notes.len())
+            format!("{}  {}/{}", s.home_tasks_title, done_cnt, visible_notes.len())
         } else {
             format!(
                 "{}  {}/{}",
-                short_date_label(sel_ymd.0, sel_ymd.1, sel_ymd.2),
+                short_date_label_lang(sel_ymd.0, sel_ymd.1, sel_ymd.2, frame.language),
                 done_cnt,
                 visible_notes.len()
             )
@@ -5296,7 +5332,7 @@ impl RenderAssets {
             self.draw_surface_card(pm, today_pill, 7.0, thov, false, false, alpha);
             self.draw_text(
                 pm,
-                "Today",
+                s.cal_today,
                 today_pill,
                 pill,
                 10.2,
@@ -5322,9 +5358,13 @@ impl RenderAssets {
             let cursor = if (frame.now_ms / 500).is_multiple_of(2) { "|" } else { "" };
             let disp = if frame.note_draft.is_empty() {
                 if viewing_today {
-                    format!("{cursor}Type reminder & Enter...")
+                    format!("{cursor}{}", s.home_input_today_placeholder)
                 } else {
-                    format!("{cursor}Add for {}...", short_date_label(sel_ymd.0, sel_ymd.1, sel_ymd.2))
+                    format!(
+                        "{cursor}{} {}...",
+                        s.home_input_date_prefix,
+                        short_date_label_lang(sel_ymd.0, sel_ymd.1, sel_ymd.2, frame.language)
+                    )
                 }
             } else {
                 format!("{}{cursor}", frame.note_draft)
@@ -5349,9 +5389,9 @@ impl RenderAssets {
             let emp_hov = frame.hover_target == Some(HitTarget::NoteInputFocus);
             self.draw_surface_card(pm, empty_r, 10.0, emp_hov, false, true, alpha);
             let prompt = if viewing_today {
-                "+ Add reminder or task..."
+                s.home_empty_today
             } else {
-                "+ Add reminder for this day..."
+                s.home_empty_date
             };
             self.draw_text(
                 pm,
@@ -5385,7 +5425,7 @@ impl RenderAssets {
         // Bottom-Right: Refined 2x4 Obsidian Glass Keycaps Grid
         self.draw_text(
             pm,
-            "Quick Launch",
+            s.home_quick_launch,
             DipRect::from_xywh(x0 + 280.0, y0 + 126.0, 254.0, 22.0),
             pill,
             12.0,
@@ -5472,9 +5512,10 @@ impl RenderAssets {
             0.96 * alpha,
         );
 
+        let s = tr(frame.language);
         let navs = [
             (DipRect::from_xywh(x0 + 232.0, y0 + 125.0, 24.0, 22.0), HitTarget::HomeMonthNav(-1), Some(IconId::ChevronLeft), ""),
-            (DipRect::from_xywh(x0 + 260.0, y0 + 125.0, 46.0, 22.0), HitTarget::HomeMonthNav(0), None, "Today"),
+            (DipRect::from_xywh(x0 + 260.0, y0 + 125.0, 46.0, 22.0), HitTarget::HomeMonthNav(0), None, s.cal_today),
             (DipRect::from_xywh(x0 + 310.0, y0 + 125.0, 24.0, 22.0), HitTarget::HomeMonthNav(1), Some(IconId::ChevronRight), ""),
         ];
         for (btn, tgt, ic, lbl) in navs {
@@ -5547,9 +5588,9 @@ impl RenderAssets {
         // Right column in calendar view: Selected Date Agenda + Inline Reminder Add + Back to Apps
         self.fill_rr(pm, DipRect::from_xywh(x0 + 339.0, y0 + 124.0, 0.75, 182.0), 0.0, 255, 255, 255, 0.08 * alpha);
         let cal_task_title = if viewing_today {
-            "Today's Tasks".to_string()
+            s.cal_todays_tasks.to_string()
         } else {
-            short_date_label(sel_ymd.0, sel_ymd.1, sel_ymd.2)
+            short_date_label_lang(sel_ymd.0, sel_ymd.1, sel_ymd.2, frame.language)
         };
         self.draw_text(
             pm,
@@ -5577,7 +5618,7 @@ impl RenderAssets {
             self.stroke_rr_rect(pm, inp, 9.0, 1.0, 232, 234, 238, 0.45 * alpha);
             let cursor = if (frame.now_ms / 500).is_multiple_of(2) { "|" } else { "" };
             let disp = if frame.note_draft.is_empty() {
-                format!("{cursor}Add reminder...")
+                format!("{cursor}{}", s.cal_add_reminder_placeholder)
             } else {
                 format!("{}{cursor}", frame.note_draft)
             };
@@ -5602,7 +5643,7 @@ impl RenderAssets {
             self.draw_surface_card(pm, empty_r, 9.0, ehov, false, true, alpha);
             self.draw_text(
                 pm,
-                "+ Add reminder",
+                s.cal_add_reminder,
                 empty_r,
                 pill,
                 11.0,
@@ -5630,7 +5671,7 @@ impl RenderAssets {
         let back_r = DipRect::from_xywh(x0 + 346.0, y0 + 278.0, 188.0, 28.0);
         let back_hov = frame.hover_target == Some(HitTarget::HomeCalendarToggle);
         self.draw_surface_card(pm, back_r, 9.0, back_hov, true, false, alpha);
-        self.draw_text(pm, "Back to Apps", back_r, pill, 11.2, FontRole::SemiBold, AlignX::Center, true, 16, 17, 21, 0.96 * alpha);
+        self.draw_text(pm, s.home_back_to_apps, back_r, pill, 11.2, FontRole::SemiBold, AlignX::Center, true, 16, 17, 21, 0.96 * alpha);
     }
 
     fn render_expanded_media(&mut self, pm: &mut PixmapMut<'_>, pill: DipRect, frame: &RenderFrameData<'_>, alpha: f32) {
@@ -5644,8 +5685,9 @@ impl RenderAssets {
             self.draw_icon_clipped(pm, IconId::Waveform, art_rect.left + 21.0, art_rect.top + 21.0, 32.0, 240, 242, 246, 0.74 * alpha);
         }
 
-        let title = if frame.media.title.is_empty() { "Nothing Playing" } else { &frame.media.title };
-        let artist = if frame.media.artist.is_empty() { "Spotifast, browser, or local audio" } else { &frame.media.artist };
+        let s = tr(frame.language);
+        let title = if frame.media.title.is_empty() { s.media_nothing_playing } else { &frame.media.title };
+        let artist = if frame.media.artist.is_empty() { s.media_source_hint } else { &frame.media.artist };
         self.draw_text(pm, title, DipRect::from_xywh(x0 + 110.0, y0 + 58.0, 338.0, 26.0), pill, 18.0, FontRole::SemiBold, AlignX::Leading, true, 248, 250, 254, 0.98 * alpha);
         self.draw_text(pm, artist, DipRect::from_xywh(x0 + 110.0, y0 + 88.0, 338.0, 20.0), pill, 13.5, FontRole::Medium, AlignX::Leading, true, 190, 196, 208, 0.94 * alpha);
 
@@ -5695,7 +5737,7 @@ impl RenderAssets {
             self.fill_circle(pm, kx, seek_y + seek_h * 0.5, kr, 248, 250, 254, (if seek_hov { 0.98 } else { 0.85 }) * alpha);
         }
         self.draw_text(pm, &format_duration(pos_secs), DipRect::from_xywh(x0 + SEEK_X_DIP, y0 + 152.0, 80.0, 16.0), pill, 11.0, FontRole::Medium, AlignX::Leading, true, 174, 180, 190, 0.92 * alpha);
-        let right_lbl = if frame.media.is_live { "LIVE".to_string() } else {
+        let right_lbl = if frame.media.is_live { s.media_live.to_string() } else {
             let rem = frame.media.duration_secs.saturating_sub(pos_secs);
             format!("-{}", format_duration(rem))
         };
@@ -5703,13 +5745,13 @@ impl RenderAssets {
         self.draw_text(pm, &right_lbl, DipRect::from_xywh(x0 + SEEK_X_DIP + SEEK_W_DIP - 80.0, y0 + 152.0, 80.0, 16.0), pill, 11.0, FontRole::SemiBold, AlignX::Trailing, true, rr, rg, rb, ra * alpha);
 
         if frame.mixer_open {
-            self.draw_text(pm, "App Mixer", DipRect::from_xywh(x0 + 22.0, y0 + 163.0, 160.0, 22.0), pill, 12.5, FontRole::SemiBold, AlignX::Leading, true, 242, 244, 248, 0.92 * alpha);
+            self.draw_text(pm, s.media_app_mixer, DipRect::from_xywh(x0 + 22.0, y0 + 163.0, 160.0, 22.0), pill, 12.5, FontRole::SemiBold, AlignX::Leading, true, 242, 244, 248, 0.92 * alpha);
             let back_r = DipRect::from_xywh(x0 + 456.0, y0 + 162.0, 74.0, 24.0);
             self.draw_surface_card(pm, back_r, 11.0, frame.hover_target == Some(HitTarget::ToggleMixer), false, false, alpha);
-            self.draw_text(pm, "Controls", back_r, pill, 11.0, FontRole::Medium, AlignX::Center, true, 236, 238, 242, 0.94 * alpha);
+            self.draw_text(pm, s.media_controls, back_r, pill, 11.0, FontRole::Medium, AlignX::Center, true, 236, 238, 242, 0.94 * alpha);
 
             if frame.app_sessions.is_empty() {
-                self.draw_text(pm, "No active per-app audio streams", DipRect::from_xywh(x0 + 22.0, y0 + 226.0, 508.0, 24.0), pill, 12.0, FontRole::Regular, AlignX::Center, true, 164, 170, 181, 0.85 * alpha);
+                self.draw_text(pm, s.media_no_streams, DipRect::from_xywh(x0 + 22.0, y0 + 226.0, 508.0, 24.0), pill, 12.0, FontRole::Regular, AlignX::Center, true, 164, 170, 181, 0.85 * alpha);
             } else {
                 for (i, sess) in frame.app_sessions.iter().take(4).enumerate() {
                     let ry = y0 + 194.0 + (i as f32) * 28.0;
@@ -5756,13 +5798,12 @@ impl RenderAssets {
         self.draw_surface_card(pm, dev_pill, 24.0, frame.hover_target == Some(HitTarget::Tab(IslandTab::Devices)), false, false, alpha);
         if let Some(bat) = frame.batteries.first() {
             let pct = bat.percent;
-            let (cr, cg, cb) = if pct <= 10 { (229, 72, 77) } else { (236, 238, 244) };
-            self.draw_arc_ring(pm, dev_pill.left + 22.0, dev_pill.center_y(), 11.0, 2.4, (pct as f32) / 100.0, cr, cg, cb, alpha);
+            self.draw_arc_ring(pm, dev_pill.left + 22.0, dev_pill.center_y(), 11.0, 2.4, (pct as f32) / 100.0, 236, 238, 244, alpha);
             self.draw_icon_clipped(pm, bat.kind.icon(), dev_pill.left + 15.5, dev_pill.center_y() - 6.5, 13.0, 240, 242, 248, 0.95 * alpha);
             self.draw_text(pm, &format!("{}%", pct), DipRect::from_xywh(dev_pill.left + 39.0, dev_pill.top, 48.0, 48.0), pill, 12.8, FontRole::SemiBold, AlignX::Leading, true, 240, 242, 246, 0.94 * alpha);
         } else {
             self.draw_icon_clipped(pm, IconId::Headphones, dev_pill.left + 15.0, dev_pill.center_y() - 9.5, 19.0, 236, 238, 244, 0.92 * alpha);
-            self.draw_text(pm, "Audio", DipRect::from_xywh(dev_pill.left + 39.0, dev_pill.top, 48.0, 48.0), pill, 12.4, FontRole::SemiBold, AlignX::Leading, true, 236, 238, 244, 0.92 * alpha);
+            self.draw_text(pm, s.media_audio, DipRect::from_xywh(dev_pill.left + 39.0, dev_pill.top, 48.0, 48.0), pill, 12.4, FontRole::SemiBold, AlignX::Leading, true, 236, 238, 244, 0.92 * alpha);
         }
         self.draw_icon_clipped(pm, IconId::ChevronRight, dev_pill.right - 20.0, dev_pill.center_y() - 5.0, 10.0, 210, 215, 226, 0.48 * alpha);
 
@@ -5821,7 +5862,7 @@ impl RenderAssets {
         self.draw_reactive_speaker(pm, cap_r.left + 11.0 + spk_shift, cap_r.center_y() - 10.0, 20.0, muted, frame.vol_waves, alpha);
 
         if ve <= 0.25 {
-            let pct_lbl = if muted { "Mute".to_string() } else { format!("{}%", frame.audio.volume_pct) };
+            let pct_lbl = if muted { s.media_mute.to_string() } else { format!("{}%", frame.audio.volume_pct) };
             let badge_a = ((1.0 - ve * 4.0).clamp(0.0, 1.0)) * 0.90 * alpha;
             self.draw_text(
                 pm,
@@ -5851,10 +5892,11 @@ impl RenderAssets {
 
     fn render_expanded_devices(&mut self, pm: &mut PixmapMut<'_>, pill: DipRect, frame: &RenderFrameData<'_>, alpha: f32) {
         let (x0, y0) = (pill.left, pill.top);
-        self.draw_text(pm, "Wireless Devices", DipRect::from_xywh(x0 + 18.0, y0 + 52.0, 260.0, 26.0), pill, 14.0, FontRole::SemiBold, AlignX::Leading, true, 244, 246, 250, 0.94 * alpha);
+        let s = tr(frame.language);
+        self.draw_text(pm, s.devices_title, DipRect::from_xywh(x0 + 18.0, y0 + 52.0, 260.0, 26.0), pill, 14.0, FontRole::SemiBold, AlignX::Leading, true, 244, 246, 250, 0.94 * alpha);
         let ref_r = DipRect::from_xywh(x0 + 456.0, y0 + 52.0, 78.0, 26.0);
         self.draw_surface_card(pm, ref_r, 11.0, frame.hover_target == Some(HitTarget::RefreshDevices), false, false, alpha);
-        self.draw_text(pm, "Refresh", ref_r, pill, 11.5, FontRole::Medium, AlignX::Center, true, 236, 238, 242, 0.95 * alpha);
+        self.draw_text(pm, s.devices_refresh, ref_r, pill, 11.5, FontRole::Medium, AlignX::Center, true, 236, 238, 242, 0.95 * alpha);
 
         if frame.batteries.is_empty() {
             let stage = DipRect::from_xywh(x0 + 18.0, y0 + 90.0, 516.0, 214.0);
@@ -5864,11 +5906,11 @@ impl RenderAssets {
             self.fill_circle(pm, pod_cx, pod_cy, 46.0, 255, 255, 255, 0.045 * alpha);
             self.fill_circle(pm, pod_cx, pod_cy, 33.0, 255, 255, 255, 0.075 * alpha);
             self.draw_icon_clipped(pm, IconId::AirPods, pod_cx - 29.0, pod_cy - 29.0, 58.0, 244, 246, 250, 0.95 * alpha);
-            self.draw_text(pm, "Ready for Wireless Audio", DipRect::from_xywh(x0 + 34.0, y0 + 210.0, 484.0, 24.0), pill, 14.0, FontRole::SemiBold, AlignX::Center, true, 244, 246, 250, 0.96 * alpha);
-            self.draw_text(pm, "AirPods, headsets & Xbox controllers appear automatically", DipRect::from_xywh(x0 + 34.0, y0 + 234.0, 484.0, 20.0), pill, 11.5, FontRole::Regular, AlignX::Center, true, 176, 182, 194, 0.92 * alpha);
-            let badge = DipRect::from_xywh(pill.center_x() - 114.0, y0 + 264.0, 228.0, 24.0);
+            self.draw_text(pm, s.devices_ready_title, DipRect::from_xywh(x0 + 34.0, y0 + 210.0, 484.0, 24.0), pill, 14.0, FontRole::SemiBold, AlignX::Center, true, 244, 246, 250, 0.96 * alpha);
+            self.draw_text(pm, s.devices_ready_sub, DipRect::from_xywh(x0 + 34.0, y0 + 234.0, 484.0, 20.0), pill, 11.5, FontRole::Regular, AlignX::Center, true, 176, 182, 194, 0.92 * alpha);
+            let badge = DipRect::from_xywh(pill.center_x() - 122.0, y0 + 264.0, 244.0, 24.0);
             self.draw_surface_card(pm, badge, 12.0, false, false, false, alpha);
-            self.draw_text(pm, "Bluetooth LE · XInput Battery Monitor", badge, pill, 10.6, FontRole::Medium, AlignX::Center, true, 204, 210, 220, 0.92 * alpha);
+            self.draw_text(pm, s.devices_badge, badge, pill, 10.6, FontRole::Medium, AlignX::Center, true, 204, 210, 220, 0.92 * alpha);
             return;
         }
 
@@ -5878,8 +5920,7 @@ impl RenderAssets {
             let cx = card.center_x();
             let cy = card.top + 64.0;
             self.fill_circle(pm, cx, cy, 31.0, 255, 255, 255, 0.04 * alpha);
-            let (cr, cg, cb) = if dev.percent <= 10 { (229, 72, 77) } else { (232, 234, 238) };
-            self.draw_arc_ring(pm, cx, cy, 28.0, 4.4, (dev.percent as f32) / 100.0, cr, cg, cb, alpha);
+            self.draw_arc_ring(pm, cx, cy, 28.0, 4.4, (dev.percent as f32) / 100.0, 236, 238, 244, alpha);
             self.draw_icon_clipped(pm, dev.kind.icon(), cx - 12.0, cy - 12.0, 24.0, 240, 242, 246, 0.95 * alpha);
             self.draw_text(pm, &format!("{}%", dev.percent), DipRect::from_xywh(card.left + 6.0, card.top + 116.0, card.width() - 12.0, 28.0), pill, 18.0, FontRole::SemiBold, AlignX::Center, true, 244, 246, 250, 0.96 * alpha);
             self.draw_text(pm, &dev.name, DipRect::from_xywh(card.left + 8.0, card.top + 150.0, card.width() - 16.0, 20.0), pill, 11.5, FontRole::Regular, AlignX::Center, true, 172, 178, 190, 0.92 * alpha);
@@ -5930,14 +5971,15 @@ impl RenderAssets {
         }
 
         self.draw_text_with_preset(pm, frame.clock_font_preset, &frame.focus.formatted_remaining(), DipRect::from_xywh(cx - 56.0, cy - 24.0, 112.0, 38.0), pill, 30.0, FontRole::SemiBold, AlignX::Center, true, 244, 246, 250, 0.98 * alpha);
+        let s = tr(frame.language);
         let sub = match frame.focus.phase {
-            FocusPhase::Idle if frame.focus.mode == TimerMode::Stopwatch => "Stopwatch",
-            FocusPhase::Idle => "Ready",
-            FocusPhase::Running => "Running",
-            FocusPhase::Paused => "Paused",
-            FocusPhase::Completed => "Complete!",
+            FocusPhase::Idle if frame.focus.mode == TimerMode::Stopwatch => s.stopwatch_label,
+            FocusPhase::Idle => s.timer_ready,
+            FocusPhase::Running => s.timer_running,
+            FocusPhase::Paused => s.timer_paused,
+            FocusPhase::Completed => s.timer_complete,
         };
-        let badge_r = DipRect::from_xywh(cx - 38.0, cy + 16.0, 76.0, 20.0);
+        let badge_r = DipRect::from_xywh(cx - 42.0, cy + 16.0, 84.0, 20.0);
         self.fill_rr(pm, badge_r, 10.0, ar, ag, ab, 0.18 * alpha);
         self.draw_text(pm, sub, badge_r, pill, 10.8, FontRole::SemiBold, AlignX::Center, true, ar, ag, ab, 0.96 * alpha);
 
@@ -5950,8 +5992,8 @@ impl RenderAssets {
             DipRect::from_xywh(mode_r.left + 146.0, mode_r.top + 3.0, half_w, 28.0)
         };
         self.fill_rr(pm, active_r, 11.0, 232, 234, 238, 0.94 * alpha);
-        self.draw_text(pm, "Timer", DipRect::from_xywh(mode_r.left + 3.0, mode_r.top + 3.0, half_w, 28.0), pill, 11.8, FontRole::SemiBold, AlignX::Center, true, if frame.focus.mode == TimerMode::Countdown { 18 } else { 220 }, if frame.focus.mode == TimerMode::Countdown { 19 } else { 224 }, if frame.focus.mode == TimerMode::Countdown { 23 } else { 232 }, alpha);
-        self.draw_text(pm, "Stopwatch", DipRect::from_xywh(mode_r.left + 146.0, mode_r.top + 3.0, half_w, 28.0), pill, 11.8, FontRole::SemiBold, AlignX::Center, true, if frame.focus.mode == TimerMode::Stopwatch { 18 } else { 220 }, if frame.focus.mode == TimerMode::Stopwatch { 19 } else { 224 }, if frame.focus.mode == TimerMode::Stopwatch { 23 } else { 232 }, alpha);
+        self.draw_text(pm, s.timer_tab_timer, DipRect::from_xywh(mode_r.left + 3.0, mode_r.top + 3.0, half_w, 28.0), pill, 11.8, FontRole::SemiBold, AlignX::Center, true, if frame.focus.mode == TimerMode::Countdown { 18 } else { 220 }, if frame.focus.mode == TimerMode::Countdown { 19 } else { 224 }, if frame.focus.mode == TimerMode::Countdown { 23 } else { 232 }, alpha);
+        self.draw_text(pm, s.timer_tab_stopwatch, DipRect::from_xywh(mode_r.left + 146.0, mode_r.top + 3.0, half_w, 28.0), pill, 11.8, FontRole::SemiBold, AlignX::Center, true, if frame.focus.mode == TimerMode::Stopwatch { 18 } else { 220 }, if frame.focus.mode == TimerMode::Stopwatch { 19 } else { 224 }, if frame.focus.mode == TimerMode::Stopwatch { 23 } else { 232 }, alpha);
 
         for (i, &mins) in [5u32, 15, 25, 45].iter().enumerate() {
             let chip = DipRect::from_xywh(x0 + 244.0 + (i as f32) * 74.0, y0 + 102.0, 68.0, 34.0);
@@ -5959,27 +6001,32 @@ impl RenderAssets {
             let hov = frame.hover_target == Some(HitTarget::TimerPreset(mins));
             self.draw_surface_card(pm, chip, 11.0, hov, act, false, alpha);
             let (tr, tg, tb) = if act { (18, 19, 23) } else { (236, 238, 242) };
-            self.draw_text(pm, &format!("{mins}m"), chip, pill, 12.2, FontRole::SemiBold, AlignX::Center, true, tr, tg, tb, 0.96 * alpha);
+            self.draw_text(pm, &format!("{mins}{}", s.timer_min_suffix), chip, pill, 12.2, FontRole::SemiBold, AlignX::Center, true, tr, tg, tb, 0.96 * alpha);
         }
-        for (x_off, lbl, delta) in [(244.0, "-1m", -1i32), (393.0, "+1m", 1i32)] {
+        for (x_off, delta) in [(244.0, -1i32), (393.0, 1i32)] {
             let adj = DipRect::from_xywh(x0 + x_off, y0 + 148.0, 141.0, 34.0);
             let hov = frame.hover_target == Some(HitTarget::TimerAdjust(delta));
             self.draw_surface_card(pm, adj, 11.0, hov, false, false, alpha);
-            self.draw_text(pm, lbl, adj, pill, 12.2, FontRole::Medium, AlignX::Center, true, 232, 234, 238, 0.92 * alpha);
+            let lbl = if delta < 0 {
+                format!("-1{}", s.timer_min_suffix)
+            } else {
+                format!("+1{}", s.timer_min_suffix)
+            };
+            self.draw_text(pm, &lbl, adj, pill, 12.2, FontRole::Medium, AlignX::Center, true, 232, 234, 238, 0.92 * alpha);
         }
 
         let btn_t = DipRect::from_xywh(x0 + 244.0, y0 + 200.0, 184.0, 46.0);
         self.draw_surface_card(pm, btn_t, 16.0, frame.hover_target == Some(HitTarget::TimerToggle), true, false, alpha);
         let t_lbl = match frame.focus.phase {
-            FocusPhase::Running => "Pause",
-            FocusPhase::Paused => "Resume",
-            _ => "Start",
+            FocusPhase::Running => s.timer_pause,
+            FocusPhase::Paused => s.timer_resume,
+            _ => s.timer_start,
         };
         self.draw_text(pm, t_lbl, btn_t, pill, 14.0, FontRole::SemiBold, AlignX::Center, true, 18, 19, 23, 0.96 * alpha);
 
         let btn_r = DipRect::from_xywh(x0 + 436.0, y0 + 200.0, 98.0, 46.0);
         self.draw_surface_card(pm, btn_r, 16.0, frame.hover_target == Some(HitTarget::TimerReset), false, false, alpha);
-        self.draw_text(pm, "Reset", btn_r, pill, 12.8, FontRole::Medium, AlignX::Center, true, 236, 238, 242, 0.94 * alpha);
+        self.draw_text(pm, s.timer_reset, btn_r, pill, 12.8, FontRole::Medium, AlignX::Center, true, 236, 238, 242, 0.94 * alpha);
     }
 
     fn render_expanded_shelf(&mut self, pm: &mut PixmapMut<'_>, pill: DipRect, frame: &RenderFrameData<'_>, alpha: f32) {
@@ -6286,6 +6333,7 @@ impl RenderAssets {
 
     fn render_expanded_notes(&mut self, pm: &mut PixmapMut<'_>, pill: DipRect, frame: &RenderFrameData<'_>, alpha: f32) {
         let (x0, y0) = (pill.left, pill.top);
+        let s = tr(frame.language);
         let inp = DipRect::from_xywh(x0 + 18.0, y0 + 54.0, 228.0, 34.0);
         if frame.note_input_focused {
             self.fill_rr(pm, inp, 11.0, 16, 17, 20, 0.92 * alpha);
@@ -6296,9 +6344,9 @@ impl RenderAssets {
         let cursor = if frame.note_input_focused && (frame.now_ms / 500).is_multiple_of(2) { "|" } else { "" };
         let draft_disp = format!("{}{}", frame.note_draft, cursor);
         let disp_txt = if frame.note_draft.is_empty() && !frame.note_input_focused {
-            "+ Add task or note..."
+            s.notes_placeholder
         } else if frame.note_draft.is_empty() && frame.note_input_focused {
-            if cursor.is_empty() { "Type note & press Enter..." } else { "|" }
+            if cursor.is_empty() { s.notes_type_enter } else { "|" }
         } else {
             &draft_disp
         };
@@ -6310,7 +6358,7 @@ impl RenderAssets {
         self.draw_icon_clipped(pm, IconId::Plus, add_btn.left + 9.0, add_btn.top + 9.0, 16.0, 18, 19, 23, 0.96 * alpha);
 
         if frame.notes.is_empty() {
-            self.draw_text(pm, "No tasks yet — click above to add", DipRect::from_xywh(x0 + 18.0, y0 + 168.0, 268.0, 24.0), pill, 11.5, FontRole::Regular, AlignX::Center, true, 164, 170, 181, 0.85 * alpha);
+            self.draw_text(pm, s.notes_empty, DipRect::from_xywh(x0 + 18.0, y0 + 168.0, 268.0, 24.0), pill, 11.5, FontRole::Regular, AlignX::Center, true, 164, 170, 181, 0.85 * alpha);
         } else {
             for (i, n) in frame.notes.iter().take(5).enumerate() {
                 let ry = y0 + 98.0 + (i as f32) * 40.0;
@@ -6323,17 +6371,17 @@ impl RenderAssets {
         }
 
         self.fill_rr(pm, DipRect::from_xywh(x0 + 293.0, y0 + 54.0, 0.75, 250.0), 0.0, 255, 255, 255, 0.08 * alpha);
-        self.draw_text(pm, "Clipboard", DipRect::from_xywh(x0 + 300.0, y0 + 54.0, 160.0, 26.0), pill, 13.0, FontRole::SemiBold, AlignX::Leading, true, 242, 244, 248, 0.92 * alpha);
+        self.draw_text(pm, s.clip_title, DipRect::from_xywh(x0 + 300.0, y0 + 54.0, 160.0, 26.0), pill, 13.0, FontRole::SemiBold, AlignX::Leading, true, 242, 244, 248, 0.92 * alpha);
         let c_clr = DipRect::from_xywh(x0 + 476.0, y0 + 54.0, 58.0, 26.0);
         if frame.hover_target == Some(HitTarget::ClipClear) {
             self.fill_rr(pm, c_clr, 9.0, 229, 72, 77, 0.22 * alpha);
         } else {
             self.draw_surface_card(pm, c_clr, 9.0, false, false, false, alpha);
         }
-        self.draw_text(pm, "Clear", c_clr, pill, 11.0, FontRole::Medium, AlignX::Center, true, 236, 238, 242, 0.92 * alpha);
+        self.draw_text(pm, s.clip_clear, c_clr, pill, 11.0, FontRole::Medium, AlignX::Center, true, 236, 238, 242, 0.92 * alpha);
 
         if frame.clips.is_empty() {
-            self.draw_text(pm, "Copy text anywhere to capture", DipRect::from_xywh(x0 + 300.0, y0 + 168.0, 234.0, 24.0), pill, 11.5, FontRole::Regular, AlignX::Center, true, 164, 170, 181, 0.85 * alpha);
+            self.draw_text(pm, s.clip_empty, DipRect::from_xywh(x0 + 300.0, y0 + 168.0, 234.0, 24.0), pill, 11.5, FontRole::Regular, AlignX::Center, true, 164, 170, 181, 0.85 * alpha);
         } else {
             for (i, c) in frame.clips.iter().take(5).enumerate() {
                 let ry = y0 + 98.0 + (i as f32) * 40.0;
@@ -6384,38 +6432,49 @@ impl RenderAssets {
 
     fn render_expanded_settings(&mut self, pm: &mut PixmapMut<'_>, pill: DipRect, frame: &RenderFrameData<'_>, alpha: f32) {
         let (x0, y0) = (pill.left, pill.top);
+        let s = tr(frame.language);
 
-        // Row 1: Dock position buttons + Center Reset + Display Monitor
+        // Row 1: Dock position buttons + Center Reset + Display Monitor + EN/RU Language Switcher
         let docks = [
-            (0u8, "Top", matches!(frame.dock_position, DockPosition::TopCenter)),
-            (1u8, "Left", matches!(frame.dock_position, DockPosition::Left)),
-            (2u8, "Right", matches!(frame.dock_position, DockPosition::Right)),
-            (3u8, "Bottom", matches!(frame.dock_position, DockPosition::Bottom)),
+            (0u8, s.dock_top, matches!(frame.dock_position, DockPosition::TopCenter)),
+            (1u8, s.dock_left, matches!(frame.dock_position, DockPosition::Left)),
+            (2u8, s.dock_right, matches!(frame.dock_position, DockPosition::Right)),
+            (3u8, s.dock_bottom, matches!(frame.dock_position, DockPosition::Bottom)),
         ];
         for (i, lbl, active) in docks {
-            let btn = DipRect::from_xywh(x0 + 18.0 + (i as f32) * 58.0, y0 + 50.0, 54.0, 26.0);
+            let btn = DipRect::from_xywh(x0 + 18.0 + (i as f32) * 51.0, y0 + 50.0, 48.0, 26.0);
             let hov = frame.hover_target == Some(HitTarget::SetDock(i));
             self.draw_surface_card(pm, btn, 9.0, hov, active, false, alpha);
             let (tr, tg, tb) = if active { (16, 17, 21) } else { (236, 238, 242) };
-            self.draw_text(pm, lbl, btn, pill, 10.8, FontRole::SemiBold, AlignX::Center, true, tr, tg, tb, 0.96 * alpha);
+            self.draw_text(pm, lbl, btn, pill, 10.2, FontRole::SemiBold, AlignX::Center, true, tr, tg, tb, 0.96 * alpha);
         }
-        let rst = DipRect::from_xywh(x0 + 252.0, y0 + 50.0, 82.0, 26.0);
+        let rst = DipRect::from_xywh(x0 + 224.0, y0 + 50.0, 58.0, 26.0);
         self.draw_surface_card(pm, rst, 9.0, frame.hover_target == Some(HitTarget::ResetPosition), false, false, alpha);
-        self.draw_text(pm, "Reset Pos", rst, pill, 10.8, FontRole::SemiBold, AlignX::Center, true, 236, 238, 242, 0.95 * alpha);
+        self.draw_text(pm, s.settings_reset_pos, rst, pill, 10.2, FontRole::SemiBold, AlignX::Center, true, 236, 238, 242, 0.95 * alpha);
 
-        let mon_card = DipRect::from_xywh(x0 + 340.0, y0 + 50.0, 194.0, 26.0);
+        let mon_card = DipRect::from_xywh(x0 + 287.0, y0 + 50.0, 166.0, 26.0);
         self.draw_surface_card(pm, mon_card, 9.0, frame.hover_target == Some(HitTarget::CycleMonitor), false, false, alpha);
-        self.draw_text(pm, &format!("Monitor: {}", frame.monitor_label), DipRect::from_xywh(mon_card.left + 10.0, mon_card.top, 152.0, 26.0), pill, 10.8, FontRole::Medium, AlignX::Leading, true, 240, 242, 247, 0.94 * alpha);
-        self.draw_icon_clipped(pm, IconId::Display, mon_card.right - 22.0, mon_card.top + 6.0, 14.0, 232, 234, 238, 0.90 * alpha);
+        self.draw_text(pm, &format!("{} {}", s.settings_monitor_prefix, frame.monitor_label), DipRect::from_xywh(mon_card.left + 9.0, mon_card.top, 130.0, 26.0), pill, 10.4, FontRole::Medium, AlignX::Leading, true, 240, 242, 247, 0.94 * alpha);
+        self.draw_icon_clipped(pm, IconId::Display, mon_card.right - 21.0, mon_card.top + 6.0, 14.0, 232, 234, 238, 0.90 * alpha);
+
+        let lang_card = DipRect::from_xywh(x0 + 458.0, y0 + 50.0, 76.0, 26.0);
+        self.draw_surface_card(pm, lang_card, 9.0, frame.hover_target == Some(HitTarget::ToggleLanguage), false, true, alpha);
+        let en_r = DipRect::from_xywh(lang_card.left + 2.5, lang_card.top + 2.5, 34.5, 21.0);
+        let ru_r = DipRect::from_xywh(lang_card.left + 39.0, lang_card.top + 2.5, 34.5, 21.0);
+        let is_en = frame.language == UiLanguage::En;
+        self.fill_rr(pm, if is_en { en_r } else { ru_r }, 6.8, 236, 238, 244, 0.94 * alpha);
+        let (en_rgb, ru_rgb) = if is_en { ((16, 17, 21), (186, 192, 204)) } else { ((186, 192, 204), (16, 17, 21)) };
+        self.draw_text(pm, "EN", en_r, pill, 10.2, FontRole::SemiBold, AlignX::Center, true, en_rgb.0, en_rgb.1, en_rgb.2, 0.96 * alpha);
+        self.draw_text(pm, "RU", ru_r, pill, 10.2, FontRole::SemiBold, AlignX::Center, true, ru_rgb.0, ru_rgb.1, ru_rgb.2, 0.96 * alpha);
 
         // Row 2-3: 6 compact macOS Control Center toggles (2 rows x 3 columns)
         let toggles = [
-            (0usize, "Lock Position", frame.drag_locked, HitTarget::ToggleDragLock),
-            (1usize, "Idle Clock", frame.idle_show_clock, HitTarget::ToggleIdleClock),
-            (2usize, "Home Seconds", frame.idle_show_seconds, HitTarget::ToggleIdleSeconds),
-            (3usize, "Fullscreen Hide", frame.auto_hide_fullscreen, HitTarget::ToggleAutoHide),
-            (4usize, "Run at Startup", frame.autostart_enabled, HitTarget::ToggleAutostart),
-            (5usize, "3D Winter Snow", frame.snowfall_enabled, HitTarget::ToggleSnowfall),
+            (0usize, s.settings_lock_pos, frame.drag_locked, HitTarget::ToggleDragLock),
+            (1usize, s.settings_idle_clock, frame.idle_show_clock, HitTarget::ToggleIdleClock),
+            (2usize, s.settings_home_seconds, frame.idle_show_seconds, HitTarget::ToggleIdleSeconds),
+            (3usize, s.settings_fullscreen_hide, frame.auto_hide_fullscreen, HitTarget::ToggleAutoHide),
+            (4usize, s.settings_autostart, frame.autostart_enabled, HitTarget::ToggleAutostart),
+            (5usize, s.settings_snow_3d, frame.snowfall_enabled, HitTarget::ToggleSnowfall),
         ];
         for (idx, lbl, on, tgt) in toggles {
             let col = (idx % 3) as f32;
@@ -6427,10 +6486,10 @@ impl RenderAssets {
 
         // Row 4: Theme Style & Equalizer Palette selectors
         let theme_lbl = match frame.theme_style {
-            ThemeStyle::Obsidian => "Theme: Pure Obsidian",
-            ThemeStyle::Frost => "Theme: Winter Frost",
-            ThemeStyle::Aurora => "Theme: Northern Aurora",
-            ThemeStyle::Prism => "Theme: Obsidian Prism",
+            ThemeStyle::Obsidian => s.settings_theme_obsidian,
+            ThemeStyle::Frost => s.settings_theme_frost,
+            ThemeStyle::Aurora => s.settings_theme_aurora,
+            ThemeStyle::Prism => s.settings_theme_prism,
         };
         let thm_card = DipRect::from_xywh(x0 + 18.0, y0 + 146.0, 254.0, 28.0);
         self.draw_surface_card(pm, thm_card, 10.0, frame.hover_target == Some(HitTarget::CycleThemeStyle), false, false, alpha);
@@ -6438,9 +6497,9 @@ impl RenderAssets {
         self.draw_icon_clipped(pm, IconId::Palette, thm_card.right - 26.0, thm_card.top + 6.5, 15.0, 232, 234, 238, 0.92 * alpha);
 
         let eq_lbl = match frame.eq_color_mode {
-            EqColorMode::Silver => "EQ: Monochrome Silver",
-            EqColorMode::Adaptive => "EQ: Cover Art",
-            EqColorMode::Rgb => "EQ: RGB Spectrum",
+            EqColorMode::Silver => s.settings_eq_silver,
+            EqColorMode::Adaptive => s.settings_eq_adaptive,
+            EqColorMode::Rgb => s.settings_eq_rgb,
         };
         let eq_card = DipRect::from_xywh(x0 + 280.0, y0 + 146.0, 254.0, 28.0);
         self.draw_surface_card(pm, eq_card, 10.0, frame.hover_target == Some(HitTarget::ToggleEqColor), false, false, alpha);
@@ -6452,7 +6511,7 @@ impl RenderAssets {
         self.draw_surface_card(pm, clock_panel, 14.0, false, false, true, alpha);
         self.draw_text(
             pm,
-            "Clock Display Font",
+            s.settings_clock_font,
             DipRect::from_xywh(clock_panel.left + 10.0, clock_panel.top + 3.0, 154.0, 20.0),
             pill,
             10.8,
@@ -6484,7 +6543,7 @@ impl RenderAssets {
         self.draw_surface_card(pm, ui_panel, 14.0, false, false, true, alpha);
         self.draw_text(
             pm,
-            "UI & Cyrillic Font",
+            s.settings_ui_font,
             DipRect::from_xywh(ui_panel.left + 10.0, ui_panel.top + 3.0, 154.0, 20.0),
             pill,
             10.8,
@@ -6641,6 +6700,10 @@ mod tests {
                 }
             }
             if tab == IslandTab::Settings {
+                assert!(
+                    regions.iter().any(|r| r.target == HitTarget::ToggleLanguage),
+                    "missing Settings EN/RU language toggle button"
+                );
                 for &preset in FontPreset::ALL {
                     assert!(
                         regions.iter().any(|r| r.target == HitTarget::SetClockFont(preset)),
@@ -7532,6 +7595,178 @@ mod tests {
             for b in &prev_regions[i + 1..] {
                 assert!(!a.rect.overlaps(b.rect), "lightbox overlap: {:?} vs {:?}", a.target, b.target);
             }
+        }
+    }
+
+    #[test]
+    fn low_battery_rings_stay_white_snow_top_margin_and_ru_localization_differ() {
+        const {
+            assert!(TOP_MARGIN_DIP >= 12.0, "TOP_MARGIN_DIP must give >=12 DIP clearance for 3D snow");
+            assert!(HOST_H_DIP >= 364.0, "HOST_H_DIP must preserve bottom clearance at >=364 DIP");
+        }
+
+        let scale = 1.25_f32;
+        let w_px = (HOST_W_DIP * scale).round() as u32;
+        let h_px = (HOST_H_DIP * scale).round() as u32;
+        let mut r = Renderer::new_headless(w_px, h_px, 120).expect("headless renderer");
+        let apps = default_quick_apps();
+        let cal_en = crate::services::calendar::build_calendar_snapshot_lang(2026, 12, 10, 0, UiLanguage::En);
+        let cal_ru = crate::services::calendar::build_calendar_snapshot_lang(2026, 12, 10, 0, UiLanguage::Ru);
+        let media = MediaSnapshot {
+            app_id: "spotifast.exe".into(),
+            title: "Пятый нэп".into(),
+            artist: "Track".into(),
+            is_playing: true,
+            position_secs: 15,
+            duration_secs: 180,
+            ..Default::default()
+        };
+        let audio = AudioSnapshot { volume_pct: 55, muted: false, available: true };
+        let focus = FocusTimer::new(25);
+        let bats = vec![DeviceBattery {
+            id: "buds6".into(),
+            name: "Redmi Buds 6 Lite".into(),
+            kind: crate::sensors::battery::DeviceKind::AirPods,
+            percent: 8,
+        }];
+
+        let compact_layout = compute_pill_layout(IslandVisualState::Compact, 0.0, 0.0, HOST_W_DIP);
+        let mut compact_frame = RenderFrameData {
+            visual_state: IslandVisualState::Compact,
+            layout: &compact_layout,
+            expand_t: 0.0,
+            vol_expand_t: 0.0,
+            vol_level_t: 0.55,
+            vol_waves: [1.0, 0.6, 0.2],
+            active_tab: IslandTab::Home,
+            dock_position: DockPosition::TopCenter,
+            drag_locked: false,
+            pinned: false,
+            snap_preview: None,
+            idle_show_clock: true,
+            idle_show_seconds: false,
+            auto_hide_fullscreen: true,
+            autostart_enabled: false,
+            monitor_label: "DISPLAY1",
+            clock_hh_mm: "21:30",
+            clock_ss: "00",
+            date_label: &cal_en.header_label,
+            font_preset: FontPreset::Onest,
+            clock_font_preset: FontPreset::Manrope,
+            theme_style: ThemeStyle::Obsidian,
+            snowfall_enabled: false,
+            language: UiLanguage::En,
+            calendar: &cal_en,
+            selected_date: None,
+            home_calendar_open: false,
+            media: &media,
+            media_visible: true,
+            eq_bands: [0.6, 0.7, 0.5, 0.4, 0.3, 0.2],
+            eq_color_mode: EqColorMode::Silver,
+            audio: &audio,
+            app_sessions: &[],
+            mixer_open: false,
+            batteries: &bats,
+            focus: &focus,
+            shelf: &[],
+            shelf_drag_over: false,
+            shelf_page: 0,
+            shelf_preview_idx: None,
+            quick_apps: &apps,
+            notes: &[],
+            note_draft: "",
+            note_input_focused: false,
+            clips: &[],
+            notification: None,
+            toast_msg: None,
+            now_ms: 4_000,
+            now_unix_secs: 1_800_000_000,
+            hover_target: None,
+        };
+
+        let cpx = r.render_to_pixmap(&compact_frame);
+        let pill_c = compact_layout.rects[0];
+        let ring_cx = ((pill_c.right - 46.0) * scale).round() as i32;
+        let ring_cy = (pill_c.center_y() * scale).round() as i32;
+        let mut red_ring_px = 0usize;
+        let mut white_ring_px = 0usize;
+        for py in (ring_cy - 14).max(0)..=(ring_cy + 14).min(h_px as i32 - 1) {
+            for px in (ring_cx - 14).max(0)..=(ring_cx + 14).min(w_px as i32 - 1) {
+                let off = ((py as u32 * w_px + px as u32) as usize) * 4;
+                let p = &cpx[off..off + 4];
+                if p[3] > 60 && p[0] > p[1].saturating_add(40) && p[0] > p[2].saturating_add(40) {
+                    red_ring_px += 1;
+                }
+                if p[3] > 140
+                    && p[0] > 180
+                    && p[1] > 180
+                    && p[2] > 180
+                    && (p[0] as i32 - p[2] as i32).abs() <= 20
+                {
+                    white_ring_px += 1;
+                }
+            }
+        }
+        assert_eq!(red_ring_px, 0, "compact low-battery ring must be pure white, not red");
+        assert!(white_ring_px >= 4, "expected visible white low-battery ring arc");
+
+        let exp_layout = compute_pill_layout(IslandVisualState::Expanded, 1.0, 0.0, HOST_W_DIP);
+        compact_frame.visual_state = IslandVisualState::Expanded;
+        compact_frame.layout = &exp_layout;
+        compact_frame.expand_t = 1.0;
+        compact_frame.active_tab = IslandTab::Devices;
+        let dev_en = r.render_to_pixmap(&compact_frame).to_vec();
+        let dev_red_px = dev_en
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[3] > 60 && p[0] > p[1].saturating_add(40) && p[0] > p[2].saturating_add(40))
+            .count();
+        assert_eq!(dev_red_px, 0, "Devices low-battery ring must stay pure white");
+
+        compact_frame.language = UiLanguage::Ru;
+        compact_frame.calendar = &cal_ru;
+        compact_frame.date_label = &cal_ru.header_label;
+        let dev_ru = r.render_to_pixmap(&compact_frame).to_vec();
+        assert_ne!(dev_en, dev_ru, "Devices tab must localize under UiLanguage::Ru");
+
+        compact_frame.active_tab = IslandTab::Settings;
+        let set_ru = r.render_to_pixmap(&compact_frame).to_vec();
+        compact_frame.language = UiLanguage::En;
+        compact_frame.calendar = &cal_en;
+        compact_frame.date_label = &cal_en.header_label;
+        let set_en = r.render_to_pixmap(&compact_frame).to_vec();
+        assert_ne!(set_en, set_ru, "Settings tab must localize under UiLanguage::Ru");
+
+        compact_frame.language = UiLanguage::Ru;
+        compact_frame.calendar = &cal_ru;
+        compact_frame.date_label = &cal_ru.header_label;
+        compact_frame.snowfall_enabled = true;
+        for tab in [
+            IslandTab::Home,
+            IslandTab::NowPlaying,
+            IslandTab::Devices,
+            IslandTab::Focus,
+            IslandTab::Shelf,
+            IslandTab::Notes,
+            IslandTab::Settings,
+        ] {
+            compact_frame.active_tab = tab;
+            let px = r.render_to_pixmap(&compact_frame);
+            let bad_blue = px
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|p| p[3] > 60 && p[2] > p[0].saturating_add(40) && p[2] > p[1].saturating_add(25))
+                .count();
+            let bad_green = px
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|p| p[3] > 60 && p[1] > p[0].saturating_add(35) && p[1] > p[2].saturating_add(35))
+                .count();
+            assert_eq!(bad_blue, 0, "unexpected blue glare in RU tab {:?} + snow", tab);
+            assert_eq!(bad_green, 0, "unexpected green glare in RU tab {:?} + snow", tab);
         }
     }
 }
