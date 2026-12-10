@@ -127,3 +127,15 @@ Written by /aar-loop after each session's After Action Review. Read this file be
 - Actual: User wanted deep pure black (no RGB border), an explicit font list to pick from, 3D top-surface snow over Dynamic Island, and richer Apple-grade AirPods/button geometry.
 - Why: Ambiguous aesthetic terms ('переливалось', 'список шрифтов', 'снег на Dynamic Island') were resolved by guessing defaults instead of running /grill-me Q&A first.
 - tags: ui,theme,fonts,snow,ux
+
+## 2026-12-10 -- Run git fetch origin and compare HEAD..origin/main before starting work or assuming local branch matches GitHub remote.
+- Expected: Local main branch would reflect the latest commits and SVG assets pushed to GitHub.
+- Actual: Local main at ff7c786 was 4 commits behind origin/main (814b348) after cloud commits landed directly on GitHub.
+- Why: Remote/cloud commits do not update local refs without fetch; fix applied to AGENTS.md.
+- tags: git,github,workflow,sync,fix-applied
+
+## 2026-12-10 -- Verify Bluetooth live connection (BluetoothFindFirstDevice fConnected / DEVPKEY_Device_IsConnected) and PKEY_BT_BATTERY PID 7 FILETIME instead of assuming DIGCF_PRESENT means connected.
+- Expected: SetupDiGetClassDevsW(DIGCF_PRESENT) would return only active Bluetooth devices with live battery percentages.
+- Actual: Windows kept offline paired devices (CHARGE MINI from 2026-08-19, NEO MusicLamp from 2026-12-09) present with frozen cached battery percentages while BatteryMonitor lacked periodic polling.
+- Why: DIGCF_PRESENT enumerates cached PnP devnodes for remembered BT devices; fix applied to AGENTS.md.
+- tags: bluetooth,win32,setupapi,battery,fix-applied

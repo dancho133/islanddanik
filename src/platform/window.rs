@@ -1,7 +1,8 @@
 use crate::config::{
-    AppConfig, DockPosition, EqColorMode, QuickAppKind, ThemeStyle, app_data_dir,
-    legacy_app_data_dir, load_config_with_migration, save_config,
+    AppConfig, DockPosition, EqColorMode, QuickAppKind, ThemeStyle, UiLanguage, app_data_dir,
+    legacy_app_data_dir, load_config_with_migration_info, save_config,
 };
+use crate::i18n::tr;
 use crate::logging::log_line;
 use crate::platform::apps::launch_quick_app;
 use crate::platform::autostart::{is_autostart_enabled, set_autostart_enabled};
@@ -14,25 +15,31 @@ use crate::platform::monitors::{
 use crate::platform::screenshot::{begin_area_screenshot, take_last_screenshot_result};
 use crate::platform::tray::{
     CMD_EXIT, CMD_MONITOR_BASE, CMD_RESET_POS, CMD_SCREENSHOT, CMD_TOGGLE_AUTOSTART,
-    CMD_TOGGLE_CLOCK, CMD_TOGGLE_EXPAND, CMD_TOGGLE_GAMEMODE, CMD_TOGGLE_HIDE, CMD_TOGGLE_LOCK,
-    CMD_TOGGLE_SNOWFALL, TrayIcon, build_tray_tooltip, load_app_icon, show_context_menu,
+    CMD_TOGGLE_CLOCK, CMD_TOGGLE_EXPAND, CMD_TOGGLE_GAMEMODE, CMD_TOGGLE_HIDE,
+    CMD_TOGGLE_LANGUAGE, CMD_TOGGLE_LOCK, CMD_TOGGLE_SNOWFALL, TrayIcon, build_tray_tooltip,
+    load_app_icon, show_context_menu,
 };
 use crate::platform::{
     SENSOR_AUDIO, SENSOR_BATTERY, SENSOR_GAMEMODE, SENSOR_MEDIA, SENSOR_NOTIFICATION,
-    WM_APP_SCREENSHOT_DONE, WM_APP_SENSOR, WM_APP_SHELF_DRAG_OVER, WM_APP_SHELF_DROP, WM_APP_TRAY,
+    SENSOR_SHELF, WM_APP_SCREENSHOT_DONE, WM_APP_SENSOR, WM_APP_SHELF_DRAG_OVER,
+    WM_APP_SHELF_DROP, WM_APP_TRAY,
 };
 use crate::sensors::audio::{AppAudioSession, AudioMonitor, EQ_BANDS};
 use crate::sensors::battery::BatteryMonitor;
 use crate::sensors::media::{MediaCommand, MediaMonitor};
 use crate::sensors::notifications::{NotificationMonitor, ToastNotification};
 use crate::services::arbiter::{ActivitySnapshot, Arbiter, IslandTab, IslandVisualState};
-use crate::services::calendar::{CalendarSnapshot, build_calendar_snapshot, date_key, short_date_label};
+use crate::services::calendar::{
+    CalendarSnapshot, build_calendar_snapshot_lang, date_key, short_date_label_lang,
+};
 use crate::services::clipboard::{
-    ClipboardHistory, read_clipboard_text_if_allowed, write_clipboard_text,
+    ClipboardHistory, read_clipboard_text_if_allowed, write_clipboard_bgra_dib,
+    write_clipboard_text,
 };
 use crate::services::notes::{NotesStore, load_notes, notes_file_path, save_notes};
 use crate::services::shelf::{
-    FileShelf, ShelfDropGuard, begin_shelf_drag_out, extract_paths_from_hdrop, open_shelf_item,
+    FileShelf, ShelfDropGuard, ShelfThumbWorker, begin_shelf_drag_out, current_unix_secs,
+    decode_image_file_bgra, extract_paths_from_hdrop, open_shelf_item,
 };
 use crate::services::timer::{FocusPhase, FocusTimer, TimerMode};
 use crate::ui::renderer::{
@@ -350,6 +357,7 @@ struct MenuSnapshot {
     drag_locked: bool,
     auto_hide_fullscreen: bool,
     snowfall_enabled: bool,
+    language: UiLanguage,
     monitors: Vec<MonitorInfo>,
     active_device: String,
 }
@@ -397,8 +405,11 @@ struct AppController {
     arbiter: Arbiter,
     focus: FocusTimer,
     shelf: FileShelf,
+    shelf_thumbs: ShelfThumbWorker,
     shelf_drop: ShelfDropGuard,
     shelf_drag_over: bool,
+    shelf_page: usize,
+    shelf_preview_idx: Option<usize>,
     eq_levels: [f32; EQ_BANDS],
     eq_settling: bool,
     media: MediaMonitor,
@@ -484,18 +495,24 @@ impl AppController {
         self.dirty = true;
     }
 
+    fn collapse_island(&mut self) {
+        self.shelf_preview_idx = None;
+        self.arbiter.collapse();
+    }
+
     fn toggle_user_hidden(&mut self) {
         self.arbiter.user_hidden = !self.arbiter.user_hidden;
         if self.arbiter.user_hidden {
             self.blur_note_input(true);
             self.arbiter.pinned = false;
-            self.arbiter.collapse();
+            self.collapse_island();
         }
         self.dirty = true;
         self.save_cfg();
         self.tray.update_tooltip(&build_tray_tooltip(
             self.arbiter.user_hidden,
             Some(&self.active_monitor),
+            self.cfg.language,
         ));
     }
 
@@ -577,8 +594,9 @@ impl AppController {
         if self.notes.add_for_date(&text, due_date, now_ms).is_some() {
             self.note_draft.clear();
             self.save_notes_disk();
+            let s = tr(self.cfg.language);
             self.show_toast(
-                if is_dated { "Reminder Added" } else { "Task Added" },
+                if is_dated { s.toast_reminder_added } else { s.toast_task_added },
                 now_ms,
             );
         }
@@ -998,10 +1016,14 @@ impl AppController {
             return;
         }
 
-        if now_ms.saturating_sub(self.battery_poll_tick_ms) >= 15_000
-            && self.arbiter.expanded
-            && self.arbiter.active_tab == IslandTab::Devices
-        {
+        let battery_interval_ms = if self.arbiter.expanded && self.arbiter.active_tab == IslandTab::Devices {
+            15_000
+        } else if !self.battery.snapshot().is_empty() || self.arbiter.is_media_visible(&snap) {
+            25_000
+        } else {
+            u64::MAX
+        };
+        if now_ms.saturating_sub(self.battery_poll_tick_ms) >= battery_interval_ms {
             self.battery_poll_tick_ms = now_ms;
             self.battery.trigger_refresh();
         }
@@ -1018,8 +1040,13 @@ impl AppController {
         let (cur_yr, cur_mo, cur_day, hh_mm, ss, cur_sec) = local_clock_hms();
         let cal_key = (cur_yr, cur_mo, cur_day, self.home_month_offset);
         if cal_key != self.cached_cal_key {
-            self.cached_calendar =
-                build_calendar_snapshot(cur_yr, cur_mo, cur_day, self.home_month_offset);
+            self.cached_calendar = build_calendar_snapshot_lang(
+                cur_yr,
+                cur_mo,
+                cur_day,
+                self.home_month_offset,
+                self.cfg.language,
+            );
             self.cached_cal_key = cal_key;
             self.dirty = true;
         }
@@ -1136,6 +1163,7 @@ impl AppController {
             clock_font_preset: self.cfg.clock_font_preset,
             theme_style: self.cfg.theme_style,
             snowfall_enabled: self.cfg.snowfall_enabled,
+            language: self.cfg.language,
             calendar: &self.cached_calendar,
             selected_date: self.selected_date,
             home_calendar_open: self.home_calendar_open,
@@ -1150,6 +1178,8 @@ impl AppController {
             focus: &self.focus,
             shelf: self.shelf.items(),
             shelf_drag_over: self.shelf_drag_over,
+            shelf_page: self.shelf_page,
+            shelf_preview_idx: self.shelf_preview_idx,
             quick_apps: &self.cfg.quick_apps,
             notes: &self.notes.items,
             note_draft: &self.note_draft,
@@ -1158,6 +1188,7 @@ impl AppController {
             notification: notif_ref,
             toast_msg: toast_str,
             now_ms,
+            now_unix_secs: current_unix_secs(),
             hover_target: self.hover_target,
         };
 
@@ -1225,14 +1256,15 @@ impl AppController {
         self.tray.update_tooltip(&build_tray_tooltip(
             self.arbiter.user_hidden,
             Some(&self.active_monitor),
+            self.cfg.language,
         ));
-        self.show_toast("Centered Top", now_ms);
+        self.show_toast(tr(self.cfg.language).toast_centered, now_ms);
     }
 
     fn cycle_monitor(&mut self, now_ms: u64) {
         self.monitors = enumerate_monitors();
         if self.monitors.len() <= 1 {
-            self.show_toast("Single Display", now_ms);
+            self.show_toast(tr(self.cfg.language).toast_single_display, now_ms);
             return;
         }
         let cur_idx = self
@@ -1248,8 +1280,9 @@ impl AppController {
         self.tray.update_tooltip(&build_tray_tooltip(
             self.arbiter.user_hidden,
             Some(&self.active_monitor),
+            self.cfg.language,
         ));
-        self.show_toast("Display Switched", now_ms);
+        self.show_toast(tr(self.cfg.language).toast_display_switched, now_ms);
     }
 
     fn handle_click_target(
@@ -1294,6 +1327,11 @@ impl AppController {
             HitTarget::Tab(tab) => {
                 self.arbiter.active_tab = tab;
                 self.mixer_open = false;
+                if tab != IslandTab::Shelf {
+                    self.shelf_preview_idx = None;
+                } else {
+                    self.shelf_thumbs.request_missing(self.shelf.items());
+                }
                 if tab == IslandTab::Devices {
                     self.battery_poll_tick_ms = now_ms;
                     self.battery.trigger_refresh();
@@ -1302,15 +1340,13 @@ impl AppController {
                     self.cached_app_sessions = self.audio.sessions_snapshot();
                 }
             }
-            HitTarget::Collapse => self.arbiter.collapse(),
+            HitTarget::Collapse => self.collapse_island(),
             HitTarget::HideOverlay => self.toggle_user_hidden(),
             HitTarget::ScreenshotTrigger => self.trigger_screenshot(),
             HitTarget::PinToggle => {
                 self.arbiter.pinned = !self.arbiter.pinned;
-                self.show_toast(
-                    if self.arbiter.pinned { "Pinned Open" } else { "Unpinned" },
-                    now_ms,
-                );
+                let s = tr(self.cfg.language);
+                self.show_toast(if self.arbiter.pinned { s.toast_pinned } else { s.toast_unpinned }, now_ms);
             }
             HitTarget::CycleMonitor => self.cycle_monitor(now_ms),
             HitTarget::QuickApp(idx) => {
@@ -1321,11 +1357,11 @@ impl AppController {
                         match launch_quick_app(&entry) {
                             Ok(()) => {
                                 self.arbiter.pinned = false;
-                                self.arbiter.collapse();
+                                self.collapse_island();
                             }
                             Err(err) => {
                                 log_line("WARN", &err);
-                                self.show_toast("Launch Failed", now_ms);
+                                self.show_toast(tr(self.cfg.language).toast_launch_failed, now_ms);
                             }
                         }
                     }
@@ -1335,8 +1371,8 @@ impl AppController {
                 let key = self.media.snapshot().cover_key;
                 self.arbiter.dismiss_media(&key);
                 self.arbiter.pinned = false;
-                self.arbiter.collapse();
-                self.show_toast("Media Dismissed", now_ms);
+                self.collapse_island();
+                self.show_toast(tr(self.cfg.language).toast_media_dismissed, now_ms);
             }
             HitTarget::DismissNotification => self.arbiter.dismiss_notification(),
             HitTarget::PrevTrack => self.media.send(MediaCommand::Previous),
@@ -1366,7 +1402,7 @@ impl AppController {
             HitTarget::RefreshDevices => {
                 self.battery_poll_tick_ms = now_ms;
                 self.battery.trigger_refresh();
-                self.show_toast("Scanning...", now_ms);
+                self.show_toast(tr(self.cfg.language).devices_scanning, now_ms);
             }
             HitTarget::TimerModeToggle => {
                 let mode = if let Some(pill) = layout.rects.first()
@@ -1393,17 +1429,54 @@ impl AppController {
             }
             HitTarget::ShelfOpen(idx) => {
                 if let Some(item) = self.shelf.items().get(idx) {
-                    open_shelf_item(&item.path);
+                    if item.is_image {
+                        self.shelf_preview_idx = Some(idx);
+                        self.shelf_thumbs.request_missing(self.shelf.items());
+                    } else {
+                        open_shelf_item(&item.path);
+                    }
                 }
             }
             HitTarget::ShelfRemove(idx) => {
                 if self.shelf.remove_at(idx) {
+                    let max_page = self.shelf.items().len().max(1).div_ceil(4).saturating_sub(1);
+                    self.shelf_page = self.shelf_page.min(max_page);
+                    if self.shelf_preview_idx == Some(idx) {
+                        self.shelf_preview_idx = None;
+                    } else if let Some(p) = self.shelf_preview_idx
+                        && p > idx
+                    {
+                        self.shelf_preview_idx = Some(p - 1);
+                    }
                     self.save_cfg();
                 }
             }
             HitTarget::ShelfClear => {
                 self.shelf.clear();
+                self.shelf_page = 0;
+                self.shelf_preview_idx = None;
                 self.save_cfg();
+            }
+            HitTarget::ShelfPage(delta) => {
+                let total_pages = self.shelf.items().len().max(1).div_ceil(4);
+                let cur = self.shelf_page.min(total_pages.saturating_sub(1)) as i32;
+                self.shelf_page = (cur + delta).clamp(0, total_pages.saturating_sub(1) as i32) as usize;
+            }
+            HitTarget::ShelfPreviewCopy(idx) => {
+                if let Some(item) = self.shelf.items().get(idx).cloned()
+                    && let Some(full) = decode_image_file_bgra(&item.path, 4096, 4096, false)
+                    && write_clipboard_bgra_dib(self.hwnd, &full.bgra_premul, full.width, full.height)
+                {
+                    self.show_toast(tr(self.cfg.language).shelf_copied_img, now_ms);
+                }
+            }
+            HitTarget::ShelfPreviewExternal(idx) => {
+                if let Some(item) = self.shelf.items().get(idx) {
+                    open_shelf_item(&item.path);
+                }
+            }
+            HitTarget::ShelfPreviewClose => {
+                self.shelf_preview_idx = None;
             }
             HitTarget::NoteInputFocus => self.focus_note_input(),
             HitTarget::NoteAddSubmit => {
@@ -1433,12 +1506,12 @@ impl AppController {
                 if let Some(entry) = self.clipboard.entries().get(idx).cloned()
                     && write_clipboard_text(self.hwnd, &entry.text)
                 {
-                    self.show_toast("Copied!", now_ms);
+                    self.show_toast(tr(self.cfg.language).clip_copied, now_ms);
                 }
             }
             HitTarget::ClipClear => {
                 self.clipboard.clear();
-                self.show_toast("History Cleared", now_ms);
+                self.show_toast(tr(self.cfg.language).toast_history_cleared, now_ms);
             }
             HitTarget::SetDock(idx) => {
                 self.cfg.dock_position = match idx {
@@ -1482,11 +1555,12 @@ impl AppController {
                     EqColorMode::Adaptive => EqColorMode::Silver,
                 };
                 self.save_cfg();
+                let s = tr(self.cfg.language);
                 self.show_toast(
                     match self.cfg.eq_color_mode {
-                        EqColorMode::Silver => "Equalizer: Monochrome Silver",
-                        EqColorMode::Rgb => "Equalizer: RGB",
-                        EqColorMode::Adaptive => "Equalizer: Cover Art",
+                        EqColorMode::Silver => s.settings_eq_silver,
+                        EqColorMode::Rgb => s.settings_eq_rgb,
+                        EqColorMode::Adaptive => s.settings_eq_adaptive,
                     },
                     now_ms,
                 );
@@ -1494,13 +1568,19 @@ impl AppController {
             HitTarget::SetClockFont(preset) => {
                 self.cfg.clock_font_preset = preset;
                 self.save_cfg();
-                self.show_toast(format!("Clock Font: {}", preset.display_name()), now_ms);
+                self.show_toast(
+                    format!("{} {}", tr(self.cfg.language).toast_clock_font_prefix, preset.display_name()),
+                    now_ms,
+                );
             }
             HitTarget::SetUiFont(preset) => {
                 self.cfg.font_preset = preset;
                 self.renderer.set_font_preset(preset);
                 self.save_cfg();
-                self.show_toast(format!("UI Font: {}", preset.display_name()), now_ms);
+                self.show_toast(
+                    format!("{} {}", tr(self.cfg.language).toast_ui_font_prefix, preset.display_name()),
+                    now_ms,
+                );
             }
             HitTarget::CycleThemeStyle => {
                 self.cfg.theme_style = match self.cfg.theme_style {
@@ -1510,12 +1590,13 @@ impl AppController {
                     ThemeStyle::Prism => ThemeStyle::Obsidian,
                 };
                 self.save_cfg();
+                let s = tr(self.cfg.language);
                 self.show_toast(
                     match self.cfg.theme_style {
-                        ThemeStyle::Obsidian => "Theme: Pure Obsidian",
-                        ThemeStyle::Frost => "Theme: Winter Frost",
-                        ThemeStyle::Aurora => "Theme: Northern Aurora",
-                        ThemeStyle::Prism => "Theme: Obsidian Prism",
+                        ThemeStyle::Obsidian => s.settings_theme_obsidian,
+                        ThemeStyle::Frost => s.settings_theme_frost,
+                        ThemeStyle::Aurora => s.settings_theme_aurora,
+                        ThemeStyle::Prism => s.settings_theme_prism,
                     },
                     now_ms,
                 );
@@ -1523,11 +1604,13 @@ impl AppController {
             HitTarget::ToggleSnowfall => {
                 self.cfg.snowfall_enabled = !self.cfg.snowfall_enabled;
                 self.save_cfg();
+                let s = tr(self.cfg.language);
                 self.show_toast(
-                    if self.cfg.snowfall_enabled { "Snowfall: On" } else { "Snowfall: Off" },
+                    if self.cfg.snowfall_enabled { s.toast_snow_on } else { s.toast_snow_off },
                     now_ms,
                 );
             }
+            HitTarget::ToggleLanguage => self.toggle_language(now_ms),
             HitTarget::HomeCalendarToggle => {
                 self.home_calendar_open = !self.home_calendar_open;
                 if !self.home_calendar_open {
@@ -1550,7 +1633,10 @@ impl AppController {
                         Some((wd.year, wd.month, wd.day))
                     };
                     if !wd.is_today {
-                        self.show_toast(short_date_label(wd.year, wd.month, wd.day), now_ms);
+                        self.show_toast(
+                            short_date_label_lang(wd.year, wd.month, wd.day, self.cfg.language),
+                            now_ms,
+                        );
                     }
                 }
             }
@@ -1569,7 +1655,10 @@ impl AppController {
                         self.home_month_offset = (self.home_month_offset + step).clamp(-24, 24);
                     }
                     if !cell.is_today {
-                        self.show_toast(short_date_label(cell.year, cell.month, cell.day), now_ms);
+                        self.show_toast(
+                            short_date_label_lang(cell.year, cell.month, cell.day, self.cfg.language),
+                            now_ms,
+                        );
                     }
                 }
             }
@@ -1581,6 +1670,26 @@ impl AppController {
         self.dirty = true;
     }
 
+    fn toggle_language(&mut self, now_ms: u64) {
+        self.cfg.language = self.cfg.language.toggle();
+        let (cur_yr, cur_mo, cur_day, _, _, _) = local_clock_hms();
+        self.cached_calendar = build_calendar_snapshot_lang(
+            cur_yr,
+            cur_mo,
+            cur_day,
+            self.home_month_offset,
+            self.cfg.language,
+        );
+        self.cached_cal_key = (cur_yr, cur_mo, cur_day, self.home_month_offset);
+        self.save_cfg();
+        self.tray.update_tooltip(&build_tray_tooltip(
+            self.arbiter.user_hidden,
+            Some(&self.active_monitor),
+            self.cfg.language,
+        ));
+        self.show_toast(tr(self.cfg.language).toast_lang_switched, now_ms);
+    }
+
     fn menu_snapshot(&self) -> MenuSnapshot {
         MenuSnapshot {
             user_hidden: self.arbiter.user_hidden,
@@ -1589,6 +1698,7 @@ impl AppController {
             drag_locked: self.cfg.drag_locked,
             auto_hide_fullscreen: self.cfg.auto_hide_fullscreen,
             snowfall_enabled: self.cfg.snowfall_enabled,
+            language: self.cfg.language,
             monitors: self.monitors.clone(),
             active_device: self.active_monitor.device_name.clone(),
         }
@@ -1604,7 +1714,9 @@ impl AppController {
         } else if cmd == CMD_TOGGLE_EXPAND {
             self.arbiter.user_hidden = false;
             self.arbiter.toggle_expanded();
-            if self.arbiter.expanded && self.arbiter.active_tab == IslandTab::Devices {
+            if !self.arbiter.expanded {
+                self.shelf_preview_idx = None;
+            } else if self.arbiter.active_tab == IslandTab::Devices {
                 self.battery.trigger_refresh();
             }
         } else if cmd == CMD_SCREENSHOT {
@@ -1624,6 +1736,8 @@ impl AppController {
         } else if cmd == CMD_TOGGLE_SNOWFALL {
             self.cfg.snowfall_enabled = !self.cfg.snowfall_enabled;
             self.save_cfg();
+        } else if cmd == CMD_TOGGLE_LANGUAGE {
+            self.toggle_language(now_ms);
         } else if cmd == CMD_TOGGLE_AUTOSTART {
             let next = !is_autostart_enabled();
             if let Err(err) = set_autostart_enabled(next) {
@@ -1644,6 +1758,7 @@ impl AppController {
                 self.tray.update_tooltip(&build_tray_tooltip(
                     self.arbiter.user_hidden,
                     Some(&self.active_monitor),
+                    self.cfg.language,
                 ));
             }
         }
@@ -1763,6 +1878,7 @@ impl AppController {
         self.tray.update_tooltip(&build_tray_tooltip(
             self.arbiter.user_hidden,
             Some(&self.active_monitor),
+            self.cfg.language,
         ));
         if had_snap_rim {
             self.dirty = true;
@@ -1791,6 +1907,11 @@ impl AppController {
                             self.arbiter.on_notification_event(now_ms);
                         }
                     }
+                    SENSOR_SHELF => {
+                        for (path, mtime, thumb) in self.shelf_thumbs.take_ready() {
+                            self.shelf.apply_thumb(&path, mtime, thumb);
+                        }
+                    }
                     SENSOR_MEDIA | SENSOR_BATTERY => {}
                     _ => {}
                 }
@@ -1803,16 +1924,19 @@ impl AppController {
                 match take_last_screenshot_result() {
                     Some(Ok(Some(png_path))) => {
                         if self.shelf.add_paths(vec![png_path]) > 0 {
+                            self.shelf_page = 0;
+                            self.shelf_preview_idx = None;
+                            self.shelf_thumbs.request_missing(self.shelf.items());
                             self.save_cfg();
                         }
                         self.arbiter.user_hidden = false;
                         self.arbiter.expand_tab(IslandTab::Shelf);
-                        self.show_toast("Captured to Clipboard!", now_ms);
+                        self.show_toast(tr(self.cfg.language).shelf_screenshot_saved, now_ms);
                     }
                     Some(Ok(None)) => {}
                     Some(Err(err)) => {
                         log_line("WARN", &err);
-                        self.show_toast("Capture Failed", now_ms);
+                        self.show_toast(tr(self.cfg.language).toast_capture_failed, now_ms);
                     }
                     None => {}
                 }
@@ -1833,7 +1957,7 @@ impl AppController {
                 }
                 self.blur_note_input(true);
                 if self.arbiter.expanded {
-                    self.arbiter.collapse();
+                    self.collapse_island();
                     self.dirty = true;
                     self.on_frame_tick();
                 }
@@ -1947,6 +2071,8 @@ impl AppController {
                     &layout,
                     self.arbiter.active_tab,
                     snap.shelf_count,
+                    self.shelf_page,
+                    self.shelf_preview_idx,
                     self.cfg.quick_apps.len(),
                     self.visible_note_ids().len(),
                     self.clipboard.entries().len(),
@@ -2007,6 +2133,9 @@ impl AppController {
                     && (xd - sx).hypot(yd - sy) >= 6.0
                 {
                     self.pressed_shelf_drag = None;
+                    unsafe {
+                        let _ = ReleaseCapture();
+                    }
                     if let Some(item) = self.shelf.items().get(idx) {
                         return Some(DeferredModal::DragShelf(item.path.clone()));
                     }
@@ -2035,6 +2164,8 @@ impl AppController {
                     &layout,
                     self.arbiter.active_tab,
                     snap.shelf_count,
+                    self.shelf_page,
+                    self.shelf_preview_idx,
                     self.cfg.quick_apps.len(),
                     self.visible_note_ids().len(),
                     self.clipboard.entries().len(),
@@ -2065,9 +2196,9 @@ impl AppController {
                 let captured = self.drag_seek
                     || self.drag_volume
                     || self.drag_app_vol_idx.is_some()
-                    || self.pill_drag.is_some();
+                    || self.pill_drag.is_some()
+                    || self.pressed_shelf_drag.is_some();
                 if !captured {
-                    self.pressed_shelf_drag = None;
                     self.arbiter.on_pointer_leave();
                 }
                 self.dirty = true;
@@ -2085,6 +2216,8 @@ impl AppController {
                     &layout,
                     self.arbiter.active_tab,
                     snap.shelf_count,
+                    self.shelf_page,
+                    self.shelf_preview_idx,
                     self.cfg.quick_apps.len(),
                     self.visible_note_ids().len(),
                     self.clipboard.entries().len(),
@@ -2119,6 +2252,8 @@ impl AppController {
                     &layout,
                     self.arbiter.active_tab,
                     snap.shelf_count,
+                    self.shelf_page,
+                    self.shelf_preview_idx,
                     self.cfg.quick_apps.len(),
                     self.visible_note_ids().len(),
                     self.clipboard.entries().len(),
@@ -2187,6 +2322,9 @@ impl AppController {
                         }
                         HitTarget::ShelfOpen(idx) => {
                             self.pressed_shelf_drag = Some((idx, xd, yd));
+                            unsafe {
+                                let _ = SetCapture(self.hwnd);
+                            }
                         }
                         _ => {
                             self.handle_click_target(target, xd, now_ms, visual, &layout);
@@ -2199,7 +2337,8 @@ impl AppController {
                 let was_captured = self.drag_seek
                     || self.drag_volume
                     || self.drag_app_vol_idx.is_some()
-                    || self.pill_drag.is_some();
+                    || self.pill_drag.is_some()
+                    || self.pressed_shelf_drag.is_some();
                 self.drag_seek = false;
                 self.drag_volume = false;
                 self.drag_app_vol_idx = None;
@@ -2265,10 +2404,13 @@ impl AppController {
                     self.shelf_drop.take_dropped_paths()
                 };
                 if !paths.is_empty() && self.shelf.add_paths(paths) > 0 {
+                    self.shelf_page = 0;
+                    self.shelf_preview_idx = None;
+                    self.shelf_thumbs.request_missing(self.shelf.items());
                     self.save_cfg();
                     self.arbiter.user_hidden = false;
                     self.arbiter.expand_tab(IslandTab::Shelf);
-                    self.show_toast("Added to Shelf", self.clock.now_ms());
+                    self.show_toast(tr(self.cfg.language).shelf_added, self.clock.now_ms());
                 }
                 self.dirty = true;
                 self.on_frame_tick();
@@ -2313,7 +2455,11 @@ unsafe extern "system" fn wnd_proc(
     let tb_msg = TASKBAR_CREATED_MSG.load(Ordering::Relaxed);
     if tb_msg != 0 && msg == tb_msg {
         if let Ok(mut app) = cell.try_borrow_mut() {
-            let tip = build_tray_tooltip(app.arbiter.user_hidden, Some(&app.active_monitor));
+            let tip = build_tray_tooltip(
+                app.arbiter.user_hidden,
+                Some(&app.active_monitor),
+                app.cfg.language,
+            );
             app.tray.recreate(&tip);
         }
         return LRESULT(0);
@@ -2338,6 +2484,7 @@ unsafe extern "system" fn wnd_proc(
                 snap.auto_hide_fullscreen,
                 snap.snowfall_enabled,
                 is_autostart_enabled(),
+                snap.language,
                 &snap.monitors,
                 &snap.active_device,
             );
@@ -2399,7 +2546,7 @@ pub fn run_overlay_app() -> Result<(), String> {
     }
     let cfg_path = data_dir.join("settings.json");
     let legacy_cfg_path = legacy_app_data_dir().join("settings.json");
-    let cfg = load_config_with_migration(&cfg_path, &legacy_cfg_path);
+    let (mut cfg, prev_cfg_ver) = load_config_with_migration_info(&cfg_path, &legacy_cfg_path);
     let notes_path = notes_file_path(&data_dir);
     let notes = load_notes(&notes_path);
 
@@ -2493,18 +2640,27 @@ pub fn run_overlay_app() -> Result<(), String> {
         let mut arbiter = Arbiter::new(cfg.user_hidden);
         arbiter.sync_screen_target(bounds[0] as f32, bounds[1] as f32, false);
         let focus = FocusTimer::new(cfg.focus_minutes);
-        let shelf = FileShelf::from_config_paths(&cfg.shelf_paths);
+        let shelf = FileShelf::from_config_paths_migrated(&cfg.shelf_paths, prev_cfg_ver < 6);
+        if prev_cfg_ver < 6 {
+            cfg.shelf_paths = shelf.config_paths();
+            let _ = save_config(&cfg_path, &cfg);
+        }
+        let shelf_thumbs = ShelfThumbWorker::start(hwnd_raw);
+        shelf_thumbs.request_missing(shelf.items());
         let media = MediaMonitor::start(hwnd_raw);
         let audio = AudioMonitor::start(hwnd_raw);
         let battery = BatteryMonitor::start(hwnd_raw);
         let notifications = NotificationMonitor::start(hwnd_raw);
-        let tray = TrayIcon::add(hwnd, &build_tray_tooltip(cfg.user_hidden, Some(&active_monitor)));
+        let tray = TrayIcon::add(
+            hwnd,
+            &build_tray_tooltip(cfg.user_hidden, Some(&active_monitor), cfg.language),
+        );
         let fg_hook = ForegroundHook::install(hwnd_raw);
         let clock = QpcClock::new();
         let (active_refresh_hz, frame_period_qpc) =
             query_display_period_qpc(hwnd, &active_monitor, clock.freq_i64);
         let (init_yr, init_mo, init_day, init_hh_mm, init_ss, init_sec) = local_clock_hms();
-        let init_cal = build_calendar_snapshot(init_yr, init_mo, init_day, 0);
+        let init_cal = build_calendar_snapshot_lang(init_yr, init_mo, init_day, 0, cfg.language);
 
         let initial_dpi = active_monitor.dpi;
         let app_cell = Box::new(RefCell::new(AppController {
@@ -2523,8 +2679,11 @@ pub fn run_overlay_app() -> Result<(), String> {
             arbiter,
             focus,
             shelf,
+            shelf_thumbs,
             shelf_drop,
             shelf_drag_over: false,
+            shelf_page: 0,
+            shelf_preview_idx: None,
             eq_levels: [0.0; EQ_BANDS],
             eq_settling: false,
             media,
@@ -2582,7 +2741,11 @@ pub fn run_overlay_app() -> Result<(), String> {
             app.on_frame_tick();
             log_line(
                 "INFO",
-                &format!("Light Island v2.1 initialized cleanly ({} Hz)", app.active_refresh_hz),
+                &format!(
+                    "Light Island v{} initialized cleanly ({} Hz)",
+                    env!("CARGO_PKG_VERSION"),
+                    app.active_refresh_hz
+                ),
             );
         }
 

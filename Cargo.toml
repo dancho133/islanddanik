@@ -1,6 +1,6 @@
 [package]
 name = "light-island"
-version = "2.1.1"
+version = "2.3.0"
 edition = "2024"
 rust-version = "1.88"
 description = "Featherweight pure-Rust Dynamic Island & productivity overlay for Windows 11"

@@ -4,7 +4,39 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// Current settings schema version.
-pub const CONFIG_SCHEMA_VERSION: u32 = 5;
+pub const CONFIG_SCHEMA_VERSION: u32 = 6;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum UiLanguage {
+    #[default]
+    En,
+    Ru,
+}
+
+impl UiLanguage {
+    pub fn toggle(self) -> Self {
+        match self {
+            UiLanguage::En => UiLanguage::Ru,
+            UiLanguage::Ru => UiLanguage::En,
+        }
+    }
+}
+
+/// Detects the current Windows user UI language (`Russian` -> `Ru`, everything else -> `En`).
+pub fn detect_windows_ui_language() -> UiLanguage {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetUserDefaultUILanguage() -> u16;
+    }
+    let langid = unsafe { GetUserDefaultUILanguage() };
+    let primary = langid & 0x03FF;
+    if primary == 0x0019 {
+        UiLanguage::Ru
+    } else {
+        UiLanguage::En
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
 #[serde(tag = "mode", rename_all = "snake_case")]
@@ -145,6 +177,7 @@ pub struct AppConfig {
     pub clock_font_preset: FontPreset,
     pub theme_style: ThemeStyle,
     pub snowfall_enabled: bool,
+    pub language: UiLanguage,
     pub shelf_paths: Vec<String>,
     pub quick_apps: Vec<QuickAppEntry>,
 }
@@ -259,6 +292,7 @@ impl Default for AppConfig {
             clock_font_preset: FontPreset::Manrope,
             theme_style: ThemeStyle::Obsidian,
             snowfall_enabled: true,
+            language: detect_windows_ui_language(),
             shelf_paths: Vec::new(),
             quick_apps: default_quick_apps(),
         }
@@ -290,14 +324,21 @@ fn raw_schema_version(path: &Path) -> Option<u32> {
 }
 
 pub fn load_config_with_migration(path: &Path, legacy_path: &Path) -> AppConfig {
+    load_config_with_migration_info(path, legacy_path).0
+}
+
+pub fn load_config_with_migration_info(path: &Path, legacy_path: &Path) -> (AppConfig, u32) {
+    let mut prev_ver_out = CONFIG_SCHEMA_VERSION;
     let mut cfg = if path.exists() {
         let prev_ver = raw_schema_version(path);
+        prev_ver_out = prev_ver.unwrap_or(0);
         let loaded = load_config(path);
         if prev_ver.is_none_or(|v| v < CONFIG_SCHEMA_VERSION) {
             let _ = save_config(path, &loaded);
         }
         loaded
     } else if legacy_path.exists() {
+        prev_ver_out = 0;
         let mut migrated = load_config(legacy_path);
         migrated.schema_version = CONFIG_SCHEMA_VERSION;
         let _ = save_config(path, &migrated);
@@ -308,7 +349,7 @@ pub fn load_config_with_migration(path: &Path, legacy_path: &Path) -> AppConfig 
     if cfg.quick_apps.is_empty() {
         cfg.quick_apps = default_quick_apps();
     }
-    cfg
+    (cfg, prev_ver_out)
 }
 
 /// Loads application settings from `path`, falling back to `AppConfig::default()` if missing or corrupt.
@@ -342,11 +383,20 @@ pub fn load_config(path: &Path) -> AppConfig {
         if cfg.schema_version < 3 {
             cfg.eq_color_mode = EqColorMode::Silver;
         }
-        cfg.font_preset = FontPreset::Onest;
-        cfg.clock_font_preset = FontPreset::Manrope;
-        cfg.theme_style = ThemeStyle::Obsidian;
-        cfg.snowfall_enabled = true;
-        cfg.user_hidden = false;
+        if cfg.schema_version < 5 {
+            cfg.font_preset = FontPreset::Onest;
+            cfg.clock_font_preset = FontPreset::Manrope;
+            cfg.theme_style = ThemeStyle::Obsidian;
+            cfg.snowfall_enabled = true;
+            cfg.user_hidden = false;
+        }
+        if cfg.schema_version < 6 && serde_json::from_str::<serde_json::Value>(raw)
+            .ok()
+            .and_then(|v| v.get("language").cloned())
+            .is_none()
+        {
+            cfg.language = detect_windows_ui_language();
+        }
         cfg.schema_version = CONFIG_SCHEMA_VERSION;
     }
     cfg.focus_minutes = cfg.focus_minutes.clamp(1, 180);
@@ -511,7 +561,7 @@ mod tests {
         )
         .unwrap();
         let cfg = load_config(&path);
-        assert_eq!(cfg.schema_version, 5);
+        assert_eq!(cfg.schema_version, CONFIG_SCHEMA_VERSION);
         assert_eq!(cfg.eq_color_mode, EqColorMode::Silver);
         assert_eq!(cfg.font_preset, FontPreset::Onest);
         assert_eq!(cfg.clock_font_preset, FontPreset::Manrope);
@@ -522,7 +572,7 @@ mod tests {
         assert_eq!(cfg.dock_position, DockPosition::Left);
         assert_eq!(cfg.focus_minutes, 50);
 
-        // v4 config with Prism + hidden state upgrades cleanly to v5 defaults
+        // v4 config with Prism + hidden state upgrades cleanly to current defaults
         let v4_path = dir.join("v4_settings.json");
         std::fs::write(
             &v4_path,
@@ -531,14 +581,14 @@ mod tests {
         .unwrap();
         let legacy_dummy = dir.join("nonexistent_legacy.json");
         let v4_migrated = load_config_with_migration(&v4_path, &legacy_dummy);
-        assert_eq!(v4_migrated.schema_version, 5);
+        assert_eq!(v4_migrated.schema_version, CONFIG_SCHEMA_VERSION);
         assert!(!v4_migrated.user_hidden);
         assert_eq!(v4_migrated.theme_style, ThemeStyle::Obsidian);
         assert_eq!(v4_migrated.clock_font_preset, FontPreset::Manrope);
         assert_eq!(v4_migrated.font_preset, FontPreset::Onest);
         assert!(v4_migrated.snowfall_enabled);
         // Verify upgraded config was persisted cleanly
-        assert_eq!(raw_schema_version(&v4_path), Some(5));
+        assert_eq!(raw_schema_version(&v4_path), Some(CONFIG_SCHEMA_VERSION));
 
         let mut mod_cfg = cfg;
         mod_cfg.font_preset = FontPreset::GolosText;
@@ -553,6 +603,26 @@ mod tests {
         assert_eq!(round.theme_style, ThemeStyle::Aurora);
         assert!(!round.snowfall_enabled);
         assert_eq!(round.eq_color_mode, EqColorMode::Rgb);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn v5_config_preserves_custom_fonts_and_eq_while_migrating_to_v6() {
+        let dir = temp_test_dir("cfg_v5_to_v6");
+        let path = dir.join("settings.json");
+        let legacy = dir.join("legacy.json");
+        std::fs::write(
+            &path,
+            r#"{"schema_version":5,"font_preset":"rubik","clock_font_preset":"golos_text","eq_color_mode":"adaptive","theme_style":"obsidian","snowfall_enabled":true}"#,
+        )
+        .unwrap();
+        let (cfg, prev_ver) = load_config_with_migration_info(&path, &legacy);
+        assert_eq!(prev_ver, 5);
+        assert_eq!(cfg.schema_version, 6);
+        assert_eq!(cfg.font_preset, FontPreset::Rubik);
+        assert_eq!(cfg.clock_font_preset, FontPreset::GolosText);
+        assert_eq!(cfg.eq_color_mode, EqColorMode::Adaptive);
+        assert!(matches!(cfg.language, UiLanguage::En | UiLanguage::Ru));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
