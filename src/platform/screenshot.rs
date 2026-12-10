@@ -746,7 +746,7 @@ mod tests {
             let src_dc = CreateCompatibleDC(Some(sdc));
             let dst_dc = CreateCompatibleDC(Some(sdc));
             let _ = ReleaseDC(None, sdc);
-            let src_dib = create_dib_from_bgra(&[10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255, 100, 110, 120, 255], 2, 2)
+            let src_dib = create_dib_from_bgra(vec![10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255, 100, 110, 120, 255], 2, 2)
                 .expect("create_dib_from_bgra 2x2");
             let mut out_bits: *mut core::ffi::c_void = std::ptr::null_mut();
             let bmi = BITMAPINFO {
