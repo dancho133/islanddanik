@@ -1,6 +1,6 @@
 [package]
 name = "light-island"
-version = "2.4.0"
+version = "2.4.1"
 edition = "2024"
 rust-version = "1.88"
 description = "Featherweight pure-Rust Dynamic Island & productivity overlay for Windows 11"
@@ -69,3 +69,6 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = "symbols"
+
+[profile.release.package.tiny-skia]
+opt-level = 3

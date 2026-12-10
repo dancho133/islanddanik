@@ -497,7 +497,7 @@ pub fn expanded_hit_regions(
                 // Left column: inline date-filtered To-Do checklist + Today reset + quick-add
                 if has_selected_date {
                     regions.push(HitRegion {
-                        rect: DipRect::from_xywh(x0 + 184.0, y0 + 126.0, 54.0, 22.0),
+                        rect: DipRect::from_xywh(x0 + 174.0, y0 + 126.0, 64.0, 22.0),
                         target: HitTarget::SelectToday,
                     });
                 }
@@ -696,7 +696,7 @@ pub fn expanded_hit_regions(
                 && prev_idx < shelf_count
             {
                 regions.push(HitRegion {
-                    rect: DipRect::from_xywh(x0 + 298.0, y0 + 274.0, 78.0, 30.0),
+                    rect: DipRect::from_xywh(x0 + 280.0, y0 + 274.0, 96.0, 30.0),
                     target: HitTarget::ShelfPreviewCopy(prev_idx),
                 });
                 regions.push(HitRegion {
@@ -768,10 +768,12 @@ pub fn expanded_hit_regions(
                     target: HitTarget::NoteDelete(i),
                 });
             }
-            regions.push(HitRegion {
-                rect: DipRect::from_xywh(x0 + 476.0, y0 + 54.0, 58.0, 26.0),
-                target: HitTarget::ClipClear,
-            });
+            if clips_len > 0 {
+                regions.push(HitRegion {
+                    rect: DipRect::from_xywh(x0 + 458.0, y0 + 54.0, 76.0, 26.0),
+                    target: HitTarget::ClipClear,
+                });
+            }
             for i in 0..clips_len.min(5) {
                 let ry = y0 + 98.0 + (i as f32) * 40.0;
                 regions.push(HitRegion {
@@ -1018,7 +1020,19 @@ impl GdiDibSurface {
         let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
         let bmp = unsafe { CreateDIBSection(Some(mem_dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) }
             .map_err(|e| format!("CreateDIBSection failed: {}", e))?;
+        if bits.is_null() {
+            unsafe {
+                let _ = DeleteObject(bmp.into());
+            }
+            return Err("CreateDIBSection returned null bits".into());
+        }
         let old = unsafe { SelectObject(mem_dc, HGDIOBJ(bmp.0)) };
+        if old.is_invalid() {
+            unsafe {
+                let _ = DeleteObject(bmp.into());
+            }
+            return Err("SelectObject failed".into());
+        }
         Ok((bmp, old, bits as *mut u8))
     }
 
@@ -1026,7 +1040,9 @@ impl GdiDibSurface {
         unsafe {
             let screen_dc = GetDC(None);
             let mem_dc = CreateCompatibleDC(Some(screen_dc));
-            let _ = ReleaseDC(None, screen_dc);
+            if !screen_dc.is_invalid() {
+                let _ = ReleaseDC(None, screen_dc);
+            }
             if mem_dc.is_invalid() {
                 return Err("CreateCompatibleDC failed".into());
             }
@@ -5199,7 +5215,7 @@ impl RenderAssets {
                 pm,
                 frame.clock_font_preset,
                 &format!(":{}", frame.clock_ss),
-                DipRect::from_xywh(x0 + 126.0, y0 + 60.0, 30.0, 20.0),
+                DipRect::from_xywh(x0 + 132.0, y0 + 60.0, 30.0, 20.0),
                 pill,
                 13.0,
                 FontRole::Medium,
@@ -5447,7 +5463,7 @@ impl RenderAssets {
             0.95 * alpha,
         );
         if !viewing_today {
-            let today_pill = DipRect::from_xywh(x0 + 184.0, y0 + 126.0, 54.0, 22.0);
+            let today_pill = DipRect::from_xywh(x0 + 174.0, y0 + 126.0, 64.0, 22.0);
             let thov = frame.hover_target == Some(HitTarget::SelectToday);
             self.draw_surface_card(pm, today_pill, 7.0, thov, false, false, alpha);
             self.draw_text(
@@ -6020,11 +6036,7 @@ impl RenderAssets {
         } else {
             self.draw_icon_clipped(pm, IconId::Waveform, art_rect.center_x() - 28.0, art_rect.center_y() - 28.0, 56.0, 232, 234, 242, 0.72 * alpha);
         }
-        if frame.hover_target == Some(HitTarget::ToggleCoverArtView) {
-            let badge = DipRect::from_xywh(art_rect.right - 34.0, art_rect.bottom - 34.0, 26.0, 26.0);
-            self.fill_rr(pm, badge, 9.0, 14, 15, 20, 0.86 * alpha);
-            self.draw_icon_clipped(pm, IconId::ChevronLeft, badge.left + 5.0, badge.top + 5.0, 16.0, 240, 242, 248, 0.96 * alpha);
-        }
+        // Top-right "< Back" / "< Назад" pill is the sole visible back button; cover stays a clean click-to-exit surface.
 
         let eq_r = DipRect::from_xywh(x0 + 272.0, y0 + 54.0, 42.0, 28.0);
         self.draw_surface_card(pm, eq_r, 10.0, frame.hover_target == Some(HitTarget::ToggleEqColor), false, false, alpha);
@@ -6088,7 +6100,8 @@ impl RenderAssets {
         }
         self.draw_text(pm, &format_duration(pos_secs), DipRect::from_xywh(x0 + COVER_SEEK_X_DIP, y0 + 188.0, 74.0, 16.0), pill, 11.0, FontRole::Medium, AlignX::Leading, true, 174, 180, 190, 0.92 * alpha);
         let right_lbl = if frame.media.is_live { s.media_live.to_string() } else { format!("-{}", format_duration(frame.media.duration_secs.saturating_sub(pos_secs))) };
-        self.draw_text(pm, &right_lbl, DipRect::from_xywh(x0 + COVER_SEEK_X_DIP + COVER_SEEK_W_DIP - 74.0, y0 + 188.0, 74.0, 16.0), pill, 11.0, FontRole::SemiBold, AlignX::Trailing, true, 174, 180, 190, 0.92 * alpha);
+        let (rl_r, rl_g, rl_b) = if frame.media.is_live { (229, 72, 77) } else { (174, 180, 190) };
+        self.draw_text(pm, &right_lbl, DipRect::from_xywh(x0 + COVER_SEEK_X_DIP + COVER_SEEK_W_DIP - 74.0, y0 + 188.0, 74.0, 16.0), pill, 11.0, FontRole::SemiBold, AlignX::Trailing, true, rl_r, rl_g, rl_b, 0.92 * alpha);
 
         let t_dock = DipRect::from_xywh(x0 + 272.0, y0 + 210.0, 258.0, 52.0);
         self.draw_surface_card(pm, t_dock, 18.0, false, false, false, alpha);
@@ -6111,6 +6124,9 @@ impl RenderAssets {
         let vol_strip = DipRect::from_xywh(x0 + 272.0, y0 + 268.0, 258.0, 32.0);
         self.draw_surface_card(pm, vol_strip, 14.0, matches!(frame.hover_target, Some(HitTarget::VolumeMute | HitTarget::VolumeBar)), false, false, alpha);
         let mute_r = DipRect::from_xywh(x0 + 276.0, y0 + 271.0, 36.0, 26.0);
+        if frame.hover_target == Some(HitTarget::VolumeMute) {
+            self.fill_rr(pm, mute_r, 10.0, 255, 255, 255, 0.12 * alpha);
+        }
         let muted = frame.audio.muted || frame.audio.volume_pct == 0;
         self.draw_reactive_speaker(pm, mute_r.center_x() - 8.5, mute_r.center_y() - 8.5, 17.0, muted, frame.vol_waves, alpha);
 
@@ -6121,7 +6137,8 @@ impl RenderAssets {
             if vf > 0.0 {
                 self.fill_rr(pm, DipRect::from_xywh(tv.left, tv.top, (tv.width() * vf).max(6.0), tv.height()), 3.0, 236, 238, 244, 0.96 * alpha);
             }
-            self.fill_circle(pm, tv.left + tv.width() * vf, tv.center_y(), 4.5, 248, 250, 254, 0.96 * alpha);
+            let knob_r = 4.4 + 2.0 * frame.vol_expand_t.clamp(0.0, 1.0);
+            self.fill_circle(pm, tv.left + tv.width() * vf, tv.center_y(), knob_r, 248, 250, 254, 0.96 * alpha);
         }
         let pct_lbl = if muted { s.media_mute.to_string() } else { format!("{}%", frame.audio.volume_pct) };
         self.draw_text(pm, &pct_lbl, DipRect::from_xywh(x0 + 486.0, y0 + 271.0, 40.0, 26.0), pill, 11.2, FontRole::SemiBold, AlignX::Trailing, true, 232, 236, 244, 0.92 * alpha);
@@ -6216,7 +6233,7 @@ impl RenderAssets {
             FocusPhase::Paused => s.timer_paused,
             FocusPhase::Completed => s.timer_complete,
         };
-        let badge_r = DipRect::from_xywh(cx - 42.0, cy + 16.0, 84.0, 20.0);
+        let badge_r = DipRect::from_xywh(cx - 49.0, cy + 16.0, 98.0, 20.0);
         self.fill_rr(pm, badge_r, 10.0, ar, ag, ab, 0.18 * alpha);
         self.draw_text(pm, sub, badge_r, pill, 10.8, FontRole::SemiBold, AlignX::Center, true, ar, ag, ab, 0.96 * alpha);
 
@@ -6373,7 +6390,7 @@ impl RenderAssets {
                 0.92 * alpha,
             );
 
-            let copy_r = DipRect::from_xywh(x0 + 298.0, y0 + 274.0, 78.0, 30.0);
+            let copy_r = DipRect::from_xywh(x0 + 280.0, y0 + 274.0, 96.0, 30.0);
             self.draw_surface_card(pm, copy_r, 11.0, frame.hover_target == Some(HitTarget::ShelfPreviewCopy(prev_idx)), true, false, alpha);
             self.draw_text(pm, s.shelf_copy_img, copy_r, pill, 11.2, FontRole::SemiBold, AlignX::Center, true, 16, 17, 21, 0.96 * alpha);
 
@@ -6590,11 +6607,13 @@ impl RenderAssets {
             self.draw_surface_card(pm, inp, 11.0, frame.hover_target == Some(HitTarget::NoteInputFocus), false, true, alpha);
         }
         let cursor = if frame.note_input_focused && (frame.now_ms / 500).is_multiple_of(2) { "|" } else { "" };
-        let draft_disp = format!("{}{}", frame.note_draft, cursor);
+        let draft_disp = if frame.note_draft.is_empty() && frame.note_input_focused {
+            format!("{}{}", cursor, s.notes_type_enter)
+        } else {
+            format!("{}{}", frame.note_draft, cursor)
+        };
         let disp_txt = if frame.note_draft.is_empty() && !frame.note_input_focused {
             s.notes_placeholder
-        } else if frame.note_draft.is_empty() && frame.note_input_focused {
-            if cursor.is_empty() { s.notes_type_enter } else { "|" }
         } else {
             &draft_disp
         };
@@ -6619,14 +6638,16 @@ impl RenderAssets {
         }
 
         self.fill_rr(pm, DipRect::from_xywh(x0 + 293.0, y0 + 54.0, 0.75, 250.0), 0.0, 255, 255, 255, 0.08 * alpha);
-        self.draw_text(pm, s.clip_title, DipRect::from_xywh(x0 + 300.0, y0 + 54.0, 160.0, 26.0), pill, 13.0, FontRole::SemiBold, AlignX::Leading, true, 242, 244, 248, 0.92 * alpha);
-        let c_clr = DipRect::from_xywh(x0 + 476.0, y0 + 54.0, 58.0, 26.0);
-        if frame.hover_target == Some(HitTarget::ClipClear) {
-            self.fill_rr(pm, c_clr, 9.0, 229, 72, 77, 0.22 * alpha);
-        } else {
-            self.draw_surface_card(pm, c_clr, 9.0, false, false, false, alpha);
+        self.draw_text(pm, s.clip_title, DipRect::from_xywh(x0 + 300.0, y0 + 54.0, 152.0, 26.0), pill, 13.0, FontRole::SemiBold, AlignX::Leading, true, 242, 244, 248, 0.92 * alpha);
+        if !frame.clips.is_empty() {
+            let c_clr = DipRect::from_xywh(x0 + 458.0, y0 + 54.0, 76.0, 26.0);
+            if frame.hover_target == Some(HitTarget::ClipClear) {
+                self.fill_rr(pm, c_clr, 9.0, 229, 72, 77, 0.22 * alpha);
+            } else {
+                self.draw_surface_card(pm, c_clr, 9.0, false, false, false, alpha);
+            }
+            self.draw_text(pm, s.clip_clear, c_clr, pill, 11.0, FontRole::Medium, AlignX::Center, true, 236, 238, 242, 0.92 * alpha);
         }
-        self.draw_text(pm, s.clip_clear, c_clr, pill, 11.0, FontRole::Medium, AlignX::Center, true, 236, 238, 242, 0.92 * alpha);
 
         if frame.clips.is_empty() {
             self.draw_text(pm, s.clip_empty, DipRect::from_xywh(x0 + 300.0, y0 + 168.0, 234.0, 24.0), pill, 11.5, FontRole::Regular, AlignX::Center, true, 164, 170, 181, 0.85 * alpha);

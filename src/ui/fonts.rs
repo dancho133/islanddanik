@@ -666,8 +666,8 @@ impl IDWriteTextRenderer_Impl for GlyphAlphaRenderer_Impl {
             let Ok(bounds) = analysis.GetAlphaTextureBounds(DWRITE_TEXTURE_ALIASED_1x1) else {
                 return Ok(());
             };
-            let bw = bounds.right - bounds.left;
-            let bh = bounds.bottom - bounds.top;
+            let bw = bounds.right.saturating_sub(bounds.left);
+            let bh = bounds.bottom.saturating_sub(bounds.top);
             if bw <= 0 || bh <= 0 {
                 return Ok(());
             }
@@ -786,6 +786,9 @@ impl FontSystem {
             return Some(existing.clone());
         }
         let fmt = self.create_format_for_preset(preset, (key.size_tenths as f32) * 0.1, role, align_x, center_y)?;
+        if self.format_cache.len() >= 128 {
+            self.format_cache.clear();
+        }
         self.format_cache.insert(key, fmt.clone());
         Some(fmt)
     }

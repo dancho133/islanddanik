@@ -776,7 +776,14 @@ fn run_loopback_worker(
                         SampleFormat::Pcm24Packed => 3,
                         SampleFormat::Float32 | SampleFormat::Pcm24In32 | SampleFormat::Pcm32 => 4,
                     };
-                    let total_bytes = (num_frames as usize) * (channels as usize) * bps;
+                    let Some(total_bytes) = (num_frames as usize)
+                        .checked_mul(channels as usize)
+                        .and_then(|n| n.checked_mul(bps))
+                        .filter(|&n| n <= isize::MAX as usize)
+                    else {
+                        let _ = unsafe { capture.ReleaseBuffer(num_frames) };
+                        break;
+                    };
                     let slice = unsafe { std::slice::from_raw_parts(data_ptr, total_bytes) };
                     decode_frames_to_mono(
                         slice,
