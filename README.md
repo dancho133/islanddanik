@@ -26,9 +26,9 @@
 <p align="center">
   <a href="https://github.com/dancho133/islanddanik/releases/latest"><strong>Download v2.4.0 (.exe / .msix)</strong></a>
   &nbsp;&bull;&nbsp;
-  <a href="https://light-island-win.vercel.app"><strong>Interactive Website</strong></a>
+  <a href="https://light-island.vercel.app"><strong>Interactive Website</strong></a>
   &nbsp;&bull;&nbsp;
-  <a href="https://light-island-win.vercel.app/privacy"><strong>Privacy Policy</strong></a>
+  <a href="https://light-island.vercel.app/privacy"><strong>Privacy Policy</strong></a>
   &nbsp;&bull;&nbsp;
   <a href="README.ru.md"><strong>Русская версия</strong></a>
   &nbsp;&bull;&nbsp;
@@ -116,7 +116,7 @@ scoop install light-island
 ```powershell
 winget install dancho133.LightIsland
 ```
-Or download portable `LightIsland.exe` (and CI-built `LightIsland-x64.msix`) directly from [GitHub Releases](https://github.com/dancho133/islanddanik/releases). Interactive browser demo &amp; Microsoft Store Privacy Policy live at [light-island-win.vercel.app](https://light-island-win.vercel.app) ([/privacy](https://light-island-win.vercel.app/privacy)).
+Or download portable `LightIsland.exe` (and CI-built `LightIsland-x64.msix`) directly from [GitHub Releases](https://github.com/dancho133/islanddanik/releases). Interactive browser demo &amp; Microsoft Store Privacy Policy live at [light-island-win.vercel.app](https://light-island.vercel.app) ([/privacy](https://light-island.vercel.app/privacy)).
 
 ---
 

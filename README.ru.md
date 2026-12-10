@@ -12,9 +12,9 @@
 <p align="center">
   <a href="https://github.com/dancho133/islanddanik/releases/latest"><strong>Скачать v2.4.0 (.exe / .msix)</strong></a>
   &nbsp;&bull;&nbsp;
-  <a href="https://light-island-win.vercel.app"><strong>Интерактивный сайт</strong></a>
+  <a href="https://light-island.vercel.app"><strong>Интерактивный сайт</strong></a>
   &nbsp;&bull;&nbsp;
-  <a href="https://light-island-win.vercel.app/privacy"><strong>Политика конфиденциальности</strong></a>
+  <a href="https://light-island.vercel.app/privacy"><strong>Политика конфиденциальности</strong></a>
   &nbsp;&bull;&nbsp;
   <a href="README.md"><strong>English README</strong></a>
 </p>

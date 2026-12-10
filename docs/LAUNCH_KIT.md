@@ -11,7 +11,7 @@
    ```
    *(Or replace `Name`/`Publisher` in `packaging/msix/AppxManifest.xml` for CI tags).*
 5. Upload `LightIsland-Store.msix` into your Store submission:
-   - **Privacy Policy URL:** `https://light-island-win.vercel.app/privacy`
+   - **Privacy Policy URL:** `https://light-island.vercel.app/privacy`
    - **`runFullTrust` Restricted Capability Declaration:**
      > *Light Island renders a top-edge global overlay window (`UpdateLayeredWindow` with `WS_EX_NOACTIVATE`), reads local active media sessions via Windows SMTC, enumerates local Bluetooth LE battery state, captures user-requested desktop screenshots (`Ctrl+Alt+X`), and integrates Windows `StartupTask` (`LightIslandStartup`) for optional launch at sign-in.*
    - **Age Rating:** IARC 3+ (Utility, zero UGC/ads/telemetry).
@@ -40,7 +40,7 @@ Most desktop notch/island overlays wrap Electron or WebView2 and idle at 150–3
 - **Verified Wireless Devices:** Queries real Bluetooth connection state (`fConnected`) + PKEY battery timestamps so offline paired gear doesn't clutter your tray.
 - **Bilingual EN / RU UI**, zero telemetry, zero background updater.
 
-Try live demo without installing: `https://light-island-win.vercel.app`  
+Try live demo without installing: `https://light-island.vercel.app`  
 Repo & binary (`v2.4.0`): `https://github.com/dancho133/islanddanik`  
 Install via Scoop: `scoop bucket add light-island https://github.com/dancho133/islanddanik; scoop install light-island`
 
