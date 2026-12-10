@@ -5,7 +5,10 @@ use crate::config::{
 use crate::i18n::tr;
 use crate::logging::log_line;
 use crate::platform::apps::launch_quick_app;
-use crate::platform::autostart::{is_autostart_enabled, set_autostart_enabled};
+use crate::platform::autostart::{
+    AutostartDenyReason, AutostartOpResult, has_msix_package_identity, is_autostart_enabled,
+    request_autostart_toggle, request_initial_autostart_refresh, take_pending_autostart_result,
+};
 use crate::platform::gamemode::{ForegroundHook, is_fullscreen_active};
 use crate::platform::monitors::{
     MonitorInfo, compute_dip_grab_anchor, enable_per_monitor_dpi_v2, enumerate_monitors,
@@ -15,14 +18,14 @@ use crate::platform::monitors::{
 use crate::platform::screenshot::{begin_area_screenshot, take_last_screenshot_result};
 use crate::platform::tray::{
     CMD_EXIT, CMD_MONITOR_BASE, CMD_RESET_POS, CMD_SCREENSHOT, CMD_TOGGLE_AUTOSTART,
-    CMD_TOGGLE_CLOCK, CMD_TOGGLE_EXPAND, CMD_TOGGLE_GAMEMODE, CMD_TOGGLE_HIDE,
-    CMD_TOGGLE_LANGUAGE, CMD_TOGGLE_LOCK, CMD_TOGGLE_SNOWFALL, TrayIcon, build_tray_tooltip,
-    load_app_icon, show_context_menu,
+    CMD_TOGGLE_CLOCK, CMD_TOGGLE_CLOCK_CYCLE, CMD_TOGGLE_EXPAND, CMD_TOGGLE_GAMEMODE,
+    CMD_TOGGLE_HIDE, CMD_TOGGLE_LANGUAGE, CMD_TOGGLE_LOCK, CMD_TOGGLE_SNOWFALL, TrayIcon,
+    build_tray_tooltip, load_app_icon, show_context_menu,
 };
 use crate::platform::{
-    SENSOR_AUDIO, SENSOR_BATTERY, SENSOR_GAMEMODE, SENSOR_MEDIA, SENSOR_NOTIFICATION,
-    SENSOR_SHELF, WM_APP_SCREENSHOT_DONE, WM_APP_SENSOR, WM_APP_SHELF_DRAG_OVER,
-    WM_APP_SHELF_DROP, WM_APP_TRAY,
+    SENSOR_AUDIO, SENSOR_AUTOSTART, SENSOR_BATTERY, SENSOR_GAMEMODE, SENSOR_MEDIA,
+    SENSOR_NOTIFICATION, SENSOR_SHELF, WM_APP_SCREENSHOT_DONE, WM_APP_SENSOR,
+    WM_APP_SHELF_DRAG_OVER, WM_APP_SHELF_DROP, WM_APP_TRAY,
 };
 use crate::sensors::audio::{AppAudioSession, AudioMonitor, EQ_BANDS};
 use crate::sensors::battery::BatteryMonitor;
@@ -43,8 +46,8 @@ use crate::services::shelf::{
 };
 use crate::services::timer::{FocusPhase, FocusTimer, TimerMode};
 use crate::ui::renderer::{
-    HOST_H_DIP, HOST_W_DIP, HitTarget, PillLayout, RenderFrameData, Renderer, SEEK_W_DIP,
-    SEEK_X_DIP, compute_docked_layout, compute_target_rect, filter_notes_for_date, hit_test,
+    HOST_H_DIP, HOST_W_DIP, HitTarget, PillLayout, RenderFrameData, Renderer,
+    compute_docked_layout, compute_target_rect, filter_notes_for_date, hit_test, seek_track_rect,
     volume_track_rect,
 };
 use std::cell::RefCell;
@@ -289,10 +292,10 @@ pub fn volume_scalar_from_hit(
     visual: IslandVisualState,
     layout: &PillLayout,
     mixer_open: bool,
-    vol_expand_t: f32,
+    media_cover_zoom: bool,
 ) -> Option<f32> {
     let pill = layout.rects.first()?;
-    let track = volume_track_rect(*pill, visual, mixer_open, vol_expand_t)?;
+    let track = volume_track_rect(*pill, visual, mixer_open, media_cover_zoom)?;
     Some(((x_dip - track.left) / track.width().max(1.0)).clamp(0.0, 1.0))
 }
 
@@ -354,9 +357,11 @@ struct MenuSnapshot {
     user_hidden: bool,
     expanded: bool,
     idle_show_clock: bool,
+    compact_clock_cycle: bool,
     drag_locked: bool,
     auto_hide_fullscreen: bool,
     snowfall_enabled: bool,
+    autostart_enabled: bool,
     language: UiLanguage,
     monitors: Vec<MonitorInfo>,
     active_device: String,
@@ -419,6 +424,7 @@ struct AppController {
     latest_notif: Option<ToastNotification>,
     cached_app_sessions: Vec<AppAudioSession>,
     mixer_open: bool,
+    media_cover_zoom: bool,
     autostart_enabled: bool,
     tray: TrayIcon,
     _fg_hook: ForegroundHook,
@@ -496,7 +502,10 @@ impl AppController {
     }
 
     fn collapse_island(&mut self) {
-        self.shelf_preview_idx = None;
+        if !self.arbiter.pinned {
+            self.shelf_preview_idx = None;
+            self.media_cover_zoom = false;
+        }
         self.arbiter.collapse();
     }
 
@@ -616,6 +625,7 @@ impl AppController {
     fn trigger_screenshot(&mut self) {
         self.blur_note_input(false);
         self.arbiter.pinned = false;
+        self.media_cover_zoom = false;
         self.arbiter.collapse();
         self.hidden_for_screenshot = true;
         if self.window_shown {
@@ -786,6 +796,10 @@ impl AppController {
             && (self.cfg.idle_show_seconds || self.focus.phase == FocusPhase::Running)
         {
             min_wait_ms = Some(min_wait_ms.map_or(500, |m| m.min(500)));
+        }
+        let (_, _, snap) = self.activity_snapshot();
+        if let Some(cycle_rem) = self.arbiter.next_media_cycle_transition_in_ms(now_ms, &snap) {
+            min_wait_ms = Some(min_wait_ms.map_or(cycle_rem, |m| m.min(cycle_rem)));
         }
         min_wait_ms.map(|ms| -(ms.clamp(2, 5_000) as i64 * 10_000))
     }
@@ -963,6 +977,9 @@ impl AppController {
                 post_r,
             );
             self.dirty = true;
+        }
+        if !self.arbiter.is_media_visible(&snap) {
+            self.media_cover_zoom = false;
         }
         let shape_changed = (self.arbiter.expand_spring.value - pre_expand).abs() > 1e-4
             || (self.arbiter.split_spring.value - pre_split).abs() > 1e-4
@@ -1153,6 +1170,7 @@ impl AppController {
             snap_preview: self.drag_snap_preview,
             idle_show_clock: self.cfg.idle_show_clock,
             idle_show_seconds: self.cfg.idle_show_seconds,
+            compact_clock_cycle: self.cfg.compact_clock_cycle,
             auto_hide_fullscreen: self.cfg.auto_hide_fullscreen,
             autostart_enabled: self.autostart_enabled,
             monitor_label: &self.active_monitor.device_name,
@@ -1174,6 +1192,7 @@ impl AppController {
             audio: &audio_snap,
             app_sessions: &self.cached_app_sessions,
             mixer_open: self.mixer_open,
+            media_cover_zoom: self.media_cover_zoom,
             batteries: &batteries,
             focus: &self.focus,
             shelf: self.shelf.items(),
@@ -1207,7 +1226,8 @@ impl AppController {
         let Some(pill) = layout.rects.first() else {
             return;
         };
-        let frac = ((x_dip - (pill.left + SEEK_X_DIP)) / SEEK_W_DIP).clamp(0.0, 1.0);
+        let seek = seek_track_rect(*pill, self.media_cover_zoom);
+        let frac = ((x_dip - seek.left) / seek.width().max(1.0)).clamp(0.0, 1.0);
         let media = self.media.snapshot();
         if !media.is_live && media.duration_secs > 0 {
             let secs = ((media.duration_secs as f32) * frac).round() as u64;
@@ -1221,7 +1241,7 @@ impl AppController {
             visual,
             layout,
             self.mixer_open,
-            self.arbiter.vol_expand_spring.value,
+            self.media_cover_zoom,
         ) {
             self.audio.set_volume_scalar(scalar);
         }
@@ -1327,6 +1347,9 @@ impl AppController {
             HitTarget::Tab(tab) => {
                 self.arbiter.active_tab = tab;
                 self.mixer_open = false;
+                if tab != IslandTab::NowPlaying {
+                    self.media_cover_zoom = false;
+                }
                 if tab != IslandTab::Shelf {
                     self.shelf_preview_idx = None;
                 } else {
@@ -1371,6 +1394,7 @@ impl AppController {
                 let key = self.media.snapshot().cover_key;
                 self.arbiter.dismiss_media(&key);
                 self.arbiter.pinned = false;
+                self.media_cover_zoom = false;
                 self.collapse_island();
                 self.show_toast(tr(self.cfg.language).toast_media_dismissed, now_ms);
             }
@@ -1379,9 +1403,16 @@ impl AppController {
             HitTarget::PlayPause => self.media.send(MediaCommand::TogglePlayPause),
             HitTarget::NextTrack => self.media.send(MediaCommand::Next),
             HitTarget::SeekBar => self.apply_seek_at(x_dip, layout, now_ms),
+            HitTarget::ToggleCoverArtView => {
+                self.media_cover_zoom = !self.media_cover_zoom;
+                if self.media_cover_zoom {
+                    self.mixer_open = false;
+                }
+            }
             HitTarget::ToggleMixer => {
                 self.mixer_open = !self.mixer_open;
                 if self.mixer_open {
+                    self.media_cover_zoom = false;
                     self.audio.refresh_sessions();
                     self.cached_app_sessions = self.audio.sessions_snapshot();
                 }
@@ -1530,7 +1561,14 @@ impl AppController {
             }
             HitTarget::ToggleIdleClock => {
                 self.cfg.idle_show_clock = !self.cfg.idle_show_clock;
+                self.arbiter.idle_show_clock = self.cfg.idle_show_clock;
+                if self.cfg.idle_show_clock {
+                    self.arbiter.reset_media_cycle(now_ms);
+                }
                 self.save_cfg();
+            }
+            HitTarget::ToggleCompactClockCycle => {
+                self.toggle_compact_clock_cycle(now_ms);
             }
             HitTarget::ToggleIdleSeconds => {
                 self.cfg.idle_show_seconds = !self.cfg.idle_show_seconds;
@@ -1542,11 +1580,7 @@ impl AppController {
                 self.save_cfg();
             }
             HitTarget::ToggleAutostart => {
-                let next = !is_autostart_enabled();
-                if let Err(err) = set_autostart_enabled(next) {
-                    log_line("WARN", &err);
-                }
-                self.autostart_enabled = is_autostart_enabled();
+                self.toggle_autostart(now_ms);
             }
             HitTarget::ToggleEqColor => {
                 self.cfg.eq_color_mode = match self.cfg.eq_color_mode {
@@ -1670,6 +1704,54 @@ impl AppController {
         self.dirty = true;
     }
 
+    fn toggle_compact_clock_cycle(&mut self, now_ms: u64) {
+        self.cfg.compact_clock_cycle = !self.cfg.compact_clock_cycle;
+        self.arbiter.compact_clock_cycle = self.cfg.compact_clock_cycle;
+        if self.cfg.compact_clock_cycle {
+            self.arbiter.reset_media_cycle(now_ms);
+        }
+        self.save_cfg();
+        let s = tr(self.cfg.language);
+        let msg = if self.cfg.compact_clock_cycle && !self.cfg.idle_show_clock {
+            s.toast_clock_cycle_need_idle
+        } else if self.cfg.compact_clock_cycle {
+            s.toast_clock_cycle_on
+        } else {
+            s.toast_clock_cycle_off
+        };
+        self.show_toast(msg, now_ms);
+    }
+
+    fn toggle_autostart(&mut self, now_ms: u64) {
+        let next = !self.autostart_enabled;
+        if let Some(res) = request_autostart_toggle(self.hwnd.0 as isize, next) {
+            self.apply_autostart_result(res, now_ms);
+        }
+    }
+
+    fn apply_autostart_result(&mut self, res: AutostartOpResult, now_ms: u64) {
+        match res {
+            AutostartOpResult::Ready(enabled) => {
+                self.autostart_enabled = enabled;
+            }
+            AutostartOpResult::Denied(reason) => {
+                self.autostart_enabled = false;
+                let s = tr(self.cfg.language);
+                match reason {
+                    AutostartDenyReason::DisabledByUser => {
+                        self.show_toast(s.toast_autostart_disabled_by_user, now_ms);
+                    }
+                    AutostartDenyReason::DisabledByPolicy => {
+                        self.show_toast(s.toast_autostart_disabled_by_policy, now_ms);
+                    }
+                    AutostartDenyReason::Failed(err) => {
+                        log_line("WARN", &err);
+                    }
+                }
+            }
+        }
+    }
+
     fn toggle_language(&mut self, now_ms: u64) {
         self.cfg.language = self.cfg.language.toggle();
         let (cur_yr, cur_mo, cur_day, _, _, _) = local_clock_hms();
@@ -1695,9 +1777,11 @@ impl AppController {
             user_hidden: self.arbiter.user_hidden,
             expanded: self.arbiter.expanded,
             idle_show_clock: self.cfg.idle_show_clock,
+            compact_clock_cycle: self.cfg.compact_clock_cycle,
             drag_locked: self.cfg.drag_locked,
             auto_hide_fullscreen: self.cfg.auto_hide_fullscreen,
             snowfall_enabled: self.cfg.snowfall_enabled,
+            autostart_enabled: self.autostart_enabled,
             language: self.cfg.language,
             monitors: self.monitors.clone(),
             active_device: self.active_monitor.device_name.clone(),
@@ -1716,6 +1800,7 @@ impl AppController {
             self.arbiter.toggle_expanded();
             if !self.arbiter.expanded {
                 self.shelf_preview_idx = None;
+                self.media_cover_zoom = false;
             } else if self.arbiter.active_tab == IslandTab::Devices {
                 self.battery.trigger_refresh();
             }
@@ -1723,7 +1808,13 @@ impl AppController {
             self.trigger_screenshot();
         } else if cmd == CMD_TOGGLE_CLOCK {
             self.cfg.idle_show_clock = !self.cfg.idle_show_clock;
+            self.arbiter.idle_show_clock = self.cfg.idle_show_clock;
+            if self.cfg.idle_show_clock {
+                self.arbiter.reset_media_cycle(now_ms);
+            }
             self.save_cfg();
+        } else if cmd == CMD_TOGGLE_CLOCK_CYCLE {
+            self.toggle_compact_clock_cycle(now_ms);
         } else if cmd == CMD_TOGGLE_LOCK {
             self.cfg.drag_locked = !self.cfg.drag_locked;
             self.save_cfg();
@@ -1739,11 +1830,7 @@ impl AppController {
         } else if cmd == CMD_TOGGLE_LANGUAGE {
             self.toggle_language(now_ms);
         } else if cmd == CMD_TOGGLE_AUTOSTART {
-            let next = !is_autostart_enabled();
-            if let Err(err) = set_autostart_enabled(next) {
-                log_line("WARN", &err);
-            }
-            self.autostart_enabled = is_autostart_enabled();
+            self.toggle_autostart(now_ms);
         } else if cmd == CMD_EXIT {
             unsafe {
                 PostQuitMessage(0);
@@ -1912,6 +1999,11 @@ impl AppController {
                             self.shelf.apply_thumb(&path, mtime, thumb);
                         }
                     }
+                    SENSOR_AUTOSTART => {
+                        if let Some(res) = take_pending_autostart_result() {
+                            self.apply_autostart_result(res, now_ms);
+                        }
+                    }
                     SENSOR_MEDIA | SENSOR_BATTERY => {}
                     _ => {}
                 }
@@ -2077,8 +2169,8 @@ impl AppController {
                     self.visible_note_ids().len(),
                     self.clipboard.entries().len(),
                     self.mixer_open,
+                    self.media_cover_zoom,
                     self.cached_app_sessions.len(),
-                    self.arbiter.vol_expand_spring.value,
                     self.note_input_focused,
                     self.home_calendar_open,
                     self.selected_date.is_some(),
@@ -2170,8 +2262,8 @@ impl AppController {
                     self.visible_note_ids().len(),
                     self.clipboard.entries().len(),
                     self.mixer_open,
+                    self.media_cover_zoom,
                     self.cached_app_sessions.len(),
-                    self.arbiter.vol_expand_spring.value,
                     self.note_input_focused,
                     self.home_calendar_open,
                     self.selected_date.is_some(),
@@ -2193,13 +2285,14 @@ impl AppController {
             WM_MOUSELEAVE => {
                 self.hover_tracking = false;
                 self.hover_target = None;
+                let now_ms = self.clock.now_ms();
                 let captured = self.drag_seek
                     || self.drag_volume
                     || self.drag_app_vol_idx.is_some()
                     || self.pill_drag.is_some()
                     || self.pressed_shelf_drag.is_some();
                 if !captured {
-                    self.arbiter.on_pointer_leave();
+                    self.arbiter.on_pointer_leave(now_ms);
                 }
                 self.dirty = true;
                 self.on_frame_tick();
@@ -2222,8 +2315,8 @@ impl AppController {
                     self.visible_note_ids().len(),
                     self.clipboard.entries().len(),
                     self.mixer_open,
+                    self.media_cover_zoom,
                     self.cached_app_sessions.len(),
-                    self.arbiter.vol_expand_spring.value,
                     self.note_input_focused,
                     self.home_calendar_open,
                     self.selected_date.is_some(),
@@ -2234,6 +2327,7 @@ impl AppController {
                 {
                     if now_ms.saturating_sub(self.last_collapsed_click_expand_ms) <= 650 {
                         self.arbiter.pinned = false;
+                        self.media_cover_zoom = false;
                         self.arbiter.collapse();
                     }
                     self.reset_position_to_top_center(now_ms);
@@ -2258,8 +2352,8 @@ impl AppController {
                     self.visible_note_ids().len(),
                     self.clipboard.entries().len(),
                     self.mixer_open,
+                    self.media_cover_zoom,
                     self.cached_app_sessions.len(),
-                    self.arbiter.vol_expand_spring.value,
                     self.note_input_focused,
                     self.home_calendar_open,
                     self.selected_date.is_some(),
@@ -2342,15 +2436,15 @@ impl AppController {
                 self.drag_seek = false;
                 self.drag_volume = false;
                 self.drag_app_vol_idx = None;
+                let now_ms = self.clock.now_ms();
                 if was_captured {
                     unsafe {
                         let _ = ReleaseCapture();
                     }
                     if !self.hover_tracking {
-                        self.arbiter.on_pointer_leave();
+                        self.arbiter.on_pointer_leave(now_ms);
                     }
                 }
-                let now_ms = self.clock.now_ms();
                 if self.pill_drag.is_some() {
                     self.finish_pill_drag(now_ms);
                     self.on_frame_tick();
@@ -2480,10 +2574,11 @@ unsafe extern "system" fn wnd_proc(
                 snap.user_hidden,
                 snap.expanded,
                 snap.idle_show_clock,
+                snap.compact_clock_cycle,
                 snap.drag_locked,
                 snap.auto_hide_fullscreen,
                 snap.snowfall_enabled,
-                is_autostart_enabled(),
+                snap.autostart_enabled,
                 snap.language,
                 &snap.monitors,
                 &snap.active_device,
@@ -2638,6 +2733,8 @@ pub fn run_overlay_app() -> Result<(), String> {
 
         let hwnd_raw = hwnd.0 as isize;
         let mut arbiter = Arbiter::new(cfg.user_hidden);
+        arbiter.idle_show_clock = cfg.idle_show_clock;
+        arbiter.compact_clock_cycle = cfg.compact_clock_cycle;
         arbiter.sync_screen_target(bounds[0] as f32, bounds[1] as f32, false);
         let focus = FocusTimer::new(cfg.focus_minutes);
         let shelf = FileShelf::from_config_paths_migrated(&cfg.shelf_paths, prev_cfg_ver < 6);
@@ -2693,7 +2790,8 @@ pub fn run_overlay_app() -> Result<(), String> {
             latest_notif: None,
             cached_app_sessions: Vec::new(),
             mixer_open: false,
-            autostart_enabled: is_autostart_enabled(),
+            media_cover_zoom: false,
+            autostart_enabled: !has_msix_package_identity() && is_autostart_enabled(),
             tray,
             _fg_hook: fg_hook,
             renderer,
@@ -2734,6 +2832,7 @@ pub fn run_overlay_app() -> Result<(), String> {
 
         let app_ptr = Box::into_raw(app_cell);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, app_ptr as isize);
+        request_initial_autostart_refresh(hwnd_raw);
 
         {
             let mut app = (*app_ptr).borrow_mut();
@@ -2898,7 +2997,7 @@ mod tests {
     use super::*;
     use crate::services::arbiter::IslandVisualState;
     use crate::ui::renderer::{
-        EXPANDED_RIGHT_EDGE_DIP, HOST_W_DIP, VOL_CAPSULE_MAX_W_DIP, compute_pill_layout,
+        EXPANDED_R_DIP, HOST_H_DIP, HOST_W_DIP, compute_pill_layout, compute_target_rect,
     };
 
     #[test]
@@ -2918,7 +3017,7 @@ mod tests {
     }
 
     #[test]
-    fn volume_slider_mapping_handles_both_hud_and_expanded_capsule() {
+    fn volume_slider_mapping_handles_hud_expanded_deck_and_cover_zoom() {
         let hud_layout = compute_pill_layout(IslandVisualState::VolumeHud, 0.0, 0.0, HOST_W_DIP);
         let p = hud_layout.rects[0];
         let v_mid = volume_scalar_from_hit(
@@ -2926,23 +3025,46 @@ mod tests {
             IslandVisualState::VolumeHud,
             &hud_layout,
             false,
-            0.0,
+            false,
         )
         .unwrap();
         assert!((v_mid - 0.5).abs() < 0.02);
 
-        let exp_layout = compute_pill_layout(IslandVisualState::Expanded, 1.0, 0.0, HOST_W_DIP);
-        let ep = exp_layout.rects[0];
-        let cap_x = ep.left + EXPANDED_RIGHT_EDGE_DIP - VOL_CAPSULE_MAX_W_DIP;
-        let v_exp = volume_scalar_from_hit(
-            cap_x + 38.0 + (VOL_CAPSULE_MAX_W_DIP - 50.0),
+        let (pill, _) = compute_target_rect(
+            IslandVisualState::Expanded,
+            DockPosition::TopCenter,
+            HOST_W_DIP,
+            HOST_H_DIP,
+        );
+        let exp_layout = PillLayout { rects: vec![pill], radius_dip: EXPANDED_R_DIP };
+        let v_deck_max = volume_scalar_from_hit(
+            pill.left + 78.0 + 390.0,
             IslandVisualState::Expanded,
             &exp_layout,
             false,
-            1.0,
+            false,
         )
         .unwrap();
-        assert!((v_exp - 1.0).abs() < 0.01);
+        assert!((v_deck_max - 1.0).abs() < 0.01);
+
+        let v_cz_zero = volume_scalar_from_hit(
+            pill.left + 316.0,
+            IslandVisualState::Expanded,
+            &exp_layout,
+            false,
+            true,
+        )
+        .unwrap();
+        assert!(v_cz_zero.abs() < 0.01);
+        let v_cz_mid = volume_scalar_from_hit(
+            pill.left + 316.0 + 83.0,
+            IslandVisualState::Expanded,
+            &exp_layout,
+            false,
+            true,
+        )
+        .unwrap();
+        assert!((v_cz_mid - 0.5).abs() < 0.01);
     }
 
     #[test]

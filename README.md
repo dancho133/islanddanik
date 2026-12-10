@@ -6,12 +6,12 @@
 
 <p align="center">
   Featherweight pure-Rust <strong>Dynamic Island &amp; productivity overlay</strong> for Windows 11.<br/>
-  <strong>1.7 MB</strong> single <code>.exe</code> &bull; <strong>~6.4 MB</strong> private RAM &bull; <strong>144 / 240 / 360 Hz</strong> QPC pacing &bull; <strong>Zero</strong> third-party DLLs.
+  <strong>&le; 2.2 MB</strong> single <code>.exe</code> &bull; <strong>&lt; 10 MB</strong> private RAM &bull; <strong>144 / 240 / 360 Hz</strong> QPC pacing &bull; <strong>Zero</strong> third-party DLLs.
 </p>
 
 <p align="center">
-  <a href="https://github.com/dancho133/islanddanik/releases/tag/v2.3.0">
-    <img src="https://img.shields.io/badge/Release-v2.3.0-F4F6FA?style=for-the-badge&labelColor=16181E" alt="Release v2.3.0" />
+  <a href="https://github.com/dancho133/islanddanik/releases/tag/v2.4.0">
+    <img src="https://img.shields.io/badge/Release-v2.4.0-F4F6FA?style=for-the-badge&labelColor=16181E" alt="Release v2.4.0" />
   </a>
   <a href="https://github.com/dancho133/islanddanik/actions/workflows/release.yml">
     <img src="https://img.shields.io/github/actions/workflow/status/dancho133/islanddanik/release.yml?branch=main&style=for-the-badge&label=CI%20Build&labelColor=16181E&color=D2D6DF" alt="GitHub Actions CI" />
@@ -24,15 +24,17 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/dancho133/islanddanik/releases/tag/v2.3.0"><strong>Download LightIsland.exe (v2.3.0)</strong></a>
+  <a href="https://github.com/dancho133/islanddanik/releases/latest"><strong>Download v2.4.0 (.exe / .msix)</strong></a>
   &nbsp;&bull;&nbsp;
-  <a href="https://light-island.vercel.app"><strong>Interactive Website</strong></a>
+  <a href="https://light-island-win.vercel.app"><strong>Interactive Website</strong></a>
   &nbsp;&bull;&nbsp;
-  <a href="#preview-gallery"><strong>Rendered Gallery</strong></a>
+  <a href="https://light-island-win.vercel.app/privacy"><strong>Privacy Policy</strong></a>
   &nbsp;&bull;&nbsp;
-  <a href="#shortcuts--data-paths"><strong>Hotkeys</strong></a>
+  <a href="README.ru.md"><strong>Русская версия</strong></a>
   &nbsp;&bull;&nbsp;
-  <a href="#build--test"><strong>Build from Source</strong></a>
+  <a href="#preview-gallery"><strong>Gallery</strong></a>
+  &nbsp;&bull;&nbsp;
+  <a href="#install"><strong>Install (Scoop / WinGet / MSIX)</strong></a>
 </p>
 
 <br/>
@@ -91,14 +93,30 @@ By rasterizing antialiased SDF geometry directly into a pre-allocated 32-bpp pre
 
 ---
 
-## Highlights (v2.3.0)
+## Highlights (v2.4.0)
 
+* **Collapsed Track &harr; Clock Alternation:** Automatically alternates between the active song title (`7.5s`) and minimal optical clock (`2.5s`) in the collapsed pill while playback is running (freezing cleanly while hovered so buttons never shift under the pointer), configurable via **"Clock w/ Track"** in Settings and tray menu.
+* **Balanced Two-Row Player &amp; Spotify-Style Artwork Showcase:** Expanded `NowPlaying` fills bottom workspace cleanly with larger `Devices` / `Mixer` / `Transport` controls and a full-width persistent Master Volume bar (`Mute + slider track + %`). Clicking the `76×76` album cover opens an interactive **`232×232` Spotify Cover View** with subtle clipped cover-palette ambient lighting (`<= 320 px` active cover decoding).
+* **Microsoft Store MSIX &amp; Native `StartupTask` Compatibility:** Uses runtime `GetCurrentPackageFullName` dispatch so MSIX Store installs manage Windows `StartupTask` (`LightIslandStartup`) cleanly via non-blocking MTA WinRT calls while portable / Scoop / WinGet builds use `HKCU\...\Run`.
 * **Native 144 / 240 / 360 Hz Frame Pacing &amp; Zero-Shake Cross-Monitor Drag:** Non-starving QPC deadline scheduler synchronized to live refresh rate (`DwmGetCompositionTimingInfo` + `EnumDisplaySettingsW`), critically damped screen-space springs (`Arbiter::screen_x`, `Arbiter::screen_y`), DIP grab-anchor preservation across mixed-DPI monitors, and pure position commits via `UpdateLayeredWindow`.
-* **Monochrome Smoked-Graphite Palette:** Layered Bayer-dithered graphite chassis (`#1E2025 -> #131418` at uniform ~94.5% alpha `241`), asymmetric top silver specular bevel, double silver-white snap reticle (`44 DIP` edge snap), and WCAG AA `>= 4.5:1` typography contrast.
-* **Optical Typography &amp; Clean Truncation (`FontPreset`):** Defaults to `Segoe UI Variable` with display optical sizing, `-0.025em` tracking, tabular numerals, and native DirectWrite `DrawInlineObject` `...` truncation (no mid-string clipping), plus `Inter` (Latin+Cyrillic) and `Cascadia Mono` presets.
-* **Home Hub, Calendar &amp; Inline To-Do (`552×328 DIP`):** Clean `16:41` Idle pill (optional `:ss`), clickable `"Monday, November 30"` header with Monday-first 7-day strip and expandable `7×6` Month Calendar (`<`, `Today`, `>`), interactive To-Do checklist (`NotesStore` persisted atomically in `%LOCALAPPDATA%\LightIsland\notes.json`), compact Now Playing preview card, and monochrome `2×4` Quick Launch keycaps (`Everything`, `Google`, `Gemini`, `ChatGPT`, `ZapFast` WhatsApp vector, `Spotifast` Spotify vector, `Task Mgr`, `Capture`).
-* **Media, WASAPI Equalizer &amp; Audio Mixer:** Event-driven WinRT `GlobalSystemMediaTransportControls` (`SMTC`) prioritized across desktop media players &amp; browsers, lazy `WIC` LRU album-art cache, interactive seek bar, and real-time `WASAPI Loopback` 6-band equalizer supporting `Silver` (default), `Adaptive` cover-art gradient, and `Rgb` modes alongside per-app volume sliders and mouse-wheel `VolumeHud`.
-* **Live Connected Bluetooth &amp; White Battery Rings, Focus Chronograph, Visual File Shelf v2 &amp; EN/RU Localization:** Filters paired devices down to actively connected hardware via `BluetoothFindFirstDevice` + `DEVPKEY_Device_IsConnected` with newest-`FILETIME` battery level selection and pure white monochrome rings; upgraded File Shelf with newest-first recency timestamps, `2×2` WIC image preview cards, inline Lightbox, and OLE `DoDragDrop`; sculpted 3D snow drifts with 6-branch dendritic snowflakes (`2.80 ms` warm render); `Timer` / `Stopwatch` Focus tab with `Split` dual-pill mode (`12 DIP` gap); live `EN / RU` switcher in Settings and tray menu; filtered `WM_CLIPBOARDUPDATE` history; Windows toast listener (`wpndatabase.db-wal`); drag-to-capture region screenshots (`Ctrl + Alt + X`); autostart (`HKCU\...\Run\LightIsland`); and fullscreen game auto-hide (`QUNS_RUNNING_D3D_FULL_SCREEN`).
+* **Monochrome Obsidian / Snowfall / Interactive Showcase Themes:** Clean Pure Obsidian (`blue_px == 0` default), frosted glass cards, WCAG AA `>= 4.5:1` typography across 7 embedded SIL OFL fonts (`Inter`, `Onest`, `Manrope`, `Golos Text`, `Geologica`, `Rubik`, `JetBrains Mono`), and 3D sculpted snowfall.
+* **Verified Bluetooth &amp; Visual File Shelf v2:** Strict `BluetoothFindFirstDevice` (`fConnected`) + PKEY newest `FILETIME` battery detection, pure white battery rings, `2×2` visual File Shelf with relative timestamps (`just now`, `2m ago`), full Lightbox, and OLE drag-out.
+
+---
+
+## Install
+
+### Scoop (Recommended — Instant Community Updates)
+```powershell
+scoop bucket add light-island https://github.com/dancho133/islanddanik
+scoop install light-island
+```
+
+### WinGet &amp; GitHub Release (`LightIsland.exe` / `LightIsland-x64.msix`)
+```powershell
+winget install dancho133.LightIsland
+```
+Or download portable `LightIsland.exe` (and CI-built `LightIsland-x64.msix`) directly from [GitHub Releases](https://github.com/dancho133/islanddanik/releases). Interactive browser demo &amp; Microsoft Store Privacy Policy live at [light-island-win.vercel.app](https://light-island-win.vercel.app) ([/privacy](https://light-island-win.vercel.app/privacy)).
 
 ---
 
@@ -155,4 +173,4 @@ Output binary: `target/release/LightIsland.exe`
 ## License &amp; Credits
 
 * Source code: [MIT License](LICENSE)
-* Bundled fallback typography: `Inter` (`Regular`, `Medium`, `SemiBold` Latin+Cyrillic subsets) under [SIL Open Font License 1.1](assets/fonts/OFL-Inter.txt)
+* Embedded open fonts (`Inter`, `Onest`, `Manrope`, `Golos Text`, `Geologica`, `Rubik`, `JetBrains Mono`) under **SIL Open Font License 1.1** — see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

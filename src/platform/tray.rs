@@ -26,6 +26,7 @@ pub const CMD_RESET_POS: u32 = 1008;
 pub const CMD_TOGGLE_GAMEMODE: u32 = 1009;
 pub const CMD_TOGGLE_SNOWFALL: u32 = 1010;
 pub const CMD_TOGGLE_LANGUAGE: u32 = 1011;
+pub const CMD_TOGGLE_CLOCK_CYCLE: u32 = 1012;
 pub const CMD_MONITOR_BASE: u32 = 1100;
 
 pub fn build_tray_tooltip(user_hidden: bool, monitor: Option<&MonitorInfo>, lang: UiLanguage) -> String {
@@ -122,6 +123,7 @@ pub fn show_context_menu(
     user_hidden: bool,
     expanded: bool,
     idle_show_clock: bool,
+    compact_clock_cycle: bool,
     drag_locked: bool,
     auto_hide_fullscreen: bool,
     snowfall_enabled: bool,
@@ -140,6 +142,7 @@ pub fn show_context_menu(
         let exp_lbl = HSTRING::from(if expanded { s.tray_collapse } else { s.tray_expand });
         let shot_lbl = HSTRING::from(s.tray_screenshot);
         let clock_lbl = HSTRING::from(s.tray_idle_clock);
+        let cycle_lbl = HSTRING::from(s.tray_clock_cycle);
         let lock_lbl = HSTRING::from(s.tray_lock_pos);
         let reset_lbl = HSTRING::from(s.tray_reset_pos);
         let game_lbl = HSTRING::from(s.tray_fullscreen);
@@ -157,6 +160,12 @@ pub fn show_context_menu(
             MF_STRING | if idle_show_clock { MF_CHECKED } else { MF_UNCHECKED },
             CMD_TOGGLE_CLOCK as usize,
             &clock_lbl,
+        );
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING | if compact_clock_cycle { MF_CHECKED } else { MF_UNCHECKED },
+            CMD_TOGGLE_CLOCK_CYCLE as usize,
+            &cycle_lbl,
         );
         let _ = AppendMenuW(
             menu,

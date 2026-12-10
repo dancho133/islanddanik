@@ -55,11 +55,21 @@ jobs:
             & $dumpbin.FullName /DEPENDENTS $exe.FullName
           }
 
-      - name: Upload release binary artifact
+      - name: Build MSIX package artifact
+        shell: pwsh
+        run: |
+          $ver = if ((Get-Content Cargo.toml -Raw) -match 'version = "([^"]+)"') { "$($Matches[1]).0" } else { "2.4.0.0" }
+          .\scripts\build_msix.ps1 -ExePath "target\release\LightIsland.exe" -OutMsix "target\LightIsland-x64.msix" -Version $ver
+          Get-FileHash "target\release\LightIsland.exe" -Algorithm SHA256 | Format-List
+          Get-FileHash "target\LightIsland-x64.msix" -Algorithm SHA256 | Format-List
+
+      - name: Upload release artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: light-island-windows-x64
-          path: target/release/LightIsland.exe
+          path: |
+            target/release/LightIsland.exe
+            target/LightIsland-x64.msix
 
   release-windows:
     if: startsWith(github.ref, 'refs/tags/')
@@ -69,7 +79,7 @@ jobs:
       contents: write
 
     steps:
-      - name: Download release binary artifact
+      - name: Download release artifacts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: light-island-windows-x64
@@ -77,5 +87,7 @@ jobs:
       - name: Create GitHub Release (on tag push)
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
-          files: LightIsland.exe
+          files: |
+            LightIsland.exe
+            LightIsland-x64.msix
           generate_release_notes: true

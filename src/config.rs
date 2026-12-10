@@ -4,7 +4,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// Current settings schema version.
-pub const CONFIG_SCHEMA_VERSION: u32 = 6;
+pub const CONFIG_SCHEMA_VERSION: u32 = 7;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -159,6 +159,10 @@ fn missing_schema_version() -> u32 {
     0
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -169,6 +173,8 @@ pub struct AppConfig {
     pub drag_locked: bool,
     pub idle_show_clock: bool,
     pub idle_show_seconds: bool,
+    #[serde(default = "default_true")]
+    pub compact_clock_cycle: bool,
     pub auto_hide_fullscreen: bool,
     pub user_hidden: bool,
     pub focus_minutes: u32,
@@ -284,6 +290,7 @@ impl Default for AppConfig {
             drag_locked: false,
             idle_show_clock: true,
             idle_show_seconds: false,
+            compact_clock_cycle: true,
             auto_hide_fullscreen: true,
             user_hidden: false,
             focus_minutes: 25,
@@ -618,11 +625,30 @@ mod tests {
         .unwrap();
         let (cfg, prev_ver) = load_config_with_migration_info(&path, &legacy);
         assert_eq!(prev_ver, 5);
-        assert_eq!(cfg.schema_version, 6);
+        assert_eq!(cfg.schema_version, CONFIG_SCHEMA_VERSION);
         assert_eq!(cfg.font_preset, FontPreset::Rubik);
         assert_eq!(cfg.clock_font_preset, FontPreset::GolosText);
         assert_eq!(cfg.eq_color_mode, EqColorMode::Adaptive);
         assert!(matches!(cfg.language, UiLanguage::En | UiLanguage::Ru));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn v6_config_migrates_to_v7_with_clock_cycle_enabled_by_default() {
+        let dir = temp_test_dir("cfg_v6_to_v7");
+        let path = dir.join("settings.json");
+        let legacy = dir.join("legacy.json");
+        std::fs::write(
+            &path,
+            r#"{"schema_version":6,"language":"ru","font_preset":"inter","clock_font_preset":"manrope","eq_color_mode":"silver","idle_show_clock":true}"#,
+        )
+        .unwrap();
+        let (cfg, prev_ver) = load_config_with_migration_info(&path, &legacy);
+        assert_eq!(prev_ver, 6);
+        assert_eq!(cfg.schema_version, 7);
+        assert_eq!(cfg.language, UiLanguage::Ru);
+        assert_eq!(cfg.font_preset, FontPreset::Inter);
+        assert!(cfg.compact_clock_cycle);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

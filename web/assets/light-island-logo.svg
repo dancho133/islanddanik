@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Light Island Logo">
+  <path fill="#0B0D12" d="M 68 12 H 188 A 56 56 0 0 1 244 68 V 188 A 56 56 0 0 1 188 244 H 68 A 56 56 0 0 1 12 188 V 68 A 56 56 0 0 1 68 12 Z"/>
+  <path fill="#F4F5F7" fill-rule="evenodd" d="M 84 72 H 172 A 40 40 0 0 1 212 112 A 40 40 0 0 1 172 152 H 84 A 40 40 0 0 1 44 112 A 40 40 0 0 1 84 72 Z M 86 92 A 20 20 0 0 0 66 112 A 20 20 0 0 0 86 132 H 170 A 20 20 0 0 0 190 112 A 20 20 0 0 0 170 92 Z"/>
+  <circle cx="88" cy="112" r="12" fill="#7DD3FC"/>
+  <path fill="#F4F5F7" d="M 122 102 H 168 A 10 10 0 0 1 178 112 A 10 10 0 0 1 168 122 H 122 A 10 10 0 0 1 112 112 A 10 10 0 0 1 122 102 Z"/>
+  <path fill="#7DD3FC" d="M 92 172 H 164 A 10 10 0 0 1 174 182 A 10 10 0 0 1 164 192 H 92 A 10 10 0 0 1 82 182 A 10 10 0 0 1 92 172 Z"/>
+</svg>
