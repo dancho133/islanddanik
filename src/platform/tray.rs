@@ -184,7 +184,7 @@ pub fn show_context_menu(
                 let title = HSTRING::from(format!(
                     "{}{} ({}x{} @ {}%)",
                     m.device_name,
-                    if m.is_primary { " [Primary]" } else { "" },
+                    if m.is_primary { format!(" [{}]", s.tray_primary) } else { String::new() },
                     m.width_px(),
                     m.height_px(),
                     (m.scale() * 100.0).round() as u32

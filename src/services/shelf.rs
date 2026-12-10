@@ -31,8 +31,8 @@ use windows::core::{BOOL, HRESULT, HSTRING, Ref, implement, w};
 pub const MAX_SHELF_ITEMS: usize = 12;
 const MAX_SHELF_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_WIC_SOURCE_DIM: u32 = 8192;
-pub const SHELF_THUMB_MAX_W: u32 = 256;
-pub const SHELF_THUMB_MAX_H: u32 = 160;
+pub const SHELF_THUMB_MAX_W: u32 = 512;
+pub const SHELF_THUMB_MAX_H: u32 = 256;
 
 // Standard OLE drag-drop status HRESULTs from <winerror.h>
 const DRAGDROP_S_DROP: i32 = 0x00040100;

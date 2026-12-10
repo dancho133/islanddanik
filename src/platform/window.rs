@@ -495,12 +495,17 @@ impl AppController {
         self.dirty = true;
     }
 
+    fn collapse_island(&mut self) {
+        self.shelf_preview_idx = None;
+        self.arbiter.collapse();
+    }
+
     fn toggle_user_hidden(&mut self) {
         self.arbiter.user_hidden = !self.arbiter.user_hidden;
         if self.arbiter.user_hidden {
             self.blur_note_input(true);
             self.arbiter.pinned = false;
-            self.arbiter.collapse();
+            self.collapse_island();
         }
         self.dirty = true;
         self.save_cfg();
@@ -589,8 +594,9 @@ impl AppController {
         if self.notes.add_for_date(&text, due_date, now_ms).is_some() {
             self.note_draft.clear();
             self.save_notes_disk();
+            let s = tr(self.cfg.language);
             self.show_toast(
-                if is_dated { "Reminder Added" } else { "Task Added" },
+                if is_dated { s.toast_reminder_added } else { s.toast_task_added },
                 now_ms,
             );
         }
@@ -1334,10 +1340,7 @@ impl AppController {
                     self.cached_app_sessions = self.audio.sessions_snapshot();
                 }
             }
-            HitTarget::Collapse => {
-                self.shelf_preview_idx = None;
-                self.arbiter.collapse();
-            }
+            HitTarget::Collapse => self.collapse_island(),
             HitTarget::HideOverlay => self.toggle_user_hidden(),
             HitTarget::ScreenshotTrigger => self.trigger_screenshot(),
             HitTarget::PinToggle => {
@@ -1354,7 +1357,7 @@ impl AppController {
                         match launch_quick_app(&entry) {
                             Ok(()) => {
                                 self.arbiter.pinned = false;
-                                self.arbiter.collapse();
+                                self.collapse_island();
                             }
                             Err(err) => {
                                 log_line("WARN", &err);
@@ -1368,7 +1371,7 @@ impl AppController {
                 let key = self.media.snapshot().cover_key;
                 self.arbiter.dismiss_media(&key);
                 self.arbiter.pinned = false;
-                self.arbiter.collapse();
+                self.collapse_island();
                 self.show_toast(tr(self.cfg.language).toast_media_dismissed, now_ms);
             }
             HitTarget::DismissNotification => self.arbiter.dismiss_notification(),
@@ -1711,7 +1714,9 @@ impl AppController {
         } else if cmd == CMD_TOGGLE_EXPAND {
             self.arbiter.user_hidden = false;
             self.arbiter.toggle_expanded();
-            if self.arbiter.expanded && self.arbiter.active_tab == IslandTab::Devices {
+            if !self.arbiter.expanded {
+                self.shelf_preview_idx = None;
+            } else if self.arbiter.active_tab == IslandTab::Devices {
                 self.battery.trigger_refresh();
             }
         } else if cmd == CMD_SCREENSHOT {
@@ -1952,7 +1957,7 @@ impl AppController {
                 }
                 self.blur_note_input(true);
                 if self.arbiter.expanded {
-                    self.arbiter.collapse();
+                    self.collapse_island();
                     self.dirty = true;
                     self.on_frame_tick();
                 }
@@ -2128,6 +2133,9 @@ impl AppController {
                     && (xd - sx).hypot(yd - sy) >= 6.0
                 {
                     self.pressed_shelf_drag = None;
+                    unsafe {
+                        let _ = ReleaseCapture();
+                    }
                     if let Some(item) = self.shelf.items().get(idx) {
                         return Some(DeferredModal::DragShelf(item.path.clone()));
                     }
@@ -2188,9 +2196,9 @@ impl AppController {
                 let captured = self.drag_seek
                     || self.drag_volume
                     || self.drag_app_vol_idx.is_some()
-                    || self.pill_drag.is_some();
+                    || self.pill_drag.is_some()
+                    || self.pressed_shelf_drag.is_some();
                 if !captured {
-                    self.pressed_shelf_drag = None;
                     self.arbiter.on_pointer_leave();
                 }
                 self.dirty = true;
@@ -2314,6 +2322,9 @@ impl AppController {
                         }
                         HitTarget::ShelfOpen(idx) => {
                             self.pressed_shelf_drag = Some((idx, xd, yd));
+                            unsafe {
+                                let _ = SetCapture(self.hwnd);
+                            }
                         }
                         _ => {
                             self.handle_click_target(target, xd, now_ms, visual, &layout);
@@ -2326,7 +2337,8 @@ impl AppController {
                 let was_captured = self.drag_seek
                     || self.drag_volume
                     || self.drag_app_vol_idx.is_some()
-                    || self.pill_drag.is_some();
+                    || self.pill_drag.is_some()
+                    || self.pressed_shelf_drag.is_some();
                 self.drag_seek = false;
                 self.drag_volume = false;
                 self.drag_app_vol_idx = None;
@@ -2729,7 +2741,11 @@ pub fn run_overlay_app() -> Result<(), String> {
             app.on_frame_tick();
             log_line(
                 "INFO",
-                &format!("Light Island v2.1 initialized cleanly ({} Hz)", app.active_refresh_hz),
+                &format!(
+                    "Light Island v{} initialized cleanly ({} Hz)",
+                    env!("CARGO_PKG_VERSION"),
+                    app.active_refresh_hz
+                ),
             );
         }
 

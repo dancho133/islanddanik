@@ -101,7 +101,9 @@ pub fn parse_bt_mac_from_str(s: &str) -> Option<u64> {
     if trimmed.len() == 12 && trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
         return u64::from_str_radix(trimmed, 16).ok();
     }
-    if let Some((_, rhs)) = trimmed.rsplit_once('-') {
+    if let Some((_, rhs)) = trimmed.rsplit_once('-')
+        && rhs.chars().all(|c| c.is_ascii_hexdigit() || c == ':')
+    {
         let hex: String = rhs.chars().filter(|c| c.is_ascii_hexdigit()).collect();
         if hex.len() == 12 {
             return u64::from_str_radix(&hex, 16).ok();
@@ -218,10 +220,14 @@ pub fn deduplicate_bt_devices(raw: Vec<RawBtBattery>) -> Vec<DeviceBattery> {
                 existing.percent = pct;
                 *best_ts = item.timestamp_100ns;
             }
-            if cleaned.len() > existing.name.len()
-                && !item.raw_name.to_ascii_lowercase().contains("hands-free")
-                && !item.raw_name.to_ascii_lowercase().contains("audiogateway")
-                && !item.raw_name.to_ascii_lowercase().contains("peripheral device")
+            let raw_lower = item.raw_name.to_ascii_lowercase();
+            let incoming_generic = is_generic_bt_label(&cleaned)
+                || raw_lower.contains("audiogateway")
+                || raw_lower.contains("peripheral device");
+            let existing_generic = is_generic_bt_label(&existing.name);
+            if !incoming_generic
+                && (existing_generic
+                    || (!raw_lower.contains("hands-free") && cleaned.len() > existing.name.len()))
             {
                 existing.name = cleaned;
                 existing.kind = classify_device_kind(&existing.name);
@@ -534,7 +540,12 @@ pub fn poll_wireless_batteries() -> Vec<DeviceBattery> {
     let connected_macs = query_connected_bt_macs();
     let mut raw_bt: Vec<RawBtBattery> = Vec::new();
     unsafe {
-        for enumerator in [w!("BTHENUM"), w!("BTHLE"), w!("BTHLEDevice"), w!("BTHHFENUM")] {
+        for (enumerator, is_ble) in [
+            (w!("BTHENUM"), false),
+            (w!("BTHLE"), true),
+            (w!("BTHLEDevice"), true),
+            (w!("BTHHFENUM"), false),
+        ] {
             if let Ok(hdev) = SetupDiGetClassDevsW(None, enumerator, None, DIGCF_PRESENT | DIGCF_ALLCLASSES) {
                 let mut idx = 0u32;
                 loop {
@@ -564,7 +575,7 @@ pub fn poll_wireless_batteries() -> Vec<DeviceBattery> {
                         Some(m) => {
                             if connected_macs.contains_key(&m) {
                                 true
-                            } else if enumerator == w!("BTHLE") || enumerator == w!("BTHLEDevice") {
+                            } else if is_ble {
                                 prop_connected == Some(true)
                             } else {
                                 false
@@ -784,6 +795,25 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].name, "Redmi Buds 6 Lite");
         assert_eq!(items[0].percent, 50);
+
+        let generic_check = deduplicate_bt_devices(vec![
+            RawBtBattery {
+                container_id: "cont-air".into(),
+                raw_name: "Bluetooth Device".into(),
+                percent: 90,
+                timestamp_100ns: 1_000,
+                connected: true,
+            },
+            RawBtBattery {
+                container_id: "cont-air".into(),
+                raw_name: "AirPods".into(),
+                percent: 88,
+                timestamp_100ns: 2_000,
+                connected: true,
+            },
+        ]);
+        assert_eq!(generic_check.len(), 1);
+        assert_eq!(generic_check[0].name, "AirPods");
     }
 
     #[test]
@@ -799,6 +829,10 @@ mod tests {
         assert_eq!(
             parse_bt_mac_from_str(r"BTHENUM\{0000111e-0000-1000-8000-00805f9b34fb}_LOCALMFG&005d\7&35a2e243&0&23EBB95E6910_C00000000"),
             Some(0x23EB_B95E_6910)
+        );
+        assert_eq!(
+            parse_bt_mac_from_str("{0000111e-0000-1000-8000-00805f9b34fb}"),
+            None
         );
     }
 }

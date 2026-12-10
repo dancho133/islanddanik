@@ -15,7 +15,6 @@ use crate::ui::icons::{IconId, PathCmd, ShapePrim, parse_svg_path, quick_app_ico
 use crate::ui::icons_data::icon_shapes;
 use std::collections::HashMap;
 use std::mem::size_of;
-use std::path::PathBuf;
 use std::sync::Arc;
 use tiny_skia::{
     Color, FillRule, Mask, Paint, Path, PathBuilder, Pixmap, PixmapMut, SpreadMode, Stroke, Transform,
@@ -433,15 +432,15 @@ pub fn expanded_hit_regions(
 
             if home_calendar_open {
                 regions.push(HitRegion {
-                    rect: DipRect::from_xywh(x0 + 232.0, y0 + 125.0, 24.0, 22.0),
+                    rect: DipRect::from_xywh(x0 + 224.0, y0 + 125.0, 24.0, 22.0),
                     target: HitTarget::HomeMonthNav(-1),
                 });
                 regions.push(HitRegion {
-                    rect: DipRect::from_xywh(x0 + 260.0, y0 + 125.0, 46.0, 22.0),
+                    rect: DipRect::from_xywh(x0 + 252.0, y0 + 125.0, 56.0, 22.0),
                     target: HitTarget::HomeMonthNav(0),
                 });
                 regions.push(HitRegion {
-                    rect: DipRect::from_xywh(x0 + 310.0, y0 + 125.0, 24.0, 22.0),
+                    rect: DipRect::from_xywh(x0 + 312.0, y0 + 125.0, 24.0, 22.0),
                     target: HitTarget::HomeMonthNav(1),
                 });
                 // Clickable 7x6 month day grid
@@ -498,7 +497,7 @@ pub fn expanded_hit_regions(
                 // Left column: inline date-filtered To-Do checklist + Today reset + quick-add
                 if has_selected_date {
                     regions.push(HitRegion {
-                        rect: DipRect::from_xywh(x0 + 194.0, y0 + 126.0, 44.0, 22.0),
+                        rect: DipRect::from_xywh(x0 + 184.0, y0 + 126.0, 54.0, 22.0),
                         target: HitTarget::SelectToday,
                     });
                 }
@@ -2339,6 +2338,16 @@ struct CachedCornerStrips {
     br: Vec<u8>,
 }
 
+fn shelf_thumb_key(path: &std::path::Path, mtime: u64) -> (u64, u64, usize) {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    let bytes = path.as_os_str().as_encoded_bytes();
+    for &b in bytes {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    (hash, mtime, bytes.len())
+}
+
 pub struct RenderAssets {
     fonts: FontSystem,
     scale: f32,
@@ -2349,7 +2358,7 @@ pub struct RenderAssets {
     cover_pixmap: Option<(String, Pixmap)>,
     cover_palette: Option<([u8; 3], [u8; 3])>,
     notif_avatar_pixmap: Option<(u64, u32, u32, usize, Pixmap)>,
-    shelf_thumbs: HashMap<(PathBuf, u64), Pixmap>,
+    shelf_thumbs: HashMap<(u64, u64, usize), Pixmap>,
     active_clip_px: [i32; 4],
     clip_mask: Option<Mask>,
     clip_mask_rect: [i32; 4],
@@ -2815,11 +2824,14 @@ impl RenderAssets {
     }
 
     fn sync_shelf_thumbs(&mut self, items: &[ShelfItem]) {
-        self.shelf_thumbs
-            .retain(|(p, m), _| items.iter().any(|i| i.path == *p && i.modified_unix_secs == *m && i.thumb.is_some()));
+        self.shelf_thumbs.retain(|k, _| {
+            items
+                .iter()
+                .any(|i| i.thumb.is_some() && shelf_thumb_key(&i.path, i.modified_unix_secs) == *k)
+        });
         for item in items {
             if let Some(ref thumb) = item.thumb {
-                let key = (item.path.clone(), item.modified_unix_secs);
+                let key = shelf_thumb_key(&item.path, item.modified_unix_secs);
                 if !self.shelf_thumbs.contains_key(&key)
                     && let Some(pm) = bgra_pixmap_for_order(thumb.width, thumb.height, &thumb.bgra_premul, self.is_bgra)
                 {
@@ -5315,7 +5327,7 @@ impl RenderAssets {
         self.draw_text(
             pm,
             &task_hdr,
-            DipRect::from_xywh(x0 + 18.0, y0 + 126.0, 170.0, 22.0),
+            DipRect::from_xywh(x0 + 18.0, y0 + 126.0, 160.0, 22.0),
             pill,
             11.8,
             FontRole::SemiBold,
@@ -5327,7 +5339,7 @@ impl RenderAssets {
             0.95 * alpha,
         );
         if !viewing_today {
-            let today_pill = DipRect::from_xywh(x0 + 194.0, y0 + 126.0, 44.0, 22.0);
+            let today_pill = DipRect::from_xywh(x0 + 184.0, y0 + 126.0, 54.0, 22.0);
             let thov = frame.hover_target == Some(HitTarget::SelectToday);
             self.draw_surface_card(pm, today_pill, 7.0, thov, false, false, alpha);
             self.draw_text(
@@ -5514,9 +5526,9 @@ impl RenderAssets {
 
         let s = tr(frame.language);
         let navs = [
-            (DipRect::from_xywh(x0 + 232.0, y0 + 125.0, 24.0, 22.0), HitTarget::HomeMonthNav(-1), Some(IconId::ChevronLeft), ""),
-            (DipRect::from_xywh(x0 + 260.0, y0 + 125.0, 46.0, 22.0), HitTarget::HomeMonthNav(0), None, s.cal_today),
-            (DipRect::from_xywh(x0 + 310.0, y0 + 125.0, 24.0, 22.0), HitTarget::HomeMonthNav(1), Some(IconId::ChevronRight), ""),
+            (DipRect::from_xywh(x0 + 224.0, y0 + 125.0, 24.0, 22.0), HitTarget::HomeMonthNav(-1), Some(IconId::ChevronLeft), ""),
+            (DipRect::from_xywh(x0 + 252.0, y0 + 125.0, 56.0, 22.0), HitTarget::HomeMonthNav(0), None, s.cal_today),
+            (DipRect::from_xywh(x0 + 312.0, y0 + 125.0, 24.0, 22.0), HitTarget::HomeMonthNav(1), Some(IconId::ChevronRight), ""),
         ];
         for (btn, tgt, ic, lbl) in navs {
             let hov = frame.hover_target == Some(tgt);
@@ -5524,12 +5536,12 @@ impl RenderAssets {
             if let Some(id) = ic {
                 self.draw_icon_clipped(pm, id, btn.center_x() - 6.0, btn.center_y() - 6.0, 12.0, 232, 234, 238, 0.94 * alpha);
             } else {
-                self.draw_text(pm, lbl, btn, pill, 10.5, FontRole::SemiBold, AlignX::Center, true, 232, 234, 238, 0.94 * alpha);
+                self.draw_text(pm, lbl, btn, pill, 10.2, FontRole::SemiBold, AlignX::Center, true, 232, 234, 238, 0.94 * alpha);
             }
         }
 
         let col_w = 45.0;
-        for (c, dow) in crate::services::calendar::SHORT_DOW.iter().enumerate() {
+        for (c, dow) in crate::services::calendar::short_dow_lang(frame.language).iter().enumerate() {
             self.draw_text(
                 pm,
                 dow,
@@ -6077,7 +6089,7 @@ impl RenderAssets {
 
             let stage = DipRect::from_xywh(x0 + 18.0, y0 + 82.0, 516.0, 186.0);
             self.draw_surface_card(pm, stage, 16.0, false, false, true, alpha);
-            let key = (item.path.clone(), item.modified_unix_secs);
+            let key = shelf_thumb_key(&item.path, item.modified_unix_secs);
             if let Some(tex) = self.shelf_thumbs.get(&key) {
                 let clip_mask = self.active_clip_mask(pm.width(), pm.height());
                 Self::draw_rounded_pixmap_fit(
@@ -6106,9 +6118,20 @@ impl RenderAssets {
             }
 
             let meta_lbl = if item.is_screenshot {
-                format!("{} · {}", item.time_label, item.size_label)
+                if item.time_label.is_empty() {
+                    item.size_label.clone()
+                } else {
+                    format!("{} · {}", item.time_label, item.size_label)
+                }
+            } else if item.modified_unix_secs == 0 || item.time_label.is_empty() {
+                item.size_label.clone()
             } else {
-                format!("{} · {} · {}", item.time_label, format_relative_age(frame.language, age), item.size_label)
+                format!(
+                    "{} · {} · {}",
+                    item.time_label,
+                    format_relative_age(frame.language, age),
+                    item.size_label
+                )
             };
             self.draw_text(
                 pm,
@@ -6221,7 +6244,7 @@ impl RenderAssets {
             self.draw_surface_card(pm, card, 14.0, card_hov, false, false, alpha);
 
             let prev_box = DipRect::from_xywh(cx + 5.0, cy + 5.0, 244.0, 71.0);
-            let key = (item.path.clone(), item.modified_unix_secs);
+            let key = shelf_thumb_key(&item.path, item.modified_unix_secs);
             if item.is_image {
                 if let Some(tex) = self.shelf_thumbs.get(&key) {
                     let clip_mask = self.active_clip_mask(pm.width(), pm.height());
@@ -6287,7 +6310,7 @@ impl RenderAssets {
             self.draw_text(
                 pm,
                 &primary_lbl,
-                DipRect::from_xywh(cx + 10.0, cy + 79.0, 146.0, 24.0),
+                DipRect::from_xywh(cx + 10.0, cy + 79.0, 130.0, 24.0),
                 pill,
                 10.8,
                 FontRole::Medium,
@@ -6301,7 +6324,7 @@ impl RenderAssets {
             self.draw_text(
                 pm,
                 &sub_lbl,
-                DipRect::from_xywh(cx + 156.0, cy + 79.0, 66.0, 24.0),
+                DipRect::from_xywh(cx + 142.0, cy + 79.0, 80.0, 24.0),
                 pill,
                 9.8,
                 FontRole::Regular,
@@ -7737,6 +7760,32 @@ mod tests {
         compact_frame.date_label = &cal_en.header_label;
         let set_en = r.render_to_pixmap(&compact_frame).to_vec();
         assert_ne!(set_en, set_ru, "Settings tab must localize under UiLanguage::Ru");
+
+        // Verify expanded month calendar weekday column headers (y + 148..168) localize to Russian
+        compact_frame.active_tab = IslandTab::Home;
+        compact_frame.home_calendar_open = true;
+        compact_frame.snowfall_enabled = false;
+        let cal_en_px = r.render_to_pixmap(&compact_frame).to_vec();
+        compact_frame.language = UiLanguage::Ru;
+        compact_frame.calendar = &cal_ru;
+        compact_frame.date_label = &cal_ru.header_label;
+        let cal_ru_px = r.render_to_pixmap(&compact_frame).to_vec();
+        let pill_e = exp_layout.rects[0];
+        let x_dow0 = ((pill_e.left + 18.0) * scale).round() as usize;
+        let x_dow1 = ((pill_e.left + 333.0) * scale).round() as usize;
+        let y_dow0 = ((pill_e.top + 148.0) * scale).round() as usize;
+        let y_dow1 = ((pill_e.top + 167.0) * scale).round() as usize;
+        let row_bytes = (w_px as usize) * 4;
+        let dow_diff = (y_dow0..y_dow1).any(|py| {
+            let base = py * row_bytes;
+            cal_en_px[base + x_dow0 * 4..base + x_dow1 * 4]
+                != cal_ru_px[base + x_dow0 * 4..base + x_dow1 * 4]
+        });
+        assert!(
+            dow_diff,
+            "Month Calendar weekday headers (Mo..Su / Пн..Вс) must localize under UiLanguage::Ru"
+        );
+        compact_frame.home_calendar_open = false;
 
         compact_frame.language = UiLanguage::Ru;
         compact_frame.calendar = &cal_ru;

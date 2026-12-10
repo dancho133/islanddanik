@@ -139,6 +139,8 @@ pub struct I18nStrings {
     pub toast_ui_font_prefix: &'static str,
     pub toast_snow_on: &'static str,
     pub toast_snow_off: &'static str,
+    pub toast_reminder_added: &'static str,
+    pub toast_task_added: &'static str,
 
     // Tray
     pub tray_active: &'static str,
@@ -325,6 +327,8 @@ pub static EN_STRINGS: I18nStrings = I18nStrings {
     toast_ui_font_prefix: "UI Font:",
     toast_snow_on: "Snowfall: On",
     toast_snow_off: "Snowfall: Off",
+    toast_reminder_added: "Reminder Added",
+    toast_task_added: "Task Added",
 
     tray_active: "Active",
     tray_hidden: "Hidden",
@@ -510,6 +514,8 @@ pub static RU_STRINGS: I18nStrings = I18nStrings {
     toast_ui_font_prefix: "Шрифт:",
     toast_snow_on: "Снег: Вкл",
     toast_snow_off: "Снег: Выкл",
+    toast_reminder_added: "Напоминание добавлено",
+    toast_task_added: "Задача добавлена",
 
     tray_active: "Активен",
     tray_hidden: "Скрыт",
