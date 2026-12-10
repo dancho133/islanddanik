@@ -1,4 +1,5 @@
-use crate::config::{DockPosition, EqColorMode, FontPreset, QuickAppEntry, ThemeStyle};
+use crate::config::{DockPosition, EqColorMode, FontPreset, QuickAppEntry, ThemeStyle, UiLanguage};
+use crate::i18n::{format_relative_age, tr};
 use crate::sensors::audio::{AppAudioSession, AudioSnapshot};
 use crate::sensors::battery::DeviceBattery;
 use crate::sensors::media::{CoverArt, MediaSnapshot};
@@ -14,6 +15,7 @@ use crate::ui::icons::{IconId, PathCmd, ShapePrim, parse_svg_path, quick_app_ico
 use crate::ui::icons_data::icon_shapes;
 use std::collections::HashMap;
 use std::mem::size_of;
+use std::path::PathBuf;
 use std::sync::Arc;
 use tiny_skia::{
     Color, FillRule, Mask, Paint, Path, PathBuilder, Pixmap, PixmapMut, SpreadMode, Stroke, Transform,
@@ -157,6 +159,10 @@ pub enum HitTarget {
     ShelfOpen(usize),
     ShelfRemove(usize),
     ShelfClear,
+    ShelfPage(i32),
+    ShelfPreviewCopy(usize),
+    ShelfPreviewExternal(usize),
+    ShelfPreviewClose,
     QuickApp(usize),
     NoteInputFocus,
     NoteAddSubmit,
@@ -353,6 +359,8 @@ pub fn expanded_hit_regions(
     pill: DipRect,
     tab: IslandTab,
     shelf_count: usize,
+    shelf_page: usize,
+    shelf_preview_idx: Option<usize>,
     quick_apps_len: usize,
     notes_len: usize,
     clips_len: usize,
@@ -650,22 +658,60 @@ pub fn expanded_hit_regions(
             });
         }
         IslandTab::Shelf => {
-            if shelf_count > 0 {
+            if let Some(prev_idx) = shelf_preview_idx
+                && prev_idx < shelf_count
+            {
                 regions.push(HitRegion {
-                    rect: DipRect::from_xywh(x0 + 456.0, y0 + 52.0, 78.0, 26.0),
-                    target: HitTarget::ShelfClear,
-                });
-            }
-            for i in 0..shelf_count.min(5) {
-                let ry = y0 + 92.0 + (i as f32) * 40.0;
-                regions.push(HitRegion {
-                    rect: DipRect::from_xywh(x0 + 18.0, ry, 478.0, 34.0),
-                    target: HitTarget::ShelfOpen(i),
+                    rect: DipRect::from_xywh(x0 + 298.0, y0 + 274.0, 78.0, 30.0),
+                    target: HitTarget::ShelfPreviewCopy(prev_idx),
                 });
                 regions.push(HitRegion {
-                    rect: DipRect::from_xywh(x0 + 502.0, ry, 32.0, 34.0),
-                    target: HitTarget::ShelfRemove(i),
+                    rect: DipRect::from_xywh(x0 + 382.0, y0 + 274.0, 74.0, 30.0),
+                    target: HitTarget::ShelfPreviewExternal(prev_idx),
                 });
+                regions.push(HitRegion {
+                    rect: DipRect::from_xywh(x0 + 462.0, y0 + 274.0, 72.0, 30.0),
+                    target: HitTarget::ShelfPreviewClose,
+                });
+            } else {
+                if shelf_count > 4 {
+                    regions.push(HitRegion {
+                        rect: DipRect::from_xywh(x0 + 344.0, y0 + 50.0, 26.0, 26.0),
+                        target: HitTarget::ShelfPage(-1),
+                    });
+                    regions.push(HitRegion {
+                        rect: DipRect::from_xywh(x0 + 408.0, y0 + 50.0, 26.0, 26.0),
+                        target: HitTarget::ShelfPage(1),
+                    });
+                }
+                if shelf_count > 0 {
+                    regions.push(HitRegion {
+                        rect: DipRect::from_xywh(x0 + 456.0, y0 + 50.0, 78.0, 26.0),
+                        target: HitTarget::ShelfClear,
+                    });
+                }
+                let total_pages = shelf_count.max(1).div_ceil(4);
+                let page = shelf_page.min(total_pages.saturating_sub(1));
+                let start = page * 4;
+                let end = shelf_count.min(start + 4);
+                for (slot, real_idx) in (start..end).enumerate() {
+                    let col = (slot % 2) as f32;
+                    let row = (slot / 2) as f32;
+                    let cx = x0 + 18.0 + col * 262.0;
+                    let cy = y0 + 84.0 + row * 116.0;
+                    regions.push(HitRegion {
+                        rect: DipRect::from_xywh(cx, cy, 254.0, 78.0),
+                        target: HitTarget::ShelfOpen(real_idx),
+                    });
+                    regions.push(HitRegion {
+                        rect: DipRect::from_xywh(cx, cy + 78.0, 224.0, 30.0),
+                        target: HitTarget::ShelfOpen(real_idx),
+                    });
+                    regions.push(HitRegion {
+                        rect: DipRect::from_xywh(cx + 226.0, cy + 80.0, 24.0, 24.0),
+                        target: HitTarget::ShelfRemove(real_idx),
+                    });
+                }
             }
         }
         IslandTab::Notes => {
@@ -775,6 +821,8 @@ pub fn hit_test(
     layout: &PillLayout,
     tab: IslandTab,
     shelf_count: usize,
+    shelf_page: usize,
+    shelf_preview_idx: Option<usize>,
     quick_apps_len: usize,
     notes_len: usize,
     clips_len: usize,
@@ -795,6 +843,8 @@ pub fn hit_test(
             pill,
             tab,
             shelf_count,
+            shelf_page,
+            shelf_preview_idx,
             quick_apps_len,
             notes_len,
             clips_len,
@@ -872,6 +922,7 @@ pub struct RenderFrameData<'a> {
     pub clock_font_preset: FontPreset,
     pub theme_style: ThemeStyle,
     pub snowfall_enabled: bool,
+    pub language: UiLanguage,
     pub calendar: &'a CalendarSnapshot,
     pub selected_date: Option<(i32, u32, u32)>,
     pub home_calendar_open: bool,
@@ -886,6 +937,8 @@ pub struct RenderFrameData<'a> {
     pub focus: &'a FocusTimer,
     pub shelf: &'a [ShelfItem],
     pub shelf_drag_over: bool,
+    pub shelf_page: usize,
+    pub shelf_preview_idx: Option<usize>,
     pub quick_apps: &'a [QuickAppEntry],
     pub notes: &'a [NoteItem],
     pub note_draft: &'a str,
@@ -894,6 +947,7 @@ pub struct RenderFrameData<'a> {
     pub notification: Option<&'a ToastNotification>,
     pub toast_msg: Option<&'a str>,
     pub now_ms: u64,
+    pub now_unix_secs: u64,
     pub hover_target: Option<HitTarget>,
 }
 
@@ -2289,6 +2343,7 @@ pub struct RenderAssets {
     cover_pixmap: Option<(String, Pixmap)>,
     cover_palette: Option<([u8; 3], [u8; 3])>,
     notif_avatar_pixmap: Option<(u64, u32, u32, usize, Pixmap)>,
+    shelf_thumbs: HashMap<(PathBuf, u64), Pixmap>,
     active_clip_px: [i32; 4],
     clip_mask: Option<Mask>,
     clip_mask_rect: [i32; 4],
@@ -2327,6 +2382,7 @@ impl Renderer {
                 cover_pixmap: None,
                 cover_palette: None,
                 notif_avatar_pixmap: None,
+                shelf_thumbs: HashMap::new(),
                 active_clip_px: [0, 0, i32::MAX, i32::MAX],
                 clip_mask: None,
                 clip_mask_rect: [0, 0, 0, 0],
@@ -2355,6 +2411,7 @@ impl Renderer {
                 cover_pixmap: None,
                 cover_palette: None,
                 notif_avatar_pixmap: None,
+                shelf_thumbs: HashMap::new(),
                 active_clip_px: [0, 0, i32::MAX, i32::MAX],
                 clip_mask: None,
                 clip_mask_rect: [0, 0, 0, 0],
@@ -2748,6 +2805,21 @@ impl RenderAssets {
             self.notif_avatar_pixmap = Some((arrived_ms, art.width, art.height, ptr_id, pm));
         } else {
             self.notif_avatar_pixmap = None;
+        }
+    }
+
+    fn sync_shelf_thumbs(&mut self, items: &[ShelfItem]) {
+        self.shelf_thumbs
+            .retain(|(p, m), _| items.iter().any(|i| i.path == *p && i.modified_unix_secs == *m && i.thumb.is_some()));
+        for item in items {
+            if let Some(ref thumb) = item.thumb {
+                let key = (item.path.clone(), item.modified_unix_secs);
+                if !self.shelf_thumbs.contains_key(&key)
+                    && let Some(pm) = bgra_pixmap_for_order(thumb.width, thumb.height, &thumb.bgra_premul, self.is_bgra)
+                {
+                    self.shelf_thumbs.insert(key, pm);
+                }
+            }
         }
     }
 
@@ -4079,6 +4151,21 @@ impl RenderAssets {
         clip_px: [i32; 4],
         clip_mask: Option<&Mask>,
     ) {
+        Self::draw_rounded_pixmap_fit(pixmap, scale, src, rect, radius, alpha, clip_px, clip_mask, false);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_rounded_pixmap_fit(
+        pixmap: &mut PixmapMut<'_>,
+        scale: f32,
+        src: &Pixmap,
+        rect: DipRect,
+        radius: f32,
+        alpha: f32,
+        clip_px: [i32; 4],
+        clip_mask: Option<&Mask>,
+        contain: bool,
+    ) {
         let px_rect = DipRect::from_xywh(
             rect.left * scale,
             rect.top * scale,
@@ -4097,7 +4184,7 @@ impl RenderAssets {
         };
         let sx = px_rect.width() / (src.width() as f32).max(1.0);
         let sy = px_rect.height() / (src.height() as f32).max(1.0);
-        let uniform = sx.max(sy);
+        let uniform = if contain { sx.min(sy) } else { sx.max(sy) };
         let tx = px_rect.left + (px_rect.width() - (src.width() as f32) * uniform) * 0.5;
         let ty = px_rect.top + (px_rect.height() - (src.height() as f32) * uniform) * 0.5;
         let paint_xf = Transform::from_row(uniform, 0.0, 0.0, uniform, tx, ty);
@@ -4112,6 +4199,27 @@ impl RenderAssets {
             anti_alias: true,
             ..Paint::default()
         };
+        if contain {
+            let mut bg = Paint::default();
+            bg.set_color(Color::from_rgba8(10, 11, 15, (235.0 * alpha.clamp(0.0, 1.0)) as u8));
+            bg.anti_alias = true;
+            pixmap.fill_path(&path, &bg, FillRule::Winding, Transform::identity(), clip_mask);
+            let draw_w = (src.width() as f32) * uniform;
+            let draw_h = (src.height() as f32) * uniform;
+            let img_rect = DipRect::from_xywh(
+                px_rect.left + (px_rect.width() - draw_w) * 0.5,
+                px_rect.top + (px_rect.height() - draw_h) * 0.5,
+                draw_w,
+                draw_h,
+            );
+            if let Some(img_path) = rounded_rect_path(
+                img_rect,
+                (radius * scale * 0.7).min(draw_w * 0.5).min(draw_h * 0.5),
+            ) {
+                pixmap.fill_path(&img_path, &paint, FillRule::Winding, Transform::identity(), clip_mask);
+                return;
+            }
+        }
         pixmap.fill_path(
             &path,
             &paint,
@@ -4227,6 +4335,7 @@ impl RenderAssets {
 
     fn draw_frame(&mut self, pm: &mut PixmapMut<'_>, frame: &RenderFrameData<'_>, clear_bg: bool) {
         self.sync_cover(&frame.media.cover_key, frame.media.cover.as_deref());
+        self.sync_shelf_thumbs(frame.shelf);
         if let Some(notif) = frame.notification {
             self.sync_notif_avatar(notif.arrived_ms, notif.avatar.as_ref());
         } else {
@@ -5875,23 +5984,172 @@ impl RenderAssets {
 
     fn render_expanded_shelf(&mut self, pm: &mut PixmapMut<'_>, pill: DipRect, frame: &RenderFrameData<'_>, alpha: f32) {
         let (x0, y0) = (pill.left, pill.top);
-        self.draw_text(pm, &format!("File Shelf ({})", frame.shelf.len()), DipRect::from_xywh(x0 + 18.0, y0 + 52.0, 240.0, 26.0), pill, 14.0, FontRole::SemiBold, AlignX::Leading, true, 244, 246, 250, 0.94 * alpha);
+        let s = tr(frame.language);
+
+        if let Some(prev_idx) = frame.shelf_preview_idx
+            && let Some(item) = frame.shelf.get(prev_idx)
+        {
+            let age = frame.now_unix_secs.saturating_sub(item.modified_unix_secs);
+            let title_lbl = if item.is_screenshot {
+                if item.time_label.is_empty() {
+                    format_relative_age(frame.language, age)
+                } else {
+                    format!("{} · {}", item.time_label, format_relative_age(frame.language, age))
+                }
+            } else {
+                item.display_name.clone()
+            };
+            self.draw_text(
+                pm,
+                &title_lbl,
+                DipRect::from_xywh(x0 + 18.0, y0 + 50.0, 320.0, 26.0),
+                pill,
+                13.5,
+                FontRole::SemiBold,
+                AlignX::Leading,
+                true,
+                244,
+                246,
+                250,
+                0.95 * alpha,
+            );
+            self.draw_text(
+                pm,
+                &item.size_label,
+                DipRect::from_xywh(x0 + 350.0, y0 + 50.0, 184.0, 26.0),
+                pill,
+                11.5,
+                FontRole::Regular,
+                AlignX::Trailing,
+                true,
+                172,
+                178,
+                190,
+                0.90 * alpha,
+            );
+
+            let stage = DipRect::from_xywh(x0 + 18.0, y0 + 82.0, 516.0, 186.0);
+            self.draw_surface_card(pm, stage, 16.0, false, false, true, alpha);
+            let key = (item.path.clone(), item.modified_unix_secs);
+            if let Some(tex) = self.shelf_thumbs.get(&key) {
+                let clip_mask = self.active_clip_mask(pm.width(), pm.height());
+                Self::draw_rounded_pixmap_fit(
+                    pm,
+                    self.scale,
+                    tex,
+                    DipRect::from_xywh(stage.left + 4.0, stage.top + 4.0, stage.width() - 8.0, stage.height() - 8.0),
+                    12.0,
+                    alpha,
+                    self.active_clip_px,
+                    clip_mask,
+                    true,
+                );
+            } else {
+                self.draw_icon_clipped(
+                    pm,
+                    IconId::Shelf,
+                    stage.center_x() - 18.0,
+                    stage.center_y() - 18.0,
+                    36.0,
+                    220,
+                    224,
+                    234,
+                    0.80 * alpha,
+                );
+            }
+
+            let meta_lbl = if item.is_screenshot {
+                format!("{} · {}", item.time_label, item.size_label)
+            } else {
+                format!("{} · {} · {}", item.time_label, format_relative_age(frame.language, age), item.size_label)
+            };
+            self.draw_text(
+                pm,
+                &meta_lbl,
+                DipRect::from_xywh(x0 + 18.0, y0 + 274.0, 270.0, 30.0),
+                pill,
+                11.2,
+                FontRole::Regular,
+                AlignX::Leading,
+                true,
+                174,
+                180,
+                192,
+                0.92 * alpha,
+            );
+
+            let copy_r = DipRect::from_xywh(x0 + 298.0, y0 + 274.0, 78.0, 30.0);
+            self.draw_surface_card(pm, copy_r, 11.0, frame.hover_target == Some(HitTarget::ShelfPreviewCopy(prev_idx)), true, false, alpha);
+            self.draw_text(pm, s.shelf_copy_img, copy_r, pill, 11.2, FontRole::SemiBold, AlignX::Center, true, 16, 17, 21, 0.96 * alpha);
+
+            let open_r = DipRect::from_xywh(x0 + 382.0, y0 + 274.0, 74.0, 30.0);
+            self.draw_surface_card(pm, open_r, 11.0, frame.hover_target == Some(HitTarget::ShelfPreviewExternal(prev_idx)), false, false, alpha);
+            self.draw_text(pm, s.shelf_open_ext, open_r, pill, 11.2, FontRole::Medium, AlignX::Center, true, 236, 238, 244, 0.94 * alpha);
+
+            let back_r = DipRect::from_xywh(x0 + 462.0, y0 + 274.0, 72.0, 30.0);
+            self.draw_surface_card(pm, back_r, 11.0, frame.hover_target == Some(HitTarget::ShelfPreviewClose), false, false, alpha);
+            self.draw_text(pm, s.shelf_back, back_r, pill, 11.2, FontRole::Medium, AlignX::Center, true, 236, 238, 244, 0.94 * alpha);
+            return;
+        }
+
+        self.draw_text(
+            pm,
+            &format!("{} ({})", s.shelf_title, frame.shelf.len()),
+            DipRect::from_xywh(x0 + 18.0, y0 + 50.0, 240.0, 26.0),
+            pill,
+            14.0,
+            FontRole::SemiBold,
+            AlignX::Leading,
+            true,
+            244,
+            246,
+            250,
+            0.94 * alpha,
+        );
+
+        let total_pages = frame.shelf.len().max(1).div_ceil(4);
+        let page = frame.shelf_page.min(total_pages.saturating_sub(1));
+        if frame.shelf.len() > 4 {
+            let prev_r = DipRect::from_xywh(x0 + 344.0, y0 + 50.0, 26.0, 26.0);
+            self.draw_surface_card(pm, prev_r, 9.0, frame.hover_target == Some(HitTarget::ShelfPage(-1)), false, false, alpha);
+            self.draw_icon_clipped(pm, IconId::ChevronLeft, prev_r.center_x() - 6.0, prev_r.center_y() - 6.0, 12.0, 236, 238, 244, 0.92 * alpha);
+
+            self.draw_text(
+                pm,
+                &format!("{}/{}", page + 1, total_pages),
+                DipRect::from_xywh(x0 + 372.0, y0 + 50.0, 34.0, 26.0),
+                pill,
+                10.8,
+                FontRole::Medium,
+                AlignX::Center,
+                true,
+                192,
+                198,
+                210,
+                0.92 * alpha,
+            );
+
+            let next_r = DipRect::from_xywh(x0 + 408.0, y0 + 50.0, 26.0, 26.0);
+            self.draw_surface_card(pm, next_r, 9.0, frame.hover_target == Some(HitTarget::ShelfPage(1)), false, false, alpha);
+            self.draw_icon_clipped(pm, IconId::ChevronRight, next_r.center_x() - 6.0, next_r.center_y() - 6.0, 12.0, 236, 238, 244, 0.92 * alpha);
+        }
+
         if !frame.shelf.is_empty() {
-            let clr = DipRect::from_xywh(x0 + 456.0, y0 + 52.0, 78.0, 26.0);
+            let clr = DipRect::from_xywh(x0 + 456.0, y0 + 50.0, 78.0, 26.0);
             let hov = frame.hover_target == Some(HitTarget::ShelfClear);
             self.fill_rr(pm, clr, 11.0, 229, 72, 77, if hov { 0.24 * alpha } else { 0.14 * alpha });
-            self.draw_text(pm, "Clear", clr, pill, 11.5, FontRole::Medium, AlignX::Center, true, 244, 180, 182, 0.96 * alpha);
+            self.draw_text(pm, s.shelf_clear, clr, pill, 11.5, FontRole::Medium, AlignX::Center, true, 244, 180, 182, 0.96 * alpha);
         }
         if frame.shelf.is_empty() {
-            let zone = DipRect::from_xywh(x0 + 18.0, y0 + 92.0, 516.0, 204.0);
+            let zone = DipRect::from_xywh(x0 + 18.0, y0 + 88.0, 516.0, 212.0);
             self.draw_surface_card(pm, zone, 20.0, frame.shelf_drag_over, false, !frame.shelf_drag_over, alpha);
             self.draw_icon_clipped(pm, IconId::Shelf, pill.center_x() - 18.0, y0 + 148.0, 36.0, 232, 234, 238, 0.78 * alpha);
             self.draw_text(
                 pm,
-                if frame.shelf_drag_over { "Release to drop onto Shelf" } else { "Drag & drop files onto the pill to stash & drag out" },
+                if frame.shelf_drag_over { s.shelf_drop_release } else { s.shelf_drop_hint },
                 DipRect::from_xywh(x0 + 28.0, y0 + 196.0, 496.0, 24.0),
                 pill,
-                13.0,
+                12.5,
                 FontRole::Regular,
                 AlignX::Center,
                 true,
@@ -5902,18 +6160,127 @@ impl RenderAssets {
             );
             return;
         }
-        for (i, item) in frame.shelf.iter().take(5).enumerate() {
-            let ry = y0 + 92.0 + (i as f32) * 40.0;
-            let row = DipRect::from_xywh(x0 + 18.0, ry, 478.0, 34.0);
-            let row_hov = frame.hover_target == Some(HitTarget::ShelfOpen(i));
-            self.draw_surface_card(pm, row, 10.0, row_hov, false, false, alpha);
-            self.draw_text(pm, &item.display_name, DipRect::from_xywh(row.left + 12.0, row.top, 356.0, 34.0), pill, 12.0, FontRole::Medium, AlignX::Leading, true, 242, 244, 248, 0.94 * alpha);
-            self.draw_text(pm, &item.size_label, DipRect::from_xywh(row.left + 378.0, row.top, 88.0, 34.0), pill, 11.0, FontRole::Regular, AlignX::Trailing, true, 168, 174, 184, 0.90 * alpha);
-            let rem_r = DipRect::from_xywh(x0 + 502.0, ry, 32.0, 34.0);
-            if frame.hover_target == Some(HitTarget::ShelfRemove(i)) {
-                self.fill_rr(pm, rem_r, 10.0, 229, 72, 77, 0.22 * alpha);
+
+        let start = page * 4;
+        let end = frame.shelf.len().min(start + 4);
+        for (slot, real_idx) in (start..end).enumerate() {
+            let item = &frame.shelf[real_idx];
+            let col = (slot % 2) as f32;
+            let row = (slot / 2) as f32;
+            let cx = x0 + 18.0 + col * 262.0;
+            let cy = y0 + 84.0 + row * 116.0;
+            let card = DipRect::from_xywh(cx, cy, 254.0, 108.0);
+            let card_hov = frame.hover_target == Some(HitTarget::ShelfOpen(real_idx));
+            self.draw_surface_card(pm, card, 14.0, card_hov, false, false, alpha);
+
+            let prev_box = DipRect::from_xywh(cx + 5.0, cy + 5.0, 244.0, 71.0);
+            let key = (item.path.clone(), item.modified_unix_secs);
+            if item.is_image {
+                if let Some(tex) = self.shelf_thumbs.get(&key) {
+                    let clip_mask = self.active_clip_mask(pm.width(), pm.height());
+                    Self::draw_rounded_pixmap_fit(
+                        pm,
+                        self.scale,
+                        tex,
+                        prev_box,
+                        10.0,
+                        alpha,
+                        self.active_clip_px,
+                        clip_mask,
+                        false,
+                    );
+                } else {
+                    self.draw_surface_card(pm, prev_box, 10.0, false, false, true, alpha);
+                    self.draw_icon_clipped(
+                        pm,
+                        IconId::Screenshot,
+                        prev_box.center_x() - 12.0,
+                        prev_box.center_y() - 12.0,
+                        24.0,
+                        196,
+                        202,
+                        214,
+                        0.78 * alpha,
+                    );
+                }
+            } else {
+                self.draw_surface_card(pm, prev_box, 10.0, false, false, true, alpha);
+                self.draw_icon_clipped(
+                    pm,
+                    if item.is_dir { IconId::Shelf } else { IconId::Notes },
+                    prev_box.center_x() - 14.0,
+                    prev_box.center_y() - 14.0,
+                    28.0,
+                    220,
+                    224,
+                    234,
+                    0.85 * alpha,
+                );
             }
-            self.draw_icon_clipped(pm, IconId::Close, rem_r.left + 8.0, rem_r.top + 9.0, 16.0, 220, 224, 232, 0.78 * alpha);
+
+            let age = frame.now_unix_secs.saturating_sub(item.modified_unix_secs);
+            let age_str = format_relative_age(frame.language, age);
+            let size_txt = if item.is_dir { s.shelf_folder } else { &item.size_label };
+            let (primary_lbl, sub_lbl) = if item.is_screenshot {
+                let left = if item.time_label.is_empty() {
+                    age_str
+                } else {
+                    format!("{} · {}", item.time_label, age_str)
+                };
+                (left, size_txt.to_string())
+            } else {
+                let right = if item.time_label.is_empty() {
+                    size_txt.to_string()
+                } else {
+                    format!("{} · {}", item.time_label, size_txt)
+                };
+                (item.display_name.clone(), right)
+            };
+
+            self.draw_text(
+                pm,
+                &primary_lbl,
+                DipRect::from_xywh(cx + 10.0, cy + 79.0, 146.0, 24.0),
+                pill,
+                10.8,
+                FontRole::Medium,
+                AlignX::Leading,
+                true,
+                242,
+                244,
+                248,
+                0.95 * alpha,
+            );
+            self.draw_text(
+                pm,
+                &sub_lbl,
+                DipRect::from_xywh(cx + 156.0, cy + 79.0, 66.0, 24.0),
+                pill,
+                9.8,
+                FontRole::Regular,
+                AlignX::Trailing,
+                true,
+                172,
+                178,
+                190,
+                0.90 * alpha,
+            );
+
+            let rem_r = DipRect::from_xywh(cx + 226.0, cy + 80.0, 24.0, 24.0);
+            if frame.hover_target == Some(HitTarget::ShelfRemove(real_idx)) {
+                self.fill_rr(pm, rem_r, 8.0, 229, 72, 77, 0.24 * alpha);
+            }
+            self.draw_icon_clipped(
+                pm,
+                IconId::Close,
+                rem_r.center_x() - 6.0,
+                rem_r.center_y() - 6.0,
+                12.0,
+                220,
+                224,
+                232,
+                0.82 * alpha,
+            );
         }
     }
 
@@ -6239,7 +6606,9 @@ mod tests {
             let regions = expanded_hit_regions(
                 pill,
                 tab,
-                4,
+                6,
+                0,
+                None,
                 8,
                 4,
                 4,
@@ -6336,6 +6705,7 @@ mod tests {
             clock_font_preset: FontPreset::Manrope,
             theme_style: ThemeStyle::Obsidian,
             snowfall_enabled: true,
+            language: UiLanguage::En,
             calendar: &cal,
             selected_date: None,
             home_calendar_open: false,
@@ -6350,6 +6720,8 @@ mod tests {
             focus: &focus,
             shelf: &[],
             shelf_drag_over: false,
+            shelf_page: 0,
+            shelf_preview_idx: None,
             quick_apps: &apps,
             notes: &notes,
             note_draft: "",
@@ -6358,6 +6730,7 @@ mod tests {
             notification: None,
             toast_msg: None,
             now_ms: 12_345,
+            now_unix_secs: 1_800_000_000,
             hover_target: None,
         };
         let mid_frame = RenderFrameData {
@@ -6450,6 +6823,7 @@ mod tests {
             clock_font_preset: FontPreset::Manrope,
             theme_style: ThemeStyle::Obsidian,
             snowfall_enabled: false,
+            language: UiLanguage::En,
             calendar: &cal,
             selected_date: None,
             home_calendar_open: false,
@@ -6464,6 +6838,8 @@ mod tests {
             focus: &focus,
             shelf: &[],
             shelf_drag_over: false,
+            shelf_page: 0,
+            shelf_preview_idx: None,
             quick_apps: &apps,
             notes: &notes,
             note_draft: "",
@@ -6472,6 +6848,7 @@ mod tests {
             notification: None,
             toast_msg: None,
             now_ms: 12_345,
+            now_unix_secs: 1_800_000_000,
             hover_target: None,
         };
 
@@ -6683,6 +7060,7 @@ mod tests {
             clock_font_preset: FontPreset::Manrope,
             theme_style: ThemeStyle::Obsidian,
             snowfall_enabled: false,
+            language: UiLanguage::En,
             calendar: &cal,
             selected_date: None,
             home_calendar_open: false,
@@ -6697,6 +7075,8 @@ mod tests {
             focus: &focus,
             shelf: &[],
             shelf_drag_over: false,
+            shelf_page: 0,
+            shelf_preview_idx: None,
             quick_apps: &apps,
             notes: &[],
             note_draft: "",
@@ -6705,6 +7085,7 @@ mod tests {
             notification: None,
             toast_msg: None,
             now_ms: 5_000,
+            now_unix_secs: 1_800_000_000,
             hover_target: None,
         };
         let silent_lit = r.render_to_pixmap(&silent_frame)
@@ -6738,6 +7119,8 @@ mod tests {
             &mid,
             IslandTab::Home,
             0,
+            0,
+            None,
             8,
             0,
             0,
@@ -6823,6 +7206,7 @@ mod tests {
                 clock_font_preset: FontPreset::Manrope,
                 theme_style: ThemeStyle::Obsidian,
                 snowfall_enabled: true,
+                language: UiLanguage::En,
                 calendar: &cal,
                 selected_date: None,
                 home_calendar_open: false,
@@ -6837,6 +7221,8 @@ mod tests {
                 focus: &focus,
                 shelf: &[],
                 shelf_drag_over: false,
+                shelf_page: 0,
+                shelf_preview_idx: None,
                 quick_apps: &apps,
                 notes: &notes,
                 note_draft: "",
@@ -6845,6 +7231,7 @@ mod tests {
                 notification: None,
                 toast_msg: None,
                 now_ms,
+                now_unix_secs: 1_800_000_000,
                 hover_target: None,
             };
             {
@@ -6983,6 +7370,7 @@ mod tests {
             clock_font_preset: FontPreset::Manrope,
             theme_style: ThemeStyle::Obsidian,
             snowfall_enabled: true,
+            language: UiLanguage::En,
             calendar: &cal,
             selected_date: Some((2026, 12, 12)),
             home_calendar_open: false,
@@ -6997,6 +7385,8 @@ mod tests {
             focus: &focus,
             shelf: &[],
             shelf_drag_over: false,
+            shelf_page: 0,
+            shelf_preview_idx: None,
             quick_apps: &apps,
             notes: &notes,
             note_draft: "",
@@ -7005,6 +7395,7 @@ mod tests {
             notification: None,
             toast_msg: None,
             now_ms: 2_000,
+            now_unix_secs: 1_800_000_000,
             hover_target: None,
         };
         let px_a = r.render_to_pixmap(&base).to_vec();
@@ -7104,7 +7495,7 @@ mod tests {
             IslandVisualState::Expanded,
             &PillLayout { rects: vec![pill], radius_dip: EXPANDED_R_DIP },
             IslandTab::NowPlaying,
-            0, 8, 0, 0, false, 0, 0.0, false, false, false,
+            0, 0, None, 8, 0, 0, false, 0, 0.0, false, false, false,
         );
         assert_eq!(hit_badge, Some(HitTarget::VolumeMute));
 
@@ -7116,7 +7507,7 @@ mod tests {
                 IslandVisualState::Expanded,
                 &PillLayout { rects: vec![pill], radius_dip: EXPANDED_R_DIP },
                 IslandTab::NowPlaying,
-                0, 8, 0, 0, false, 0, 1.0, false, false, false,
+                0, 0, None, 8, 0, 0, false, 0, 1.0, false, false, false,
             );
             assert_eq!(hit_bar, Some(HitTarget::VolumeBar));
         }
@@ -7127,8 +7518,20 @@ mod tests {
             IslandVisualState::Expanded,
             &PillLayout { rects: vec![pill], radius_dip: EXPANDED_R_DIP },
             IslandTab::Home,
-            0, 8, 0, 0, false, 0, 0.0, false, false, false,
+            0, 0, None, 8, 0, 0, false, 0, 0.0, false, false, false,
         );
         assert_ne!(hit_today, Some(HitTarget::SelectToday));
+
+        // Shelf lightbox non-overlap + card remove separation
+        let prev_regions = expanded_hit_regions(
+            pill, IslandTab::Shelf, 4, 0, Some(0), 8, 0, 0, false, 0, 0.0, false, false, false,
+        );
+        assert!(prev_regions.iter().any(|r| r.target == HitTarget::ShelfPreviewCopy(0)));
+        assert!(prev_regions.iter().any(|r| r.target == HitTarget::ShelfPreviewClose));
+        for (i, a) in prev_regions.iter().enumerate() {
+            for b in &prev_regions[i + 1..] {
+                assert!(!a.rect.overlaps(b.rect), "lightbox overlap: {:?} vs {:?}", a.target, b.target);
+            }
+        }
     }
 }

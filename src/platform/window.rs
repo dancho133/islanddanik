@@ -1,6 +1,6 @@
 use crate::config::{
     AppConfig, DockPosition, EqColorMode, QuickAppKind, ThemeStyle, UiLanguage, app_data_dir,
-    legacy_app_data_dir, load_config_with_migration, save_config,
+    legacy_app_data_dir, load_config_with_migration_info, save_config,
 };
 use crate::i18n::tr;
 use crate::logging::log_line;
@@ -21,7 +21,8 @@ use crate::platform::tray::{
 };
 use crate::platform::{
     SENSOR_AUDIO, SENSOR_BATTERY, SENSOR_GAMEMODE, SENSOR_MEDIA, SENSOR_NOTIFICATION,
-    WM_APP_SCREENSHOT_DONE, WM_APP_SENSOR, WM_APP_SHELF_DRAG_OVER, WM_APP_SHELF_DROP, WM_APP_TRAY,
+    SENSOR_SHELF, WM_APP_SCREENSHOT_DONE, WM_APP_SENSOR, WM_APP_SHELF_DRAG_OVER,
+    WM_APP_SHELF_DROP, WM_APP_TRAY,
 };
 use crate::sensors::audio::{AppAudioSession, AudioMonitor, EQ_BANDS};
 use crate::sensors::battery::BatteryMonitor;
@@ -32,11 +33,13 @@ use crate::services::calendar::{
     CalendarSnapshot, build_calendar_snapshot_lang, date_key, short_date_label_lang,
 };
 use crate::services::clipboard::{
-    ClipboardHistory, read_clipboard_text_if_allowed, write_clipboard_text,
+    ClipboardHistory, read_clipboard_text_if_allowed, write_clipboard_bgra_dib,
+    write_clipboard_text,
 };
 use crate::services::notes::{NotesStore, load_notes, notes_file_path, save_notes};
 use crate::services::shelf::{
-    FileShelf, ShelfDropGuard, begin_shelf_drag_out, extract_paths_from_hdrop, open_shelf_item,
+    FileShelf, ShelfDropGuard, ShelfThumbWorker, begin_shelf_drag_out, current_unix_secs,
+    decode_image_file_bgra, extract_paths_from_hdrop, open_shelf_item,
 };
 use crate::services::timer::{FocusPhase, FocusTimer, TimerMode};
 use crate::ui::renderer::{
@@ -402,8 +405,11 @@ struct AppController {
     arbiter: Arbiter,
     focus: FocusTimer,
     shelf: FileShelf,
+    shelf_thumbs: ShelfThumbWorker,
     shelf_drop: ShelfDropGuard,
     shelf_drag_over: bool,
+    shelf_page: usize,
+    shelf_preview_idx: Option<usize>,
     eq_levels: [f32; EQ_BANDS],
     eq_settling: bool,
     media: MediaMonitor,
@@ -1151,6 +1157,7 @@ impl AppController {
             clock_font_preset: self.cfg.clock_font_preset,
             theme_style: self.cfg.theme_style,
             snowfall_enabled: self.cfg.snowfall_enabled,
+            language: self.cfg.language,
             calendar: &self.cached_calendar,
             selected_date: self.selected_date,
             home_calendar_open: self.home_calendar_open,
@@ -1165,6 +1172,8 @@ impl AppController {
             focus: &self.focus,
             shelf: self.shelf.items(),
             shelf_drag_over: self.shelf_drag_over,
+            shelf_page: self.shelf_page,
+            shelf_preview_idx: self.shelf_preview_idx,
             quick_apps: &self.cfg.quick_apps,
             notes: &self.notes.items,
             note_draft: &self.note_draft,
@@ -1173,6 +1182,7 @@ impl AppController {
             notification: notif_ref,
             toast_msg: toast_str,
             now_ms,
+            now_unix_secs: current_unix_secs(),
             hover_target: self.hover_target,
         };
 
@@ -1311,6 +1321,11 @@ impl AppController {
             HitTarget::Tab(tab) => {
                 self.arbiter.active_tab = tab;
                 self.mixer_open = false;
+                if tab != IslandTab::Shelf {
+                    self.shelf_preview_idx = None;
+                } else {
+                    self.shelf_thumbs.request_missing(self.shelf.items());
+                }
                 if tab == IslandTab::Devices {
                     self.battery_poll_tick_ms = now_ms;
                     self.battery.trigger_refresh();
@@ -1319,7 +1334,10 @@ impl AppController {
                     self.cached_app_sessions = self.audio.sessions_snapshot();
                 }
             }
-            HitTarget::Collapse => self.arbiter.collapse(),
+            HitTarget::Collapse => {
+                self.shelf_preview_idx = None;
+                self.arbiter.collapse();
+            }
             HitTarget::HideOverlay => self.toggle_user_hidden(),
             HitTarget::ScreenshotTrigger => self.trigger_screenshot(),
             HitTarget::PinToggle => {
@@ -1410,17 +1428,54 @@ impl AppController {
             }
             HitTarget::ShelfOpen(idx) => {
                 if let Some(item) = self.shelf.items().get(idx) {
-                    open_shelf_item(&item.path);
+                    if item.is_image {
+                        self.shelf_preview_idx = Some(idx);
+                        self.shelf_thumbs.request_missing(self.shelf.items());
+                    } else {
+                        open_shelf_item(&item.path);
+                    }
                 }
             }
             HitTarget::ShelfRemove(idx) => {
                 if self.shelf.remove_at(idx) {
+                    let max_page = self.shelf.items().len().max(1).div_ceil(4).saturating_sub(1);
+                    self.shelf_page = self.shelf_page.min(max_page);
+                    if self.shelf_preview_idx == Some(idx) {
+                        self.shelf_preview_idx = None;
+                    } else if let Some(p) = self.shelf_preview_idx
+                        && p > idx
+                    {
+                        self.shelf_preview_idx = Some(p - 1);
+                    }
                     self.save_cfg();
                 }
             }
             HitTarget::ShelfClear => {
                 self.shelf.clear();
+                self.shelf_page = 0;
+                self.shelf_preview_idx = None;
                 self.save_cfg();
+            }
+            HitTarget::ShelfPage(delta) => {
+                let total_pages = self.shelf.items().len().max(1).div_ceil(4);
+                let cur = self.shelf_page.min(total_pages.saturating_sub(1)) as i32;
+                self.shelf_page = (cur + delta).clamp(0, total_pages.saturating_sub(1) as i32) as usize;
+            }
+            HitTarget::ShelfPreviewCopy(idx) => {
+                if let Some(item) = self.shelf.items().get(idx).cloned()
+                    && let Some(full) = decode_image_file_bgra(&item.path, 4096, 4096, false)
+                    && write_clipboard_bgra_dib(self.hwnd, &full.bgra_premul, full.width, full.height)
+                {
+                    self.show_toast(tr(self.cfg.language).shelf_copied_img, now_ms);
+                }
+            }
+            HitTarget::ShelfPreviewExternal(idx) => {
+                if let Some(item) = self.shelf.items().get(idx) {
+                    open_shelf_item(&item.path);
+                }
+            }
+            HitTarget::ShelfPreviewClose => {
+                self.shelf_preview_idx = None;
             }
             HitTarget::NoteInputFocus => self.focus_note_input(),
             HitTarget::NoteAddSubmit => {
@@ -1839,6 +1894,11 @@ impl AppController {
                             self.arbiter.on_notification_event(now_ms);
                         }
                     }
+                    SENSOR_SHELF => {
+                        for (path, mtime, thumb) in self.shelf_thumbs.take_ready() {
+                            self.shelf.apply_thumb(&path, mtime, thumb);
+                        }
+                    }
                     SENSOR_MEDIA | SENSOR_BATTERY => {}
                     _ => {}
                 }
@@ -1851,11 +1911,14 @@ impl AppController {
                 match take_last_screenshot_result() {
                     Some(Ok(Some(png_path))) => {
                         if self.shelf.add_paths(vec![png_path]) > 0 {
+                            self.shelf_page = 0;
+                            self.shelf_preview_idx = None;
+                            self.shelf_thumbs.request_missing(self.shelf.items());
                             self.save_cfg();
                         }
                         self.arbiter.user_hidden = false;
                         self.arbiter.expand_tab(IslandTab::Shelf);
-                        self.show_toast("Captured to Clipboard!", now_ms);
+                        self.show_toast(tr(self.cfg.language).shelf_screenshot_saved, now_ms);
                     }
                     Some(Ok(None)) => {}
                     Some(Err(err)) => {
@@ -1995,6 +2058,8 @@ impl AppController {
                     &layout,
                     self.arbiter.active_tab,
                     snap.shelf_count,
+                    self.shelf_page,
+                    self.shelf_preview_idx,
                     self.cfg.quick_apps.len(),
                     self.visible_note_ids().len(),
                     self.clipboard.entries().len(),
@@ -2083,6 +2148,8 @@ impl AppController {
                     &layout,
                     self.arbiter.active_tab,
                     snap.shelf_count,
+                    self.shelf_page,
+                    self.shelf_preview_idx,
                     self.cfg.quick_apps.len(),
                     self.visible_note_ids().len(),
                     self.clipboard.entries().len(),
@@ -2133,6 +2200,8 @@ impl AppController {
                     &layout,
                     self.arbiter.active_tab,
                     snap.shelf_count,
+                    self.shelf_page,
+                    self.shelf_preview_idx,
                     self.cfg.quick_apps.len(),
                     self.visible_note_ids().len(),
                     self.clipboard.entries().len(),
@@ -2167,6 +2236,8 @@ impl AppController {
                     &layout,
                     self.arbiter.active_tab,
                     snap.shelf_count,
+                    self.shelf_page,
+                    self.shelf_preview_idx,
                     self.cfg.quick_apps.len(),
                     self.visible_note_ids().len(),
                     self.clipboard.entries().len(),
@@ -2313,10 +2384,13 @@ impl AppController {
                     self.shelf_drop.take_dropped_paths()
                 };
                 if !paths.is_empty() && self.shelf.add_paths(paths) > 0 {
+                    self.shelf_page = 0;
+                    self.shelf_preview_idx = None;
+                    self.shelf_thumbs.request_missing(self.shelf.items());
                     self.save_cfg();
                     self.arbiter.user_hidden = false;
                     self.arbiter.expand_tab(IslandTab::Shelf);
-                    self.show_toast("Added to Shelf", self.clock.now_ms());
+                    self.show_toast(tr(self.cfg.language).shelf_added, self.clock.now_ms());
                 }
                 self.dirty = true;
                 self.on_frame_tick();
@@ -2452,7 +2526,7 @@ pub fn run_overlay_app() -> Result<(), String> {
     }
     let cfg_path = data_dir.join("settings.json");
     let legacy_cfg_path = legacy_app_data_dir().join("settings.json");
-    let cfg = load_config_with_migration(&cfg_path, &legacy_cfg_path);
+    let (mut cfg, prev_cfg_ver) = load_config_with_migration_info(&cfg_path, &legacy_cfg_path);
     let notes_path = notes_file_path(&data_dir);
     let notes = load_notes(&notes_path);
 
@@ -2546,7 +2620,13 @@ pub fn run_overlay_app() -> Result<(), String> {
         let mut arbiter = Arbiter::new(cfg.user_hidden);
         arbiter.sync_screen_target(bounds[0] as f32, bounds[1] as f32, false);
         let focus = FocusTimer::new(cfg.focus_minutes);
-        let shelf = FileShelf::from_config_paths(&cfg.shelf_paths);
+        let shelf = FileShelf::from_config_paths_migrated(&cfg.shelf_paths, prev_cfg_ver < 6);
+        if prev_cfg_ver < 6 {
+            cfg.shelf_paths = shelf.config_paths();
+            let _ = save_config(&cfg_path, &cfg);
+        }
+        let shelf_thumbs = ShelfThumbWorker::start(hwnd_raw);
+        shelf_thumbs.request_missing(shelf.items());
         let media = MediaMonitor::start(hwnd_raw);
         let audio = AudioMonitor::start(hwnd_raw);
         let battery = BatteryMonitor::start(hwnd_raw);
@@ -2579,8 +2659,11 @@ pub fn run_overlay_app() -> Result<(), String> {
             arbiter,
             focus,
             shelf,
+            shelf_thumbs,
             shelf_drop,
             shelf_drag_over: false,
+            shelf_page: 0,
+            shelf_preview_idx: None,
             eq_levels: [0.0; EQ_BANDS],
             eq_settling: false,
             media,
