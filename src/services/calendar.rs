@@ -1,3 +1,6 @@
+use crate::config::UiLanguage;
+use crate::i18n::tr;
+
 /// Pure integer Gregorian calendar math for Light Island's Home date header,
 /// 7-day Monday-first week strip, and 7x6 inline month calendar grid.
 /// Zero external crates; safe across year boundaries and leap years.
@@ -67,51 +70,38 @@ pub fn days_in_month(year: i32, month: u32) -> u32 {
 }
 
 pub fn weekday_name_monday0(mon0: u32) -> &'static str {
-    match mon0 % 7 {
-        0 => "Monday",
-        1 => "Tuesday",
-        2 => "Wednesday",
-        3 => "Thursday",
-        4 => "Friday",
-        5 => "Saturday",
-        _ => "Sunday",
-    }
+    weekday_name_monday0_lang(mon0, UiLanguage::En)
+}
+
+pub fn weekday_name_monday0_lang(mon0: u32, lang: UiLanguage) -> &'static str {
+    tr(lang).weekday_names[(mon0 % 7) as usize]
 }
 
 pub fn month_name(month: u32) -> &'static str {
-    match month {
-        1 => "January",
-        2 => "February",
-        3 => "March",
-        4 => "April",
-        5 => "May",
-        6 => "June",
-        7 => "July",
-        8 => "August",
-        9 => "September",
-        10 => "October",
-        11 => "November",
-        12 => "December",
-        _ => "Month",
-    }
+    month_name_lang(month, UiLanguage::En)
+}
+
+pub fn month_name_lang(month: u32, lang: UiLanguage) -> &'static str {
+    let idx = month.saturating_sub(1) as usize;
+    tr(lang).month_names.get(idx).copied().unwrap_or("Month")
+}
+
+pub fn month_genitive_lang(month: u32, lang: UiLanguage) -> &'static str {
+    let idx = month.saturating_sub(1) as usize;
+    tr(lang).month_genitive_names.get(idx).copied().unwrap_or("Month")
 }
 
 pub fn short_month_name(month: u32) -> &'static str {
-    match month {
-        1 => "Jan",
-        2 => "Feb",
-        3 => "Mar",
-        4 => "Apr",
-        5 => "May",
-        6 => "Jun",
-        7 => "Jul",
-        8 => "Aug",
-        9 => "Sep",
-        10 => "Oct",
-        11 => "Nov",
-        12 => "Dec",
-        _ => "Mon",
-    }
+    short_month_name_lang(month, UiLanguage::En)
+}
+
+pub fn short_month_name_lang(month: u32, lang: UiLanguage) -> &'static str {
+    let idx = month.saturating_sub(1) as usize;
+    tr(lang).short_months.get(idx).copied().unwrap_or("Mon")
+}
+
+pub fn short_dow_lang(lang: UiLanguage) -> &'static [&'static str; 7] {
+    &tr(lang).short_dow
 }
 
 #[inline]
@@ -121,8 +111,18 @@ pub fn date_key(year: i32, month: u32, day: u32) -> String {
 
 #[inline]
 pub fn short_date_label(year: i32, month: u32, day: u32) -> String {
+    short_date_label_lang(year, month, day, UiLanguage::En)
+}
+
+#[inline]
+pub fn short_date_label_lang(year: i32, month: u32, day: u32, lang: UiLanguage) -> String {
     let mon0 = weekday_mon0(year, month, day);
-    format!("{} {} {}", SHORT_DOW[mon0 as usize], short_month_name(month), day)
+    format!(
+        "{} {} {}",
+        short_dow_lang(lang)[mon0 as usize],
+        short_month_name_lang(month, lang),
+        day
+    )
 }
 
 /// Howard Hinnant's Euclidean civil-to-days algorithm (days since 1970-01-01).
@@ -171,22 +171,41 @@ pub fn build_calendar_snapshot(
     today_day: u32,
     month_offset: i32,
 ) -> CalendarSnapshot {
+    build_calendar_snapshot_lang(today_year, today_month, today_day, month_offset, UiLanguage::En)
+}
+
+pub fn build_calendar_snapshot_lang(
+    today_year: i32,
+    today_month: u32,
+    today_day: u32,
+    month_offset: i32,
+    lang: UiLanguage,
+) -> CalendarSnapshot {
     let today_month = today_month.clamp(1, 12);
     let max_today = days_in_month(today_year, today_month);
     let today_day = today_day.clamp(1, max_today);
+    let dows = short_dow_lang(lang);
 
     let today_mon0 = weekday_mon0(today_year, today_month, today_day);
-    let header_label = format!(
-        "{}, {} {}",
-        weekday_name_monday0(today_mon0),
-        month_name(today_month),
-        today_day
-    );
+    let header_label = match lang {
+        UiLanguage::En => format!(
+            "{}, {} {}",
+            weekday_name_monday0_lang(today_mon0, lang),
+            month_name_lang(today_month, lang),
+            today_day
+        ),
+        UiLanguage::Ru => format!(
+            "{}, {} {}",
+            weekday_name_monday0_lang(today_mon0, lang),
+            today_day,
+            month_genitive_lang(today_month, lang)
+        ),
+    };
 
     let today_days = days_from_civil(today_year, today_month, today_day);
     let week_start_days = today_days - (today_mon0 as i64);
     let mut week_strip = [WeekDay {
-        short_label: "Mo",
+        short_label: dows[0],
         year: today_year,
         month: today_month,
         day: today_day,
@@ -195,7 +214,7 @@ pub fn build_calendar_snapshot(
     for (idx, slot) in week_strip.iter_mut().enumerate() {
         let (wy, wm, wd) = civil_from_days(week_start_days + (idx as i64));
         *slot = WeekDay {
-            short_label: SHORT_DOW[idx],
+            short_label: dows[idx],
             year: wy,
             month: wm,
             day: wd,
@@ -204,7 +223,7 @@ pub fn build_calendar_snapshot(
     }
 
     let (view_year, view_month) = shift_year_month(today_year, today_month, month_offset);
-    let month_year_label = format!("{} {}", month_name(view_month), view_year);
+    let month_year_label = format!("{} {}", month_name_lang(view_month, lang), view_year);
 
     let first_days = days_from_civil(view_year, view_month, 1);
     let first_mon0 = weekday_mon0(view_year, view_month, 1);
@@ -284,5 +303,18 @@ mod tests {
         assert_eq!(days_in_month(2024, 2), 29);
         assert_eq!(days_in_month(2100, 2), 28);
         assert_eq!(days_in_month(2000, 2), 29);
+    }
+
+    #[test]
+    fn calendar_snapshot_ru_formats_genitive_date_and_weekdays() {
+        let snap = build_calendar_snapshot_lang(2026, 11, 30, 0, crate::config::UiLanguage::Ru);
+        assert_eq!(snap.header_label, "Понедельник, 30 ноября");
+        assert_eq!(snap.month_year_label, "Ноябрь 2026");
+        assert_eq!(snap.week_strip[0].short_label, "Пн");
+        assert_eq!(snap.week_strip[6].short_label, "Вс");
+        assert_eq!(
+            short_date_label_lang(2026, 12, 12, crate::config::UiLanguage::Ru),
+            "Сб дек 12"
+        );
     }
 }

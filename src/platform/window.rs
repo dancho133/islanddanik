@@ -1,7 +1,8 @@
 use crate::config::{
-    AppConfig, DockPosition, EqColorMode, QuickAppKind, ThemeStyle, app_data_dir,
+    AppConfig, DockPosition, EqColorMode, QuickAppKind, ThemeStyle, UiLanguage, app_data_dir,
     legacy_app_data_dir, load_config_with_migration, save_config,
 };
+use crate::i18n::tr;
 use crate::logging::log_line;
 use crate::platform::apps::launch_quick_app;
 use crate::platform::autostart::{is_autostart_enabled, set_autostart_enabled};
@@ -14,8 +15,9 @@ use crate::platform::monitors::{
 use crate::platform::screenshot::{begin_area_screenshot, take_last_screenshot_result};
 use crate::platform::tray::{
     CMD_EXIT, CMD_MONITOR_BASE, CMD_RESET_POS, CMD_SCREENSHOT, CMD_TOGGLE_AUTOSTART,
-    CMD_TOGGLE_CLOCK, CMD_TOGGLE_EXPAND, CMD_TOGGLE_GAMEMODE, CMD_TOGGLE_HIDE, CMD_TOGGLE_LOCK,
-    CMD_TOGGLE_SNOWFALL, TrayIcon, build_tray_tooltip, load_app_icon, show_context_menu,
+    CMD_TOGGLE_CLOCK, CMD_TOGGLE_EXPAND, CMD_TOGGLE_GAMEMODE, CMD_TOGGLE_HIDE,
+    CMD_TOGGLE_LANGUAGE, CMD_TOGGLE_LOCK, CMD_TOGGLE_SNOWFALL, TrayIcon, build_tray_tooltip,
+    load_app_icon, show_context_menu,
 };
 use crate::platform::{
     SENSOR_AUDIO, SENSOR_BATTERY, SENSOR_GAMEMODE, SENSOR_MEDIA, SENSOR_NOTIFICATION,
@@ -26,7 +28,9 @@ use crate::sensors::battery::BatteryMonitor;
 use crate::sensors::media::{MediaCommand, MediaMonitor};
 use crate::sensors::notifications::{NotificationMonitor, ToastNotification};
 use crate::services::arbiter::{ActivitySnapshot, Arbiter, IslandTab, IslandVisualState};
-use crate::services::calendar::{CalendarSnapshot, build_calendar_snapshot, date_key, short_date_label};
+use crate::services::calendar::{
+    CalendarSnapshot, build_calendar_snapshot_lang, date_key, short_date_label_lang,
+};
 use crate::services::clipboard::{
     ClipboardHistory, read_clipboard_text_if_allowed, write_clipboard_text,
 };
@@ -350,6 +354,7 @@ struct MenuSnapshot {
     drag_locked: bool,
     auto_hide_fullscreen: bool,
     snowfall_enabled: bool,
+    language: UiLanguage,
     monitors: Vec<MonitorInfo>,
     active_device: String,
 }
@@ -496,6 +501,7 @@ impl AppController {
         self.tray.update_tooltip(&build_tray_tooltip(
             self.arbiter.user_hidden,
             Some(&self.active_monitor),
+            self.cfg.language,
         ));
     }
 
@@ -1018,8 +1024,13 @@ impl AppController {
         let (cur_yr, cur_mo, cur_day, hh_mm, ss, cur_sec) = local_clock_hms();
         let cal_key = (cur_yr, cur_mo, cur_day, self.home_month_offset);
         if cal_key != self.cached_cal_key {
-            self.cached_calendar =
-                build_calendar_snapshot(cur_yr, cur_mo, cur_day, self.home_month_offset);
+            self.cached_calendar = build_calendar_snapshot_lang(
+                cur_yr,
+                cur_mo,
+                cur_day,
+                self.home_month_offset,
+                self.cfg.language,
+            );
             self.cached_cal_key = cal_key;
             self.dirty = true;
         }
@@ -1225,6 +1236,7 @@ impl AppController {
         self.tray.update_tooltip(&build_tray_tooltip(
             self.arbiter.user_hidden,
             Some(&self.active_monitor),
+            self.cfg.language,
         ));
         self.show_toast("Centered Top", now_ms);
     }
@@ -1248,6 +1260,7 @@ impl AppController {
         self.tray.update_tooltip(&build_tray_tooltip(
             self.arbiter.user_hidden,
             Some(&self.active_monitor),
+            self.cfg.language,
         ));
         self.show_toast("Display Switched", now_ms);
     }
@@ -1550,7 +1563,10 @@ impl AppController {
                         Some((wd.year, wd.month, wd.day))
                     };
                     if !wd.is_today {
-                        self.show_toast(short_date_label(wd.year, wd.month, wd.day), now_ms);
+                        self.show_toast(
+                            short_date_label_lang(wd.year, wd.month, wd.day, self.cfg.language),
+                            now_ms,
+                        );
                     }
                 }
             }
@@ -1569,7 +1585,10 @@ impl AppController {
                         self.home_month_offset = (self.home_month_offset + step).clamp(-24, 24);
                     }
                     if !cell.is_today {
-                        self.show_toast(short_date_label(cell.year, cell.month, cell.day), now_ms);
+                        self.show_toast(
+                            short_date_label_lang(cell.year, cell.month, cell.day, self.cfg.language),
+                            now_ms,
+                        );
                     }
                 }
             }
@@ -1581,6 +1600,26 @@ impl AppController {
         self.dirty = true;
     }
 
+    fn toggle_language(&mut self, now_ms: u64) {
+        self.cfg.language = self.cfg.language.toggle();
+        let (cur_yr, cur_mo, cur_day, _, _, _) = local_clock_hms();
+        self.cached_calendar = build_calendar_snapshot_lang(
+            cur_yr,
+            cur_mo,
+            cur_day,
+            self.home_month_offset,
+            self.cfg.language,
+        );
+        self.cached_cal_key = (cur_yr, cur_mo, cur_day, self.home_month_offset);
+        self.save_cfg();
+        self.tray.update_tooltip(&build_tray_tooltip(
+            self.arbiter.user_hidden,
+            Some(&self.active_monitor),
+            self.cfg.language,
+        ));
+        self.show_toast(tr(self.cfg.language).toast_lang_switched, now_ms);
+    }
+
     fn menu_snapshot(&self) -> MenuSnapshot {
         MenuSnapshot {
             user_hidden: self.arbiter.user_hidden,
@@ -1589,6 +1628,7 @@ impl AppController {
             drag_locked: self.cfg.drag_locked,
             auto_hide_fullscreen: self.cfg.auto_hide_fullscreen,
             snowfall_enabled: self.cfg.snowfall_enabled,
+            language: self.cfg.language,
             monitors: self.monitors.clone(),
             active_device: self.active_monitor.device_name.clone(),
         }
@@ -1624,6 +1664,8 @@ impl AppController {
         } else if cmd == CMD_TOGGLE_SNOWFALL {
             self.cfg.snowfall_enabled = !self.cfg.snowfall_enabled;
             self.save_cfg();
+        } else if cmd == CMD_TOGGLE_LANGUAGE {
+            self.toggle_language(now_ms);
         } else if cmd == CMD_TOGGLE_AUTOSTART {
             let next = !is_autostart_enabled();
             if let Err(err) = set_autostart_enabled(next) {
@@ -1644,6 +1686,7 @@ impl AppController {
                 self.tray.update_tooltip(&build_tray_tooltip(
                     self.arbiter.user_hidden,
                     Some(&self.active_monitor),
+                    self.cfg.language,
                 ));
             }
         }
@@ -1763,6 +1806,7 @@ impl AppController {
         self.tray.update_tooltip(&build_tray_tooltip(
             self.arbiter.user_hidden,
             Some(&self.active_monitor),
+            self.cfg.language,
         ));
         if had_snap_rim {
             self.dirty = true;
@@ -2313,7 +2357,11 @@ unsafe extern "system" fn wnd_proc(
     let tb_msg = TASKBAR_CREATED_MSG.load(Ordering::Relaxed);
     if tb_msg != 0 && msg == tb_msg {
         if let Ok(mut app) = cell.try_borrow_mut() {
-            let tip = build_tray_tooltip(app.arbiter.user_hidden, Some(&app.active_monitor));
+            let tip = build_tray_tooltip(
+                app.arbiter.user_hidden,
+                Some(&app.active_monitor),
+                app.cfg.language,
+            );
             app.tray.recreate(&tip);
         }
         return LRESULT(0);
@@ -2338,6 +2386,7 @@ unsafe extern "system" fn wnd_proc(
                 snap.auto_hide_fullscreen,
                 snap.snowfall_enabled,
                 is_autostart_enabled(),
+                snap.language,
                 &snap.monitors,
                 &snap.active_device,
             );
@@ -2498,13 +2547,16 @@ pub fn run_overlay_app() -> Result<(), String> {
         let audio = AudioMonitor::start(hwnd_raw);
         let battery = BatteryMonitor::start(hwnd_raw);
         let notifications = NotificationMonitor::start(hwnd_raw);
-        let tray = TrayIcon::add(hwnd, &build_tray_tooltip(cfg.user_hidden, Some(&active_monitor)));
+        let tray = TrayIcon::add(
+            hwnd,
+            &build_tray_tooltip(cfg.user_hidden, Some(&active_monitor), cfg.language),
+        );
         let fg_hook = ForegroundHook::install(hwnd_raw);
         let clock = QpcClock::new();
         let (active_refresh_hz, frame_period_qpc) =
             query_display_period_qpc(hwnd, &active_monitor, clock.freq_i64);
         let (init_yr, init_mo, init_day, init_hh_mm, init_ss, init_sec) = local_clock_hms();
-        let init_cal = build_calendar_snapshot(init_yr, init_mo, init_day, 0);
+        let init_cal = build_calendar_snapshot_lang(init_yr, init_mo, init_day, 0, cfg.language);
 
         let initial_dpi = active_monitor.dpi;
         let app_cell = Box::new(RefCell::new(AppController {

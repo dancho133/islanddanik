@@ -1,3 +1,5 @@
+use crate::config::UiLanguage;
+use crate::i18n::tr;
 use crate::platform::WM_APP_TRAY;
 use crate::platform::monitors::MonitorInfo;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
@@ -23,11 +25,13 @@ pub const CMD_TOGGLE_LOCK: u32 = 1007;
 pub const CMD_RESET_POS: u32 = 1008;
 pub const CMD_TOGGLE_GAMEMODE: u32 = 1009;
 pub const CMD_TOGGLE_SNOWFALL: u32 = 1010;
+pub const CMD_TOGGLE_LANGUAGE: u32 = 1011;
 pub const CMD_MONITOR_BASE: u32 = 1100;
 
-pub fn build_tray_tooltip(user_hidden: bool, monitor: Option<&MonitorInfo>) -> String {
-    let state = if user_hidden { "Hidden" } else { "Active" };
-    let mon = monitor.map(|m| m.device_name.as_str()).unwrap_or("Primary");
+pub fn build_tray_tooltip(user_hidden: bool, monitor: Option<&MonitorInfo>, lang: UiLanguage) -> String {
+    let s = tr(lang);
+    let state = if user_hidden { s.tray_hidden } else { s.tray_active };
+    let mon = monitor.map(|m| m.device_name.as_str()).unwrap_or(s.tray_primary);
     format!("Light Island — {} ({})", state, mon)
 }
 
@@ -122,6 +126,7 @@ pub fn show_context_menu(
     auto_hide_fullscreen: bool,
     snowfall_enabled: bool,
     autostart_enabled: bool,
+    lang: UiLanguage,
     monitors: &[MonitorInfo],
     active_device: &str,
 ) -> u32 {
@@ -129,21 +134,19 @@ pub fn show_context_menu(
         let Ok(menu) = CreatePopupMenu() else {
             return 0;
         };
+        let s = tr(lang);
 
-        let show_lbl = HSTRING::from(if user_hidden {
-            "Show Island (Ctrl+Alt+H)"
-        } else {
-            "Hide Island (Ctrl+Alt+H)"
-        });
-        let exp_lbl = HSTRING::from(if expanded { "Collapse" } else { "Expand Home" });
-        let shot_lbl = HSTRING::from("Area Screenshot (Ctrl+Alt+X)");
-        let clock_lbl = HSTRING::from("Show Clock When Idle");
-        let lock_lbl = HSTRING::from("Lock Island Position");
-        let reset_lbl = HSTRING::from("Reset to Top Center");
-        let game_lbl = HSTRING::from("Auto-Hide in Fullscreen");
-        let snow_lbl = HSTRING::from("Winter Snowfall");
-        let start_lbl = HSTRING::from("Start with Windows");
-        let exit_lbl = HSTRING::from("Exit Light Island");
+        let show_lbl = HSTRING::from(if user_hidden { s.tray_show } else { s.tray_hide });
+        let exp_lbl = HSTRING::from(if expanded { s.tray_collapse } else { s.tray_expand });
+        let shot_lbl = HSTRING::from(s.tray_screenshot);
+        let clock_lbl = HSTRING::from(s.tray_idle_clock);
+        let lock_lbl = HSTRING::from(s.tray_lock_pos);
+        let reset_lbl = HSTRING::from(s.tray_reset_pos);
+        let game_lbl = HSTRING::from(s.tray_fullscreen);
+        let snow_lbl = HSTRING::from(s.tray_snowfall);
+        let start_lbl = HSTRING::from(s.tray_autostart);
+        let lang_lbl = HSTRING::from(s.tray_language);
+        let exit_lbl = HSTRING::from(s.tray_exit);
 
         let _ = AppendMenuW(menu, MF_STRING, CMD_TOGGLE_HIDE as usize, &show_lbl);
         let _ = AppendMenuW(menu, MF_STRING, CMD_TOGGLE_EXPAND as usize, &exp_lbl);
@@ -198,11 +201,12 @@ pub fn show_context_menu(
                     &title,
                 );
             }
-            let mon_title = HSTRING::from("Display Monitor");
+            let mon_title = HSTRING::from(s.tray_display_monitor);
             let _ = AppendMenuW(menu, MF_POPUP, sub_menu.0 as usize, &mon_title);
         }
 
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+        let _ = AppendMenuW(menu, MF_STRING, CMD_TOGGLE_LANGUAGE as usize, &lang_lbl);
         let _ = AppendMenuW(
             menu,
             MF_STRING | if autostart_enabled { MF_CHECKED } else { MF_UNCHECKED },
@@ -235,7 +239,8 @@ mod tests {
 
     #[test]
     fn tray_tooltip_describes_visibility_cleanly() {
-        assert!(build_tray_tooltip(false, None).contains("Light Island"));
-        assert!(build_tray_tooltip(true, None).contains("Hidden"));
+        assert!(build_tray_tooltip(false, None, UiLanguage::En).contains("Light Island"));
+        assert!(build_tray_tooltip(true, None, UiLanguage::En).contains("Hidden"));
+        assert!(build_tray_tooltip(true, None, UiLanguage::Ru).contains("Скрыт"));
     }
 }
