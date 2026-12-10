@@ -17,7 +17,8 @@ use std::collections::HashMap;
 use std::mem::size_of;
 use std::sync::Arc;
 use tiny_skia::{
-    Color, FillRule, Mask, Paint, Path, PathBuilder, Pixmap, PixmapMut, SpreadMode, Stroke, Transform,
+    Color, FillRule, GradientStop, Mask, Paint, Path, PathBuilder, Pixmap, PixmapMut, Point,
+    RadialGradient, SpreadMode, Stroke, Transform,
 };
 use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT, SIZE};
 use windows::Win32::Graphics::Gdi::{
@@ -38,40 +39,37 @@ pub const SPLIT_GAP_DIP: f32 = 12.0;
 pub const EXPANDED_W_DIP: f32 = 552.0;
 pub const EXPANDED_H_DIP: f32 = 328.0;
 pub const EXPANDED_R_DIP: f32 = 36.0;
-pub const EXPANDED_RIGHT_EDGE_DIP: f32 = EXPANDED_W_DIP - 22.0;
 pub const SEEK_X_DIP: f32 = 22.0;
 pub const SEEK_W_DIP: f32 = 508.0;
-pub const VOL_CAPSULE_MIN_W_DIP: f32 = 82.0;
-pub const VOL_CAPSULE_MAX_W_DIP: f32 = 160.0;
-pub const VOL_TRACK_VISIBLE_T: f32 = 0.20;
+pub const COVER_SEEK_X_DIP: f32 = 272.0;
+pub const COVER_SEEK_W_DIP: f32 = 258.0;
 
-fn volume_capsule_rect(pill: DipRect, vol_expand_t: f32) -> (DipRect, f32) {
-    let ve = vol_expand_t.clamp(0.0, 1.0);
-    let cap_w = lerp(VOL_CAPSULE_MIN_W_DIP, VOL_CAPSULE_MAX_W_DIP, ve);
-    let cap_x = pill.left + EXPANDED_RIGHT_EDGE_DIP - cap_w;
-    (DipRect::from_xywh(cap_x, pill.top + 206.0, cap_w, 48.0), ve)
+/// Shared seek-bar hitbox geometry for Standard and Spotify Cover-Zoom layouts.
+pub fn seek_track_rect(pill: DipRect, media_cover_zoom: bool) -> DipRect {
+    if media_cover_zoom {
+        DipRect::from_xywh(pill.left + COVER_SEEK_X_DIP, pill.top + 166.0, COVER_SEEK_W_DIP, 22.0)
+    } else {
+        DipRect::from_xywh(pill.left + SEEK_X_DIP, pill.top + 128.0, SEEK_W_DIP, 22.0)
+    }
 }
 
-/// Shared track geometry for both Volume HUD and Now Playing expandable volume slider.
+/// Shared track geometry for Volume HUD, Now Playing Two-Row Deck, and Cover-Zoom View.
 pub fn volume_track_rect(
     pill: DipRect,
     visual: IslandVisualState,
     mixer_open: bool,
-    vol_expand_t: f32,
+    media_cover_zoom: bool,
 ) -> Option<DipRect> {
     match visual {
         IslandVisualState::VolumeHud => {
             let bar_w = (pill.width() - 92.0).max(40.0);
             Some(DipRect::from_xywh(pill.left + 44.0, pill.center_y() - 3.0, bar_w, 6.0))
         }
+        IslandVisualState::Expanded if !mixer_open && media_cover_zoom => {
+            Some(DipRect::from_xywh(pill.left + 316.0, pill.top + 271.0, 166.0, 26.0))
+        }
         IslandVisualState::Expanded if !mixer_open => {
-            let (cap_r, ve) = volume_capsule_rect(pill, vol_expand_t);
-            if ve > 0.12 && cap_r.width() > 96.0 {
-                let track_w = (cap_r.width() - 50.0).max(16.0);
-                Some(DipRect::from_xywh(cap_r.left + 38.0, pill.top + 227.5, track_w, 5.0))
-            } else {
-                None
-            }
+            Some(DipRect::from_xywh(pill.left + 78.0, pill.top + 251.0, 390.0, 40.0))
         }
         _ => None,
     }
@@ -147,6 +145,7 @@ pub enum HitTarget {
     VolumeMute,
     VolumeBar,
     ToggleMixer,
+    ToggleCoverArtView,
     AppVolSlider(u32),
     AppVolMute(u32),
     RefreshDevices,
@@ -173,6 +172,7 @@ pub enum HitTarget {
     ToggleDragLock,
     ToggleIdleClock,
     ToggleIdleSeconds,
+    ToggleCompactClockCycle,
     ToggleAutoHide,
     ToggleAutostart,
     ToggleEqColor,
@@ -365,8 +365,8 @@ pub fn expanded_hit_regions(
     notes_len: usize,
     clips_len: usize,
     mixer_open: bool,
+    media_cover_zoom: bool,
     app_sessions_len: usize,
-    vol_expand_t: f32,
     note_input_focused: bool,
     home_calendar_open: bool,
     has_selected_date: bool,
@@ -550,76 +550,110 @@ pub fn expanded_hit_regions(
             }
         }
         IslandTab::NowPlaying => {
-            regions.push(HitRegion {
-                rect: DipRect::from_xywh(x0 + 456.0, y0 + 54.0, 42.0, 34.0),
-                target: HitTarget::ToggleEqColor,
-            });
-            regions.push(HitRegion {
-                rect: DipRect::from_xywh(x0 + 502.0, y0 + 56.0, 28.0, 28.0),
-                target: HitTarget::DismissMedia,
-            });
-            regions.push(HitRegion {
-                rect: DipRect::from_xywh(x0 + SEEK_X_DIP, y0 + 129.0, SEEK_W_DIP, 24.0),
-                target: HitTarget::SeekBar,
-            });
-
-            if mixer_open {
+            if !mixer_open && media_cover_zoom {
                 regions.push(HitRegion {
-                    rect: DipRect::from_xywh(x0 + 456.0, y0 + 162.0, 74.0, 24.0),
-                    target: HitTarget::ToggleMixer,
+                    rect: DipRect::from_xywh(x0 + 22.0, y0 + 54.0, 232.0, 232.0),
+                    target: HitTarget::ToggleCoverArtView,
                 });
-                for i in 0..app_sessions_len.min(4) {
-                    let ry = y0 + 194.0 + (i as f32) * 28.0;
+                regions.push(HitRegion {
+                    rect: DipRect::from_xywh(x0 + 272.0, y0 + 54.0, 42.0, 28.0),
+                    target: HitTarget::ToggleEqColor,
+                });
+                regions.push(HitRegion {
+                    rect: DipRect::from_xywh(x0 + 448.0, y0 + 54.0, 82.0, 28.0),
+                    target: HitTarget::ToggleCoverArtView,
+                });
+                regions.push(HitRegion {
+                    rect: seek_track_rect(pill, true),
+                    target: HitTarget::SeekBar,
+                });
+                regions.push(HitRegion {
+                    rect: DipRect::from_xywh(x0 + 276.0, y0 + 214.0, 68.0, 44.0),
+                    target: HitTarget::PrevTrack,
+                });
+                regions.push(HitRegion {
+                    rect: DipRect::from_xywh(x0 + 350.0, y0 + 214.0, 102.0, 44.0),
+                    target: HitTarget::PlayPause,
+                });
+                regions.push(HitRegion {
+                    rect: DipRect::from_xywh(x0 + 458.0, y0 + 214.0, 68.0, 44.0),
+                    target: HitTarget::NextTrack,
+                });
+                regions.push(HitRegion {
+                    rect: DipRect::from_xywh(x0 + 276.0, y0 + 271.0, 36.0, 26.0),
+                    target: HitTarget::VolumeMute,
+                });
+                if let Some(track_r) = volume_track_rect(pill, IslandVisualState::Expanded, false, true) {
                     regions.push(HitRegion {
-                        rect: DipRect::from_xywh(x0 + 22.0, ry, 26.0, 22.0),
-                        target: HitTarget::AppVolMute(i as u32),
-                    });
-                    regions.push(HitRegion {
-                        rect: DipRect::from_xywh(x0 + 178.0, ry, 306.0, 22.0),
-                        target: HitTarget::AppVolSlider(i as u32),
+                        rect: track_r,
+                        target: HitTarget::VolumeBar,
                     });
                 }
             } else {
                 regions.push(HitRegion {
-                    rect: DipRect::from_xywh(x0 + 22.0, y0 + 206.0, 108.0, 48.0),
-                    target: HitTarget::Tab(IslandTab::Devices),
+                    rect: DipRect::from_xywh(x0 + 22.0, y0 + 48.0, 76.0, 76.0),
+                    target: HitTarget::ToggleCoverArtView,
                 });
                 regions.push(HitRegion {
-                    rect: DipRect::from_xywh(x0 + 136.0, y0 + 206.0, 48.0, 48.0),
-                    target: HitTarget::ToggleMixer,
+                    rect: DipRect::from_xywh(x0 + 456.0, y0 + 54.0, 42.0, 34.0),
+                    target: HitTarget::ToggleEqColor,
                 });
                 regions.push(HitRegion {
-                    rect: DipRect::from_xywh(x0 + 201.0, y0 + 207.0, 46.0, 46.0),
-                    target: HitTarget::PrevTrack,
+                    rect: DipRect::from_xywh(x0 + 502.0, y0 + 56.0, 28.0, 28.0),
+                    target: HitTarget::DismissMedia,
                 });
                 regions.push(HitRegion {
-                    rect: DipRect::from_xywh(x0 + 250.0, y0 + 204.0, 52.0, 52.0),
-                    target: HitTarget::PlayPause,
+                    rect: seek_track_rect(pill, false),
+                    target: HitTarget::SeekBar,
                 });
-                regions.push(HitRegion {
-                    rect: DipRect::from_xywh(x0 + 305.0, y0 + 207.0, 46.0, 46.0),
-                    target: HitTarget::NextTrack,
-                });
-                let (cap_r, ve) = volume_capsule_rect(pill, vol_expand_t);
-                if ve > VOL_TRACK_VISIBLE_T {
+
+                if mixer_open {
                     regions.push(HitRegion {
-                        rect: DipRect::from_xywh(cap_r.left, cap_r.top, 36.0, cap_r.height()),
-                        target: HitTarget::VolumeMute,
+                        rect: DipRect::from_xywh(x0 + 456.0, y0 + 162.0, 74.0, 24.0),
+                        target: HitTarget::ToggleMixer,
                     });
-                    regions.push(HitRegion {
-                        rect: DipRect::from_xywh(
-                            cap_r.left + 36.0,
-                            cap_r.top,
-                            (cap_r.width() - 36.0).max(1.0),
-                            cap_r.height(),
-                        ),
-                        target: HitTarget::VolumeBar,
-                    });
+                    for i in 0..app_sessions_len.min(4) {
+                        let ry = y0 + 194.0 + (i as f32) * 28.0;
+                        regions.push(HitRegion {
+                            rect: DipRect::from_xywh(x0 + 22.0, ry, 26.0, 22.0),
+                            target: HitTarget::AppVolMute(i as u32),
+                        });
+                        regions.push(HitRegion {
+                            rect: DipRect::from_xywh(x0 + 178.0, ry, 306.0, 22.0),
+                            target: HitTarget::AppVolSlider(i as u32),
+                        });
+                    }
                 } else {
                     regions.push(HitRegion {
-                        rect: cap_r,
+                        rect: DipRect::from_xywh(x0 + 24.0, y0 + 184.0, 136.0, 52.0),
+                        target: HitTarget::Tab(IslandTab::Devices),
+                    });
+                    regions.push(HitRegion {
+                        rect: DipRect::from_xywh(x0 + 168.0, y0 + 184.0, 56.0, 52.0),
+                        target: HitTarget::ToggleMixer,
+                    });
+                    regions.push(HitRegion {
+                        rect: DipRect::from_xywh(x0 + 236.0, y0 + 184.0, 76.0, 52.0),
+                        target: HitTarget::PrevTrack,
+                    });
+                    regions.push(HitRegion {
+                        rect: DipRect::from_xywh(x0 + 322.0, y0 + 184.0, 116.0, 52.0),
+                        target: HitTarget::PlayPause,
+                    });
+                    regions.push(HitRegion {
+                        rect: DipRect::from_xywh(x0 + 448.0, y0 + 184.0, 76.0, 52.0),
+                        target: HitTarget::NextTrack,
+                    });
+                    regions.push(HitRegion {
+                        rect: DipRect::from_xywh(x0 + 28.0, y0 + 251.0, 44.0, 40.0),
                         target: HitTarget::VolumeMute,
                     });
+                    if let Some(track_r) = volume_track_rect(pill, IslandVisualState::Expanded, false, false) {
+                        regions.push(HitRegion {
+                            rect: track_r,
+                            target: HitTarget::VolumeBar,
+                        });
+                    }
                 }
             }
         }
@@ -749,20 +783,20 @@ pub fn expanded_hit_regions(
         IslandTab::Settings => {
             for i in 0..4u8 {
                 regions.push(HitRegion {
-                    rect: DipRect::from_xywh(x0 + 18.0 + (i as f32) * 51.0, y0 + 50.0, 48.0, 26.0),
+                    rect: DipRect::from_xywh(x0 + 18.0 + (i as f32) * 51.0, y0 + 48.0, 48.0, 24.0),
                     target: HitTarget::SetDock(i),
                 });
             }
             regions.push(HitRegion {
-                rect: DipRect::from_xywh(x0 + 224.0, y0 + 50.0, 58.0, 26.0),
+                rect: DipRect::from_xywh(x0 + 224.0, y0 + 48.0, 58.0, 24.0),
                 target: HitTarget::ResetPosition,
             });
             regions.push(HitRegion {
-                rect: DipRect::from_xywh(x0 + 287.0, y0 + 50.0, 166.0, 26.0),
+                rect: DipRect::from_xywh(x0 + 287.0, y0 + 48.0, 166.0, 24.0),
                 target: HitTarget::CycleMonitor,
             });
             regions.push(HitRegion {
-                rect: DipRect::from_xywh(x0 + 458.0, y0 + 50.0, 76.0, 26.0),
+                rect: DipRect::from_xywh(x0 + 458.0, y0 + 48.0, 76.0, 24.0),
                 target: HitTarget::ToggleLanguage,
             });
 
@@ -773,6 +807,7 @@ pub fn expanded_hit_regions(
                 HitTarget::ToggleAutoHide,
                 HitTarget::ToggleAutostart,
                 HitTarget::ToggleSnowfall,
+                HitTarget::ToggleCompactClockCycle,
             ];
             for (idx, tgt) in toggles.iter().enumerate() {
                 let col = (idx % 3) as f32;
@@ -780,20 +815,20 @@ pub fn expanded_hit_regions(
                 regions.push(HitRegion {
                     rect: DipRect::from_xywh(
                         x0 + 18.0 + col * 174.0,
-                        y0 + 82.0 + row * 31.0,
+                        y0 + 76.0 + row * 27.0,
                         168.0,
-                        27.0,
+                        23.0,
                     ),
                     target: *tgt,
                 });
             }
 
             regions.push(HitRegion {
-                rect: DipRect::from_xywh(x0 + 18.0, y0 + 146.0, 254.0, 28.0),
+                rect: DipRect::from_xywh(x0 + 18.0, y0 + 157.0, 254.0, 25.0),
                 target: HitTarget::CycleThemeStyle,
             });
             regions.push(HitRegion {
-                rect: DipRect::from_xywh(x0 + 280.0, y0 + 146.0, 254.0, 28.0),
+                rect: DipRect::from_xywh(x0 + 280.0, y0 + 157.0, 254.0, 25.0),
                 target: HitTarget::ToggleEqColor,
             });
 
@@ -801,13 +836,13 @@ pub fn expanded_hit_regions(
             for (idx, &preset) in FontPreset::ALL.iter().enumerate() {
                 let col = (idx % 3) as f32;
                 let row = (idx / 3) as f32;
-                let fy = y0 + 206.0 + row * 33.0;
+                let fy = y0 + 210.0 + row * 30.0;
                 regions.push(HitRegion {
-                    rect: DipRect::from_xywh(x0 + 24.0 + col * 82.0, fy, 78.0, 29.0),
+                    rect: DipRect::from_xywh(x0 + 24.0 + col * 82.0, fy, 78.0, 26.0),
                     target: HitTarget::SetClockFont(preset),
                 });
                 regions.push(HitRegion {
-                    rect: DipRect::from_xywh(x0 + 286.0 + col * 82.0, fy, 78.0, 29.0),
+                    rect: DipRect::from_xywh(x0 + 286.0 + col * 82.0, fy, 78.0, 26.0),
                     target: HitTarget::SetUiFont(preset),
                 });
             }
@@ -831,8 +866,8 @@ pub fn hit_test(
     notes_len: usize,
     clips_len: usize,
     mixer_open: bool,
+    media_cover_zoom: bool,
     app_sessions_len: usize,
-    vol_expand_t: f32,
     note_input_focused: bool,
     home_calendar_open: bool,
     has_selected_date: bool,
@@ -853,8 +888,8 @@ pub fn hit_test(
             notes_len,
             clips_len,
             mixer_open,
+            media_cover_zoom,
             app_sessions_len,
-            vol_expand_t,
             note_input_focused,
             home_calendar_open,
             has_selected_date,
@@ -883,7 +918,7 @@ pub fn hit_test(
         if mute_r.contains(x_dip, y_dip) {
             return Some(HitTarget::VolumeMute);
         }
-        if let Some(track) = volume_track_rect(pill, state, false, 1.0) {
+        if let Some(track) = volume_track_rect(pill, state, false, false) {
             let bar_r = DipRect::from_xywh(
                 track.left - 4.0,
                 pill.top + 4.0,
@@ -916,6 +951,7 @@ pub struct RenderFrameData<'a> {
     pub snap_preview: Option<DockPosition>,
     pub idle_show_clock: bool,
     pub idle_show_seconds: bool,
+    pub compact_clock_cycle: bool,
     pub auto_hide_fullscreen: bool,
     pub autostart_enabled: bool,
     pub monitor_label: &'a str,
@@ -937,6 +973,7 @@ pub struct RenderFrameData<'a> {
     pub audio: &'a AudioSnapshot,
     pub app_sessions: &'a [AppAudioSession],
     pub mixer_open: bool,
+    pub media_cover_zoom: bool,
     pub batteries: &'a [DeviceBattery],
     pub focus: &'a FocusTimer,
     pub shelf: &'a [ShelfItem],
@@ -2823,13 +2860,37 @@ impl RenderAssets {
         }
     }
 
-    fn sync_shelf_thumbs(&mut self, items: &[ShelfItem]) {
+    fn sync_shelf_thumbs(
+        &mut self,
+        active_tab: IslandTab,
+        items: &[ShelfItem],
+        shelf_page: usize,
+        preview_idx: Option<usize>,
+    ) {
+        if active_tab != IslandTab::Shelf || items.is_empty() {
+            self.shelf_thumbs.clear();
+            return;
+        }
+        let total_pages = items.len().max(1).div_ceil(4);
+        let page = shelf_page.min(total_pages.saturating_sub(1));
+        let start = page * 4;
+        let end = items.len().min(start + 4);
+        let mut active_indices: Vec<usize> = (start..end).collect();
+        if let Some(pi) = preview_idx
+            && pi < items.len()
+            && !active_indices.contains(&pi)
+        {
+            active_indices.push(pi);
+        }
+
         self.shelf_thumbs.retain(|k, _| {
-            items
-                .iter()
-                .any(|i| i.thumb.is_some() && shelf_thumb_key(&i.path, i.modified_unix_secs) == *k)
+            active_indices.iter().any(|&idx| {
+                let i = &items[idx];
+                i.thumb.is_some() && shelf_thumb_key(&i.path, i.modified_unix_secs) == *k
+            })
         });
-        for item in items {
+        for idx in active_indices {
+            let item = &items[idx];
             if let Some(ref thumb) = item.thumb {
                 let key = shelf_thumb_key(&item.path, item.modified_unix_secs);
                 if !self.shelf_thumbs.contains_key(&key)
@@ -4374,7 +4435,7 @@ impl RenderAssets {
 
     fn draw_frame(&mut self, pm: &mut PixmapMut<'_>, frame: &RenderFrameData<'_>, clear_bg: bool) {
         self.sync_cover(&frame.media.cover_key, frame.media.cover.as_deref());
-        self.sync_shelf_thumbs(frame.shelf);
+        self.sync_shelf_thumbs(frame.active_tab, frame.shelf, frame.shelf_page, frame.shelf_preview_idx);
         if let Some(notif) = frame.notification {
             self.sync_notif_avatar(notif.arrived_ms, notif.avatar.as_ref());
         } else {
@@ -4805,7 +4866,7 @@ impl RenderAssets {
             alpha,
         );
 
-        if let Some(track) = volume_track_rect(pill, IslandVisualState::VolumeHud, false, 1.0) {
+        if let Some(track) = volume_track_rect(pill, IslandVisualState::VolumeHud, false, false) {
             self.fill_rr(pm, track, 3.0, 255, 255, 255, 0.16 * alpha);
             if lvl > 0.01 {
                 self.fill_rr(pm, DipRect::from_xywh(track.left, track.top, track.width() * lvl, track.height()), 3.0, 232, 234, 238, 0.94 * alpha);
@@ -4926,7 +4987,54 @@ impl RenderAssets {
         }
     }
 
+    fn draw_expanded_cover_ambient_glow(&self, pm: &mut PixmapMut<'_>, pill: DipRect, alpha: f32) {
+        let Some((c1, c2)) = self.cover_palette else {
+            return;
+        };
+        let scale = self.scale;
+        let px_pill = DipRect::from_xywh(
+            pill.left * scale,
+            pill.top * scale,
+            pill.width() * scale,
+            pill.height() * scale,
+        );
+        let Some(path) = rounded_rect_path(px_pill, EXPANDED_R_DIP * scale) else {
+            return;
+        };
+        let center = Point::from_xy((pill.left + 138.0) * scale, (pill.top + 170.0) * scale);
+        let stops = vec![
+            GradientStop::new(0.0, sk_rgba(self.is_bgra, c1[0], c1[1], c1[2], 0.19 * alpha)),
+            GradientStop::new(0.56, sk_rgba(self.is_bgra, c2[0], c2[1], c2[2], 0.075 * alpha)),
+            GradientStop::new(1.0, sk_rgba(self.is_bgra, c2[0], c2[1], c2[2], 0.0)),
+        ];
+        if let Some(shader) = RadialGradient::new(
+            center,
+            0.0,
+            center,
+            275.0 * scale,
+            stops,
+            SpreadMode::Pad,
+            Transform::identity(),
+        ) {
+            let paint = Paint {
+                shader,
+                anti_alias: true,
+                ..Paint::default()
+            };
+            pm.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+        }
+    }
+
     fn render_expanded_contents(&mut self, pm: &mut PixmapMut<'_>, pill: DipRect, frame: &RenderFrameData<'_>, alpha: f32) {
+        if frame.active_tab == IslandTab::NowPlaying
+            && frame.media_cover_zoom
+            && !frame.mixer_open
+            && frame.theme_style == ThemeStyle::Obsidian
+            && frame.expand_t > 0.90
+            && self.cover_pixmap.is_some()
+        {
+            self.draw_expanded_cover_ambient_glow(pm, pill, alpha);
+        }
         self.render_expanded_header(pm, pill, frame, alpha);
         match frame.active_tab {
             IslandTab::Home => self.render_expanded_home(pm, pill, frame, alpha),
@@ -5687,21 +5795,32 @@ impl RenderAssets {
     }
 
     fn render_expanded_media(&mut self, pm: &mut PixmapMut<'_>, pill: DipRect, frame: &RenderFrameData<'_>, alpha: f32) {
+        if !frame.mixer_open && frame.media_cover_zoom {
+            self.render_expanded_media_cover_zoom(pm, pill, frame, alpha);
+            return;
+        }
         let (x0, y0) = (pill.left, pill.top);
-        let art_rect = DipRect::from_xywh(x0 + 22.0, y0 + 50.0, 74.0, 74.0);
+        let art_rect = DipRect::from_xywh(x0 + 22.0, y0 + 48.0, 76.0, 76.0);
+        let art_hov = frame.hover_target == Some(HitTarget::ToggleCoverArtView);
         self.fill_rr(pm, art_rect, 16.0, 255, 255, 255, 0.09 * alpha);
         if let Some((_, ref cov)) = self.cover_pixmap {
             let clip_mask = self.active_clip_mask(pm.width(), pm.height());
             Self::draw_rounded_pixmap(pm, self.scale, cov, art_rect, 16.0, alpha, self.active_clip_px, clip_mask);
         } else {
-            self.draw_icon_clipped(pm, IconId::Waveform, art_rect.left + 21.0, art_rect.top + 21.0, 32.0, 240, 242, 246, 0.74 * alpha);
+            self.draw_icon_clipped(pm, IconId::Waveform, art_rect.left + 22.0, art_rect.top + 22.0, 32.0, 240, 242, 246, 0.74 * alpha);
+        }
+        if art_hov {
+            self.fill_rr(pm, art_rect, 16.0, 12, 13, 18, 0.34 * alpha);
+            let badge = DipRect::from_xywh(art_rect.right - 24.0, art_rect.bottom - 24.0, 20.0, 20.0);
+            self.fill_rr(pm, badge, 7.0, 240, 242, 246, 0.90 * alpha);
+            self.draw_icon_clipped(pm, IconId::ChevronRight, badge.left + 4.0, badge.top + 4.0, 12.0, 16, 17, 21, 0.96 * alpha);
         }
 
         let s = tr(frame.language);
         let title = if frame.media.title.is_empty() { s.media_nothing_playing } else { &frame.media.title };
         let artist = if frame.media.artist.is_empty() { s.media_source_hint } else { &frame.media.artist };
-        self.draw_text(pm, title, DipRect::from_xywh(x0 + 110.0, y0 + 58.0, 338.0, 26.0), pill, 18.0, FontRole::SemiBold, AlignX::Leading, true, 248, 250, 254, 0.98 * alpha);
-        self.draw_text(pm, artist, DipRect::from_xywh(x0 + 110.0, y0 + 88.0, 338.0, 20.0), pill, 13.5, FontRole::Medium, AlignX::Leading, true, 190, 196, 208, 0.94 * alpha);
+        self.draw_text(pm, title, DipRect::from_xywh(x0 + 112.0, y0 + 54.0, 334.0, 26.0), pill, 18.0, FontRole::SemiBold, AlignX::Leading, true, 248, 250, 254, 0.98 * alpha);
+        self.draw_text(pm, artist, DipRect::from_xywh(x0 + 112.0, y0 + 84.0, 334.0, 20.0), pill, 13.5, FontRole::Medium, AlignX::Leading, true, 190, 196, 208, 0.94 * alpha);
 
         let eq_r = DipRect::from_xywh(x0 + 456.0, y0 + 54.0, 42.0, 34.0);
         if frame.hover_target == Some(HitTarget::ToggleEqColor) {
@@ -5736,8 +5855,8 @@ impl RenderAssets {
             0.0
         };
         let seek_hov = frame.hover_target == Some(HitTarget::SeekBar);
-        let seek_h = if seek_hov { 7.5 } else { 5.5 };
-        let seek_y = y0 + 139.0 - (seek_h - 5.5) * 0.5;
+        let seek_h = if seek_hov { 8.0 } else { 6.0 };
+        let seek_y = y0 + 136.0 - (seek_h - 6.0) * 0.5;
         self.fill_rr(pm, DipRect::from_xywh(x0 + SEEK_X_DIP, seek_y, SEEK_W_DIP, seek_h), seek_h * 0.5, 255, 255, 255, if seek_hov { 0.22 } else { 0.16 } * alpha);
         if frac > 0.0 {
             let (fr, fg, fb) = if frame.media.is_live { (229, 72, 77) } else { (240, 242, 246) };
@@ -5745,16 +5864,16 @@ impl RenderAssets {
         }
         if !frame.media.is_live && frame.media.duration_secs > 0 {
             let kx = x0 + SEEK_X_DIP + SEEK_W_DIP * frac;
-            let kr = if seek_hov { 6.2 } else { 3.6 };
-            self.fill_circle(pm, kx, seek_y + seek_h * 0.5, kr, 248, 250, 254, (if seek_hov { 0.98 } else { 0.85 }) * alpha);
+            let kr = if seek_hov { 6.4 } else { 3.8 };
+            self.fill_circle(pm, kx, seek_y + seek_h * 0.5, kr, 248, 250, 254, (if seek_hov { 0.98 } else { 0.86 }) * alpha);
         }
-        self.draw_text(pm, &format_duration(pos_secs), DipRect::from_xywh(x0 + SEEK_X_DIP, y0 + 152.0, 80.0, 16.0), pill, 11.0, FontRole::Medium, AlignX::Leading, true, 174, 180, 190, 0.92 * alpha);
+        self.draw_text(pm, &format_duration(pos_secs), DipRect::from_xywh(x0 + SEEK_X_DIP, y0 + 148.0, 80.0, 16.0), pill, 11.0, FontRole::Medium, AlignX::Leading, true, 174, 180, 190, 0.92 * alpha);
         let right_lbl = if frame.media.is_live { s.media_live.to_string() } else {
             let rem = frame.media.duration_secs.saturating_sub(pos_secs);
             format!("-{}", format_duration(rem))
         };
         let (rr, rg, rb, ra) = if frame.media.is_live { (229, 72, 77, 0.96) } else { (174, 180, 190, 0.92) };
-        self.draw_text(pm, &right_lbl, DipRect::from_xywh(x0 + SEEK_X_DIP + SEEK_W_DIP - 80.0, y0 + 152.0, 80.0, 16.0), pill, 11.0, FontRole::SemiBold, AlignX::Trailing, true, rr, rg, rb, ra * alpha);
+        self.draw_text(pm, &right_lbl, DipRect::from_xywh(x0 + SEEK_X_DIP + SEEK_W_DIP - 80.0, y0 + 148.0, 80.0, 16.0), pill, 11.0, FontRole::SemiBold, AlignX::Trailing, true, rr, rg, rb, ra * alpha);
 
         if frame.mixer_open {
             self.draw_text(pm, s.media_app_mixer, DipRect::from_xywh(x0 + 22.0, y0 + 163.0, 160.0, 22.0), pill, 12.5, FontRole::SemiBold, AlignX::Leading, true, 242, 244, 248, 0.92 * alpha);
@@ -5791,115 +5910,221 @@ impl RenderAssets {
             return;
         }
 
-        // macOS Control Center / Apple Music Borderless Glass Control Dock
-        let dock_tray = DipRect::from_xywh(x0 + 16.0, y0 + 194.0, 520.0, 72.0);
+        // Balanced Two-Row Control Deck (Row A: Devices, Mixer, Transport; Row B: Full-Width Master Volume Bar)
+        let dock_tray = DipRect::from_xywh(x0 + 16.0, y0 + 172.0, 520.0, 130.0);
         fill_glass_surface_fast(
             pm,
             self.scale,
             dock_tray,
-            28.0,
+            24.0,
             [14, 15, 20],
             [9, 10, 14],
-            0.58 * alpha,
-            0.06 * alpha,
+            0.62 * alpha,
+            0.07 * alpha,
             self.active_clip_px,
             self.is_bgra,
         );
 
-        let dev_pill = DipRect::from_xywh(x0 + 22.0, y0 + 206.0, 108.0, 48.0);
-        self.draw_surface_card(pm, dev_pill, 24.0, frame.hover_target == Some(HitTarget::Tab(IslandTab::Devices)), false, false, alpha);
+        let dev_pill = DipRect::from_xywh(x0 + 24.0, y0 + 184.0, 136.0, 52.0);
+        self.draw_surface_card(pm, dev_pill, 18.0, frame.hover_target == Some(HitTarget::Tab(IslandTab::Devices)), false, false, alpha);
         if let Some(bat) = frame.batteries.first() {
             let pct = bat.percent;
-            self.draw_arc_ring(pm, dev_pill.left + 22.0, dev_pill.center_y(), 11.0, 2.4, (pct as f32) / 100.0, 236, 238, 244, alpha);
-            self.draw_icon_clipped(pm, bat.kind.icon(), dev_pill.left + 15.5, dev_pill.center_y() - 6.5, 13.0, 240, 242, 248, 0.95 * alpha);
-            self.draw_text(pm, &format!("{}%", pct), DipRect::from_xywh(dev_pill.left + 39.0, dev_pill.top, 48.0, 48.0), pill, 12.8, FontRole::SemiBold, AlignX::Leading, true, 240, 242, 246, 0.94 * alpha);
+            self.draw_arc_ring(pm, dev_pill.left + 24.0, dev_pill.center_y(), 12.0, 2.5, (pct as f32) / 100.0, 236, 238, 244, alpha);
+            self.draw_icon_clipped(pm, bat.kind.icon(), dev_pill.left + 17.5, dev_pill.center_y() - 6.5, 13.0, 240, 242, 248, 0.95 * alpha);
+            self.draw_text(pm, &format!("{}%", pct), DipRect::from_xywh(dev_pill.left + 44.0, dev_pill.top, 64.0, 52.0), pill, 13.5, FontRole::SemiBold, AlignX::Leading, true, 242, 244, 248, 0.96 * alpha);
         } else {
-            self.draw_icon_clipped(pm, IconId::Headphones, dev_pill.left + 15.0, dev_pill.center_y() - 9.5, 19.0, 236, 238, 244, 0.92 * alpha);
-            self.draw_text(pm, s.media_audio, DipRect::from_xywh(dev_pill.left + 39.0, dev_pill.top, 48.0, 48.0), pill, 12.4, FontRole::SemiBold, AlignX::Leading, true, 236, 238, 244, 0.92 * alpha);
+            self.draw_icon_clipped(pm, IconId::Headphones, dev_pill.left + 16.0, dev_pill.center_y() - 10.0, 20.0, 236, 238, 244, 0.92 * alpha);
+            self.draw_text(pm, s.media_audio, DipRect::from_xywh(dev_pill.left + 44.0, dev_pill.top, 64.0, 52.0), pill, 13.0, FontRole::SemiBold, AlignX::Leading, true, 238, 240, 246, 0.94 * alpha);
         }
-        self.draw_icon_clipped(pm, IconId::ChevronRight, dev_pill.right - 20.0, dev_pill.center_y() - 5.0, 10.0, 210, 215, 226, 0.48 * alpha);
+        self.draw_icon_clipped(pm, IconId::ChevronRight, dev_pill.right - 22.0, dev_pill.center_y() - 5.5, 11.0, 210, 215, 226, 0.56 * alpha);
 
-        let mix_r = DipRect::from_xywh(x0 + 136.0, y0 + 206.0, 48.0, 48.0);
-        self.draw_surface_card(pm, mix_r, 24.0, frame.hover_target == Some(HitTarget::ToggleMixer), false, false, alpha);
-        self.draw_icon_clipped(pm, IconId::Sliders, mix_r.center_x() - 10.0, mix_r.center_y() - 10.0, 20.0, 236, 238, 244, 0.92 * alpha);
+        let mix_r = DipRect::from_xywh(x0 + 168.0, y0 + 184.0, 56.0, 52.0);
+        self.draw_surface_card(pm, mix_r, 18.0, frame.hover_target == Some(HitTarget::ToggleMixer), false, false, alpha);
+        self.draw_icon_clipped(pm, IconId::Sliders, mix_r.center_x() - 11.0, mix_r.center_y() - 11.0, 22.0, 238, 240, 246, 0.94 * alpha);
 
-        let transport_dock = DipRect::from_xywh(x0 + 193.0, y0 + 201.0, 166.0, 58.0);
-        self.draw_surface_card(pm, transport_dock, 29.0, false, false, false, alpha);
+        let transport_dock = DipRect::from_xywh(x0 + 232.0, y0 + 180.0, 296.0, 60.0);
+        self.draw_surface_card(pm, transport_dock, 22.0, false, false, false, alpha);
 
-        let prev_r = DipRect::from_xywh(x0 + 201.0, y0 + 207.0, 46.0, 46.0);
+        let prev_r = DipRect::from_xywh(x0 + 236.0, y0 + 184.0, 76.0, 52.0);
         if frame.hover_target == Some(HitTarget::PrevTrack) {
-            fill_glass_surface_fast(
-                pm,
-                self.scale,
-                prev_r,
-                23.0,
-                [48, 51, 62],
-                [32, 34, 42],
-                0.88 * alpha,
-                0.20 * alpha,
-                self.active_clip_px,
-                self.is_bgra,
-            );
+            self.draw_surface_card(pm, prev_r, 18.0, true, false, false, alpha);
+        }
+        self.draw_icon_clipped(pm, IconId::Prev, prev_r.center_x() - 12.0, prev_r.center_y() - 12.0, 24.0, 244, 246, 250, 0.96 * alpha);
+
+        let play_r = DipRect::from_xywh(x0 + 322.0, y0 + 184.0, 116.0, 52.0);
+        let play_hov = frame.hover_target == Some(HitTarget::PlayPause);
+        self.draw_surface_card(pm, play_r, 18.0, play_hov, true, false, alpha);
+        self.draw_icon_clipped(pm, if frame.media.is_playing { IconId::Pause } else { IconId::Play }, play_r.center_x() - 12.5, play_r.center_y() - 12.5, 25.0, 16, 17, 21, 0.98 * alpha);
+
+        let next_r = DipRect::from_xywh(x0 + 448.0, y0 + 184.0, 76.0, 52.0);
+        if frame.hover_target == Some(HitTarget::NextTrack) {
+            self.draw_surface_card(pm, next_r, 18.0, true, false, false, alpha);
+        }
+        self.draw_icon_clipped(pm, IconId::Next, next_r.center_x() - 12.0, next_r.center_y() - 12.0, 24.0, 244, 246, 250, 0.96 * alpha);
+
+        let vol_bar_card = DipRect::from_xywh(x0 + 24.0, y0 + 248.0, 504.0, 46.0);
+        let vol_hov = matches!(frame.hover_target, Some(HitTarget::VolumeMute | HitTarget::VolumeBar));
+        self.draw_surface_card(pm, vol_bar_card, 18.0, vol_hov, false, false, alpha);
+        let mute_r = DipRect::from_xywh(x0 + 28.0, y0 + 251.0, 44.0, 40.0);
+        if frame.hover_target == Some(HitTarget::VolumeMute) {
+            self.fill_rr(pm, mute_r, 12.0, 255, 255, 255, 0.12 * alpha);
+        }
+        let muted = frame.audio.muted || frame.audio.volume_pct == 0;
+        self.draw_reactive_speaker(pm, mute_r.center_x() - 10.0, mute_r.center_y() - 10.0, 20.0, muted, frame.vol_waves, alpha);
+
+        let vf = if frame.audio.muted { 0.0 } else { frame.vol_level_t.clamp(0.0, 1.0) };
+        if let Some(track_hit) = volume_track_rect(pill, IslandVisualState::Expanded, false, false) {
+            let track_vis = DipRect::from_xywh(track_hit.left, track_hit.center_y() - 4.0, track_hit.width(), 8.0);
+            self.fill_rr(pm, track_vis, 4.0, 255, 255, 255, 0.18 * alpha);
+            if vf > 0.0 {
+                self.fill_rr(
+                    pm,
+                    DipRect::from_xywh(track_vis.left, track_vis.top, (track_vis.width() * vf).max(8.0), track_vis.height()),
+                    4.0,
+                    236,
+                    238,
+                    244,
+                    0.96 * alpha,
+                );
+            }
+            let knob_r = lerp(4.4, 6.4, frame.vol_expand_t.clamp(0.0, 1.0));
+            self.fill_circle(pm, track_vis.left + track_vis.width() * vf, track_vis.center_y(), knob_r, 248, 250, 254, 0.98 * alpha);
+        }
+
+        let pct_lbl = if muted { s.media_mute.to_string() } else { format!("{}%", frame.audio.volume_pct) };
+        self.draw_text(
+            pm,
+            &pct_lbl,
+            DipRect::from_xywh(x0 + 472.0, y0 + 251.0, 52.0, 40.0),
+            pill,
+            13.5,
+            FontRole::SemiBold,
+            AlignX::Trailing,
+            true,
+            236,
+            238,
+            244,
+            0.94 * alpha,
+        );
+    }
+
+    fn render_expanded_media_cover_zoom(&mut self, pm: &mut PixmapMut<'_>, pill: DipRect, frame: &RenderFrameData<'_>, alpha: f32) {
+        let (x0, y0) = (pill.left, pill.top);
+        let s = tr(frame.language);
+
+        let art_rect = DipRect::from_xywh(x0 + 22.0, y0 + 54.0, 232.0, 232.0);
+        self.draw_surface_card(pm, art_rect, 20.0, false, false, true, alpha);
+        if let Some((_, ref cov)) = self.cover_pixmap {
+            let clip_mask = self.active_clip_mask(pm.width(), pm.height());
+            Self::draw_rounded_pixmap(pm, self.scale, cov, art_rect, 20.0, alpha, self.active_clip_px, clip_mask);
+        } else {
+            self.draw_icon_clipped(pm, IconId::Waveform, art_rect.center_x() - 28.0, art_rect.center_y() - 28.0, 56.0, 232, 234, 242, 0.72 * alpha);
+        }
+        if frame.hover_target == Some(HitTarget::ToggleCoverArtView) {
+            let badge = DipRect::from_xywh(art_rect.right - 34.0, art_rect.bottom - 34.0, 26.0, 26.0);
+            self.fill_rr(pm, badge, 9.0, 14, 15, 20, 0.86 * alpha);
+            self.draw_icon_clipped(pm, IconId::ChevronLeft, badge.left + 5.0, badge.top + 5.0, 16.0, 240, 242, 248, 0.96 * alpha);
+        }
+
+        let eq_r = DipRect::from_xywh(x0 + 272.0, y0 + 54.0, 42.0, 28.0);
+        self.draw_surface_card(pm, eq_r, 10.0, frame.hover_target == Some(HitTarget::ToggleEqColor), false, false, alpha);
+        self.draw_waveform_bars(
+            pm,
+            x0 + 280.0,
+            y0 + 68.0,
+            6,
+            2.6,
+            4.5,
+            18.0,
+            &frame.eq_bands,
+            frame.media.is_playing,
+            frame.eq_color_mode,
+            frame.now_ms,
+            alpha,
+        );
+
+        let back_r = DipRect::from_xywh(x0 + 448.0, y0 + 54.0, 82.0, 28.0);
+        self.draw_surface_card(pm, back_r, 10.0, frame.hover_target == Some(HitTarget::ToggleCoverArtView), false, false, alpha);
+        self.draw_icon_clipped(pm, IconId::ChevronLeft, back_r.left + 8.0, back_r.center_y() - 6.0, 12.0, 232, 234, 242, 0.92 * alpha);
+        self.draw_text(
+            pm,
+            s.media_cover_back,
+            DipRect::from_xywh(back_r.left + 20.0, back_r.top, back_r.width() - 26.0, back_r.height()),
+            pill,
+            11.2,
+            FontRole::SemiBold,
+            AlignX::Center,
+            true,
+            240,
+            242,
+            247,
+            0.96 * alpha,
+        );
+
+        let title = if frame.media.title.is_empty() { s.media_nothing_playing } else { &frame.media.title };
+        let artist = if frame.media.artist.is_empty() { s.media_source_hint } else { &frame.media.artist };
+        self.draw_text(pm, title, DipRect::from_xywh(x0 + 272.0, y0 + 94.0, 258.0, 30.0), pill, 19.0, FontRole::SemiBold, AlignX::Leading, true, 248, 250, 254, 0.98 * alpha);
+        self.draw_text(pm, artist, DipRect::from_xywh(x0 + 272.0, y0 + 128.0, 258.0, 22.0), pill, 13.0, FontRole::Medium, AlignX::Leading, true, 190, 196, 208, 0.94 * alpha);
+
+        let pos_secs = frame.media.effective_position_secs(frame.now_ms);
+        let frac = if frame.media.is_live {
+            1.0
+        } else if frame.media.duration_secs > 0 {
+            (pos_secs as f32 / frame.media.duration_secs as f32).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let seek_hov = frame.hover_target == Some(HitTarget::SeekBar);
+        let seek_h = if seek_hov { 8.0 } else { 6.0 };
+        let seek_y = y0 + 174.0 - (seek_h - 6.0) * 0.5;
+        let seek_rect = DipRect::from_xywh(x0 + COVER_SEEK_X_DIP, seek_y, COVER_SEEK_W_DIP, seek_h);
+        self.fill_rr(pm, seek_rect, seek_h * 0.5, 255, 255, 255, if seek_hov { 0.22 } else { 0.16 } * alpha);
+        if frac > 0.0 {
+            let (fr, fg, fb) = if frame.media.is_live { (229, 72, 77) } else { (240, 242, 246) };
+            self.fill_rr(pm, DipRect::from_xywh(seek_rect.left, seek_rect.top, (seek_rect.width() * frac).max(seek_h), seek_h), seek_h * 0.5, fr, fg, fb, 0.96 * alpha);
+        }
+        if !frame.media.is_live && frame.media.duration_secs > 0 {
+            self.fill_circle(pm, seek_rect.left + seek_rect.width() * frac, seek_rect.center_y(), if seek_hov { 6.2 } else { 3.8 }, 248, 250, 254, 0.96 * alpha);
+        }
+        self.draw_text(pm, &format_duration(pos_secs), DipRect::from_xywh(x0 + COVER_SEEK_X_DIP, y0 + 188.0, 74.0, 16.0), pill, 11.0, FontRole::Medium, AlignX::Leading, true, 174, 180, 190, 0.92 * alpha);
+        let right_lbl = if frame.media.is_live { s.media_live.to_string() } else { format!("-{}", format_duration(frame.media.duration_secs.saturating_sub(pos_secs))) };
+        self.draw_text(pm, &right_lbl, DipRect::from_xywh(x0 + COVER_SEEK_X_DIP + COVER_SEEK_W_DIP - 74.0, y0 + 188.0, 74.0, 16.0), pill, 11.0, FontRole::SemiBold, AlignX::Trailing, true, 174, 180, 190, 0.92 * alpha);
+
+        let t_dock = DipRect::from_xywh(x0 + 272.0, y0 + 210.0, 258.0, 52.0);
+        self.draw_surface_card(pm, t_dock, 18.0, false, false, false, alpha);
+        let prev_r = DipRect::from_xywh(x0 + 276.0, y0 + 214.0, 68.0, 44.0);
+        if frame.hover_target == Some(HitTarget::PrevTrack) {
+            self.draw_surface_card(pm, prev_r, 14.0, true, false, false, alpha);
         }
         self.draw_icon_clipped(pm, IconId::Prev, prev_r.center_x() - 11.0, prev_r.center_y() - 11.0, 22.0, 244, 246, 250, 0.96 * alpha);
 
-        let play_r = DipRect::from_xywh(x0 + 250.0, y0 + 204.0, 52.0, 52.0);
-        let play_hov = frame.hover_target == Some(HitTarget::PlayPause);
-        self.draw_surface_card(pm, play_r, 26.0, play_hov, true, false, alpha);
-        self.draw_icon_clipped(pm, if frame.media.is_playing { IconId::Pause } else { IconId::Play }, play_r.center_x() - 12.0, play_r.center_y() - 12.0, 24.0, 16, 17, 21, 0.98 * alpha);
+        let play_r = DipRect::from_xywh(x0 + 350.0, y0 + 214.0, 102.0, 44.0);
+        self.draw_surface_card(pm, play_r, 14.0, frame.hover_target == Some(HitTarget::PlayPause), true, false, alpha);
+        self.draw_icon_clipped(pm, if frame.media.is_playing { IconId::Pause } else { IconId::Play }, play_r.center_x() - 11.5, play_r.center_y() - 11.5, 23.0, 16, 17, 21, 0.98 * alpha);
 
-        let next_r = DipRect::from_xywh(x0 + 305.0, y0 + 207.0, 46.0, 46.0);
+        let next_r = DipRect::from_xywh(x0 + 458.0, y0 + 214.0, 68.0, 44.0);
         if frame.hover_target == Some(HitTarget::NextTrack) {
-            fill_glass_surface_fast(
-                pm,
-                self.scale,
-                next_r,
-                23.0,
-                [48, 51, 62],
-                [32, 34, 42],
-                0.88 * alpha,
-                0.20 * alpha,
-                self.active_clip_px,
-                self.is_bgra,
-            );
+            self.draw_surface_card(pm, next_r, 14.0, true, false, false, alpha);
         }
         self.draw_icon_clipped(pm, IconId::Next, next_r.center_x() - 11.0, next_r.center_y() - 11.0, 22.0, 244, 246, 250, 0.96 * alpha);
 
-        let (cap_r, ve) = volume_capsule_rect(pill, frame.vol_expand_t);
-        let vol_hov = matches!(frame.hover_target, Some(HitTarget::VolumeMute | HitTarget::VolumeBar)) || ve > 0.04;
-        self.draw_surface_card(pm, cap_r, 24.0, vol_hov, false, false, alpha);
-        let vf = if frame.audio.muted { 0.0 } else { frame.vol_level_t.clamp(0.0, 1.0) };
+        let vol_strip = DipRect::from_xywh(x0 + 272.0, y0 + 268.0, 258.0, 32.0);
+        self.draw_surface_card(pm, vol_strip, 14.0, matches!(frame.hover_target, Some(HitTarget::VolumeMute | HitTarget::VolumeBar)), false, false, alpha);
+        let mute_r = DipRect::from_xywh(x0 + 276.0, y0 + 271.0, 36.0, 26.0);
         let muted = frame.audio.muted || frame.audio.volume_pct == 0;
-        let spk_shift = if ve > 0.25 { vf * 2.0 } else { 0.0 };
-        self.draw_reactive_speaker(pm, cap_r.left + 11.0 + spk_shift, cap_r.center_y() - 10.0, 20.0, muted, frame.vol_waves, alpha);
+        self.draw_reactive_speaker(pm, mute_r.center_x() - 8.5, mute_r.center_y() - 8.5, 17.0, muted, frame.vol_waves, alpha);
 
-        if ve <= 0.25 {
-            let pct_lbl = if muted { s.media_mute.to_string() } else { format!("{}%", frame.audio.volume_pct) };
-            let badge_a = ((1.0 - ve * 4.0).clamp(0.0, 1.0)) * 0.90 * alpha;
-            self.draw_text(
-                pm,
-                &pct_lbl,
-                DipRect::from_xywh(cap_r.left + 34.0, cap_r.top, cap_r.width() - 42.0, cap_r.height()),
-                pill,
-                11.6,
-                FontRole::SemiBold,
-                AlignX::Center,
-                true,
-                232,
-                236,
-                244,
-                badge_a,
-            );
-        }
-
-        if let Some(track) = volume_track_rect(pill, IslandVisualState::Expanded, false, ve) {
-            let va = smoothstep((ve - 0.12) / 0.55) * alpha;
-            self.fill_rr(pm, track, 2.5, 255, 255, 255, 0.22 * va);
+        let vf = if frame.audio.muted { 0.0 } else { frame.vol_level_t.clamp(0.0, 1.0) };
+        if let Some(track_hit) = volume_track_rect(pill, IslandVisualState::Expanded, false, true) {
+            let tv = DipRect::from_xywh(track_hit.left, track_hit.center_y() - 3.0, track_hit.width(), 6.0);
+            self.fill_rr(pm, tv, 3.0, 255, 255, 255, 0.18 * alpha);
             if vf > 0.0 {
-                self.fill_rr(pm, DipRect::from_xywh(track.left, track.top, track.width() * vf, track.height()), 2.5, 236, 238, 244, 0.96 * va);
+                self.fill_rr(pm, DipRect::from_xywh(tv.left, tv.top, (tv.width() * vf).max(6.0), tv.height()), 3.0, 236, 238, 244, 0.96 * alpha);
             }
-            self.fill_circle(pm, track.left + track.width() * vf, track.center_y(), 5.0, 246, 248, 252, 0.98 * va);
+            self.fill_circle(pm, tv.left + tv.width() * vf, tv.center_y(), 4.5, 248, 250, 254, 0.96 * alpha);
         }
+        let pct_lbl = if muted { s.media_mute.to_string() } else { format!("{}%", frame.audio.volume_pct) };
+        self.draw_text(pm, &pct_lbl, DipRect::from_xywh(x0 + 486.0, y0 + 271.0, 40.0, 26.0), pill, 11.2, FontRole::SemiBold, AlignX::Trailing, true, 232, 236, 244, 0.92 * alpha);
     }
 
     fn render_expanded_devices(&mut self, pm: &mut PixmapMut<'_>, pill: DipRect, frame: &RenderFrameData<'_>, alpha: f32) {
@@ -6465,79 +6690,105 @@ impl RenderAssets {
             (3u8, s.dock_bottom, matches!(frame.dock_position, DockPosition::Bottom)),
         ];
         for (i, lbl, active) in docks {
-            let btn = DipRect::from_xywh(x0 + 18.0 + (i as f32) * 51.0, y0 + 50.0, 48.0, 26.0);
+            let btn = DipRect::from_xywh(x0 + 18.0 + (i as f32) * 51.0, y0 + 48.0, 48.0, 24.0);
             let hov = frame.hover_target == Some(HitTarget::SetDock(i));
-            self.draw_surface_card(pm, btn, 9.0, hov, active, false, alpha);
+            self.draw_surface_card(pm, btn, 8.5, hov, active, false, alpha);
             let (tr, tg, tb) = if active { (16, 17, 21) } else { (236, 238, 242) };
-            self.draw_text(pm, lbl, btn, pill, 10.2, FontRole::SemiBold, AlignX::Center, true, tr, tg, tb, 0.96 * alpha);
+            self.draw_text(pm, lbl, btn, pill, 10.0, FontRole::SemiBold, AlignX::Center, true, tr, tg, tb, 0.96 * alpha);
         }
-        let rst = DipRect::from_xywh(x0 + 224.0, y0 + 50.0, 58.0, 26.0);
-        self.draw_surface_card(pm, rst, 9.0, frame.hover_target == Some(HitTarget::ResetPosition), false, false, alpha);
-        self.draw_text(pm, s.settings_reset_pos, rst, pill, 10.2, FontRole::SemiBold, AlignX::Center, true, 236, 238, 242, 0.95 * alpha);
+        let rst = DipRect::from_xywh(x0 + 224.0, y0 + 48.0, 58.0, 24.0);
+        self.draw_surface_card(pm, rst, 8.5, frame.hover_target == Some(HitTarget::ResetPosition), false, false, alpha);
+        self.draw_text(pm, s.settings_reset_pos, rst, pill, 10.0, FontRole::SemiBold, AlignX::Center, true, 236, 238, 242, 0.95 * alpha);
 
-        let mon_card = DipRect::from_xywh(x0 + 287.0, y0 + 50.0, 166.0, 26.0);
-        self.draw_surface_card(pm, mon_card, 9.0, frame.hover_target == Some(HitTarget::CycleMonitor), false, false, alpha);
-        self.draw_text(pm, &format!("{} {}", s.settings_monitor_prefix, frame.monitor_label), DipRect::from_xywh(mon_card.left + 9.0, mon_card.top, 130.0, 26.0), pill, 10.4, FontRole::Medium, AlignX::Leading, true, 240, 242, 247, 0.94 * alpha);
-        self.draw_icon_clipped(pm, IconId::Display, mon_card.right - 21.0, mon_card.top + 6.0, 14.0, 232, 234, 238, 0.90 * alpha);
+        let mon_card = DipRect::from_xywh(x0 + 287.0, y0 + 48.0, 166.0, 24.0);
+        self.draw_surface_card(pm, mon_card, 8.5, frame.hover_target == Some(HitTarget::CycleMonitor), false, false, alpha);
+        self.draw_text(pm, &format!("{} {}", s.settings_monitor_prefix, frame.monitor_label), DipRect::from_xywh(mon_card.left + 9.0, mon_card.top, 130.0, 24.0), pill, 10.2, FontRole::Medium, AlignX::Leading, true, 240, 242, 247, 0.94 * alpha);
+        self.draw_icon_clipped(pm, IconId::Display, mon_card.right - 21.0, mon_card.top + 5.0, 14.0, 232, 234, 238, 0.90 * alpha);
 
-        let lang_card = DipRect::from_xywh(x0 + 458.0, y0 + 50.0, 76.0, 26.0);
-        self.draw_surface_card(pm, lang_card, 9.0, frame.hover_target == Some(HitTarget::ToggleLanguage), false, true, alpha);
-        let en_r = DipRect::from_xywh(lang_card.left + 2.5, lang_card.top + 2.5, 34.5, 21.0);
-        let ru_r = DipRect::from_xywh(lang_card.left + 39.0, lang_card.top + 2.5, 34.5, 21.0);
+        let lang_card = DipRect::from_xywh(x0 + 458.0, y0 + 48.0, 76.0, 24.0);
+        self.draw_surface_card(pm, lang_card, 8.5, frame.hover_target == Some(HitTarget::ToggleLanguage), false, true, alpha);
+        let en_r = DipRect::from_xywh(lang_card.left + 2.5, lang_card.top + 2.0, 34.5, 20.0);
+        let ru_r = DipRect::from_xywh(lang_card.left + 39.0, lang_card.top + 2.0, 34.5, 20.0);
         let is_en = frame.language == UiLanguage::En;
-        self.fill_rr(pm, if is_en { en_r } else { ru_r }, 6.8, 236, 238, 244, 0.94 * alpha);
+        self.fill_rr(pm, if is_en { en_r } else { ru_r }, 6.5, 236, 238, 244, 0.94 * alpha);
         let (en_rgb, ru_rgb) = if is_en { ((16, 17, 21), (186, 192, 204)) } else { ((186, 192, 204), (16, 17, 21)) };
-        self.draw_text(pm, "EN", en_r, pill, 10.2, FontRole::SemiBold, AlignX::Center, true, en_rgb.0, en_rgb.1, en_rgb.2, 0.96 * alpha);
-        self.draw_text(pm, "RU", ru_r, pill, 10.2, FontRole::SemiBold, AlignX::Center, true, ru_rgb.0, ru_rgb.1, ru_rgb.2, 0.96 * alpha);
+        self.draw_text(pm, "EN", en_r, pill, 10.0, FontRole::SemiBold, AlignX::Center, true, en_rgb.0, en_rgb.1, en_rgb.2, 0.96 * alpha);
+        self.draw_text(pm, "RU", ru_r, pill, 10.0, FontRole::SemiBold, AlignX::Center, true, ru_rgb.0, ru_rgb.1, ru_rgb.2, 0.96 * alpha);
 
-        // Row 2-3: 6 compact macOS Control Center toggles (2 rows x 3 columns)
+        // Row 2-4: 3 rows x 3 cols Control Center grid (>= 4 DIP spacing cleanly above Theme & Fonts)
         let toggles = [
-            (0usize, s.settings_lock_pos, frame.drag_locked, HitTarget::ToggleDragLock),
-            (1usize, s.settings_idle_clock, frame.idle_show_clock, HitTarget::ToggleIdleClock),
-            (2usize, s.settings_home_seconds, frame.idle_show_seconds, HitTarget::ToggleIdleSeconds),
-            (3usize, s.settings_fullscreen_hide, frame.auto_hide_fullscreen, HitTarget::ToggleAutoHide),
-            (4usize, s.settings_autostart, frame.autostart_enabled, HitTarget::ToggleAutostart),
-            (5usize, s.settings_snow_3d, frame.snowfall_enabled, HitTarget::ToggleSnowfall),
+            (0usize, s.settings_lock_pos, frame.drag_locked, HitTarget::ToggleDragLock, 1.0_f32),
+            (1usize, s.settings_idle_clock, frame.idle_show_clock, HitTarget::ToggleIdleClock, 1.0),
+            (2usize, s.settings_home_seconds, frame.idle_show_seconds, HitTarget::ToggleIdleSeconds, 1.0),
+            (3usize, s.settings_fullscreen_hide, frame.auto_hide_fullscreen, HitTarget::ToggleAutoHide, 1.0),
+            (4usize, s.settings_autostart, frame.autostart_enabled, HitTarget::ToggleAutostart, 1.0),
+            (5usize, s.settings_snow_3d, frame.snowfall_enabled, HitTarget::ToggleSnowfall, 1.0),
+            (
+                6usize,
+                s.settings_clock_cycle,
+                frame.compact_clock_cycle && frame.idle_show_clock,
+                HitTarget::ToggleCompactClockCycle,
+                if frame.idle_show_clock { 1.0 } else { 0.56 },
+            ),
         ];
-        for (idx, lbl, on, tgt) in toggles {
+        for (idx, lbl, on, tgt, item_a) in toggles {
             let col = (idx % 3) as f32;
             let row = (idx / 3) as f32;
-            let card = DipRect::from_xywh(x0 + 18.0 + col * 174.0, y0 + 82.0 + row * 31.0, 168.0, 27.0);
+            let card = DipRect::from_xywh(x0 + 18.0 + col * 174.0, y0 + 76.0 + row * 27.0, 168.0, 23.0);
             let hov = frame.hover_target == Some(tgt);
-            self.draw_toggle_pill(pm, pill, card, lbl, on, hov, alpha);
+            self.draw_toggle_pill(pm, pill, card, lbl, on, hov, alpha * item_a);
         }
+        let hotkey_pill = DipRect::from_xywh(x0 + 18.0 + 174.0, y0 + 130.0, 168.0, 23.0);
+        self.draw_surface_card(pm, hotkey_pill, 9.0, false, false, true, alpha * 0.85);
+        self.draw_text(pm, s.settings_hotkeys_badge, hotkey_pill, pill, 10.0, FontRole::Medium, AlignX::Center, true, 182, 188, 200, 0.92 * alpha);
+        let ver_pill = DipRect::from_xywh(x0 + 18.0 + 2.0 * 174.0, y0 + 130.0, 168.0, 23.0);
+        self.draw_surface_card(pm, ver_pill, 9.0, false, false, true, alpha * 0.85);
+        self.draw_text(
+            pm,
+            &format!("v{} · MIT", env!("CARGO_PKG_VERSION")),
+            ver_pill,
+            pill,
+            10.0,
+            FontRole::SemiBold,
+            AlignX::Center,
+            true,
+            196,
+            202,
+            214,
+            0.94 * alpha,
+        );
 
-        // Row 4: Theme Style & Equalizer Palette selectors
+        // Row 5: Theme Style & Equalizer Palette selectors
         let theme_lbl = match frame.theme_style {
             ThemeStyle::Obsidian => s.settings_theme_obsidian,
             ThemeStyle::Frost => s.settings_theme_frost,
             ThemeStyle::Aurora => s.settings_theme_aurora,
             ThemeStyle::Prism => s.settings_theme_prism,
         };
-        let thm_card = DipRect::from_xywh(x0 + 18.0, y0 + 146.0, 254.0, 28.0);
-        self.draw_surface_card(pm, thm_card, 10.0, frame.hover_target == Some(HitTarget::CycleThemeStyle), false, false, alpha);
-        self.draw_text(pm, theme_lbl, DipRect::from_xywh(thm_card.left + 12.0, thm_card.top, 206.0, 28.0), pill, 11.2, FontRole::Medium, AlignX::Leading, true, 240, 242, 247, 0.94 * alpha);
-        self.draw_icon_clipped(pm, IconId::Palette, thm_card.right - 26.0, thm_card.top + 6.5, 15.0, 232, 234, 238, 0.92 * alpha);
+        let thm_card = DipRect::from_xywh(x0 + 18.0, y0 + 157.0, 254.0, 25.0);
+        self.draw_surface_card(pm, thm_card, 9.5, frame.hover_target == Some(HitTarget::CycleThemeStyle), false, false, alpha);
+        self.draw_text(pm, theme_lbl, DipRect::from_xywh(thm_card.left + 12.0, thm_card.top, 206.0, 25.0), pill, 10.8, FontRole::Medium, AlignX::Leading, true, 240, 242, 247, 0.94 * alpha);
+        self.draw_icon_clipped(pm, IconId::Palette, thm_card.right - 25.0, thm_card.top + 5.5, 14.0, 232, 234, 238, 0.92 * alpha);
 
         let eq_lbl = match frame.eq_color_mode {
             EqColorMode::Silver => s.settings_eq_silver,
             EqColorMode::Adaptive => s.settings_eq_adaptive,
             EqColorMode::Rgb => s.settings_eq_rgb,
         };
-        let eq_card = DipRect::from_xywh(x0 + 280.0, y0 + 146.0, 254.0, 28.0);
-        self.draw_surface_card(pm, eq_card, 10.0, frame.hover_target == Some(HitTarget::ToggleEqColor), false, false, alpha);
-        self.draw_text(pm, eq_lbl, DipRect::from_xywh(eq_card.left + 12.0, eq_card.top, 206.0, 28.0), pill, 11.2, FontRole::Medium, AlignX::Leading, true, 240, 242, 247, 0.94 * alpha);
-        self.draw_icon_clipped(pm, IconId::Waveform, eq_card.right - 26.0, eq_card.top + 6.5, 15.0, 232, 234, 238, 0.90 * alpha);
+        let eq_card = DipRect::from_xywh(x0 + 280.0, y0 + 157.0, 254.0, 25.0);
+        self.draw_surface_card(pm, eq_card, 9.5, frame.hover_target == Some(HitTarget::ToggleEqColor), false, false, alpha);
+        self.draw_text(pm, eq_lbl, DipRect::from_xywh(eq_card.left + 12.0, eq_card.top, 206.0, 25.0), pill, 10.8, FontRole::Medium, AlignX::Leading, true, 240, 242, 247, 0.94 * alpha);
+        self.draw_icon_clipped(pm, IconId::Waveform, eq_card.right - 25.0, eq_card.top + 5.5, 14.0, 232, 234, 238, 0.90 * alpha);
 
-        // Row 5: Split Clock Display Font vs UI & Cyrillic Font visible 3x3 selectors
-        let clock_panel = DipRect::from_xywh(x0 + 18.0, y0 + 180.0, 254.0, 124.0);
+        // Row 6: Split Clock Display Font vs UI & Cyrillic Font visible 3x3 selectors (4 DIP clear of toast)
+        let clock_panel = DipRect::from_xywh(x0 + 18.0, y0 + 186.0, 254.0, 116.0);
         self.draw_surface_card(pm, clock_panel, 14.0, false, false, true, alpha);
         self.draw_text(
             pm,
             s.settings_clock_font,
-            DipRect::from_xywh(clock_panel.left + 10.0, clock_panel.top + 3.0, 154.0, 20.0),
+            DipRect::from_xywh(clock_panel.left + 10.0, clock_panel.top + 3.0, 154.0, 18.0),
             pill,
-            10.8,
+            10.5,
             FontRole::SemiBold,
             AlignX::Leading,
             true,
@@ -6550,9 +6801,9 @@ impl RenderAssets {
             pm,
             frame.clock_font_preset,
             frame.clock_hh_mm,
-            DipRect::from_xywh(clock_panel.right - 84.0, clock_panel.top + 3.0, 74.0, 20.0),
+            DipRect::from_xywh(clock_panel.right - 84.0, clock_panel.top + 3.0, 74.0, 18.0),
             pill,
-            11.8,
+            11.4,
             FontRole::SemiBold,
             AlignX::Trailing,
             true,
@@ -6562,14 +6813,14 @@ impl RenderAssets {
             0.96 * alpha,
         );
 
-        let ui_panel = DipRect::from_xywh(x0 + 280.0, y0 + 180.0, 254.0, 124.0);
+        let ui_panel = DipRect::from_xywh(x0 + 280.0, y0 + 186.0, 254.0, 116.0);
         self.draw_surface_card(pm, ui_panel, 14.0, false, false, true, alpha);
         self.draw_text(
             pm,
             s.settings_ui_font,
-            DipRect::from_xywh(ui_panel.left + 10.0, ui_panel.top + 3.0, 154.0, 20.0),
+            DipRect::from_xywh(ui_panel.left + 10.0, ui_panel.top + 3.0, 154.0, 18.0),
             pill,
-            10.8,
+            10.5,
             FontRole::SemiBold,
             AlignX::Leading,
             true,
@@ -6582,9 +6833,9 @@ impl RenderAssets {
             pm,
             frame.font_preset,
             "Aa Аа",
-            DipRect::from_xywh(ui_panel.right - 84.0, ui_panel.top + 3.0, 74.0, 20.0),
+            DipRect::from_xywh(ui_panel.right - 84.0, ui_panel.top + 3.0, 74.0, 18.0),
             pill,
-            11.2,
+            11.0,
             FontRole::SemiBold,
             AlignX::Trailing,
             true,
@@ -6597,12 +6848,12 @@ impl RenderAssets {
         for (idx, &preset) in FontPreset::ALL.iter().enumerate() {
             let col = (idx % 3) as f32;
             let row = (idx / 3) as f32;
-            let fy = y0 + 206.0 + row * 33.0;
+            let fy = y0 + 210.0 + row * 30.0;
 
-            let c_btn = DipRect::from_xywh(x0 + 24.0 + col * 82.0, fy, 78.0, 29.0);
+            let c_btn = DipRect::from_xywh(x0 + 24.0 + col * 82.0, fy, 78.0, 26.0);
             let c_act = frame.clock_font_preset == preset;
             let c_hov = frame.hover_target == Some(HitTarget::SetClockFont(preset));
-            self.draw_surface_card(pm, c_btn, 8.5, c_hov, c_act, false, alpha);
+            self.draw_surface_card(pm, c_btn, 8.0, c_hov, c_act, false, alpha);
             let (cr, cg, cb) = if c_act { (16, 17, 21) } else { (236, 238, 244) };
             self.draw_text_with_preset(
                 pm,
@@ -6610,7 +6861,7 @@ impl RenderAssets {
                 preset.short_label(),
                 DipRect::from_xywh(c_btn.left + 3.0, c_btn.top, c_btn.width() - 6.0, c_btn.height()),
                 pill,
-                10.2,
+                10.0,
                 if c_act { FontRole::SemiBold } else { FontRole::Medium },
                 AlignX::Center,
                 true,
@@ -6620,10 +6871,10 @@ impl RenderAssets {
                 0.96 * alpha,
             );
 
-            let u_btn = DipRect::from_xywh(x0 + 286.0 + col * 82.0, fy, 78.0, 29.0);
+            let u_btn = DipRect::from_xywh(x0 + 286.0 + col * 82.0, fy, 78.0, 26.0);
             let u_act = frame.font_preset == preset;
             let u_hov = frame.hover_target == Some(HitTarget::SetUiFont(preset));
-            self.draw_surface_card(pm, u_btn, 8.5, u_hov, u_act, false, alpha);
+            self.draw_surface_card(pm, u_btn, 8.0, u_hov, u_act, false, alpha);
             let (ur, ug, ub) = if u_act { (16, 17, 21) } else { (236, 238, 244) };
             self.draw_text_with_preset(
                 pm,
@@ -6631,7 +6882,7 @@ impl RenderAssets {
                 preset.short_label(),
                 DipRect::from_xywh(u_btn.left + 3.0, u_btn.top, u_btn.width() - 6.0, u_btn.height()),
                 pill,
-                10.2,
+                10.0,
                 if u_act { FontRole::SemiBold } else { FontRole::Medium },
                 AlignX::Center,
                 true,
@@ -6672,18 +6923,19 @@ mod tests {
     #[test]
     fn expanded_hit_regions_cover_all_7_tabs_without_overlap() {
         let (pill, _) = compute_target_rect(IslandVisualState::Expanded, DockPosition::TopCenter, HOST_W_DIP, HOST_H_DIP);
-        for (tab, mixer, vol_t, note_focus, cal_open) in [
-            (IslandTab::Home, false, 0.0, false, false),
-            (IslandTab::Home, false, 0.0, true, false),
-            (IslandTab::Home, false, 0.0, false, true),
-            (IslandTab::Home, false, 0.0, true, true),
-            (IslandTab::NowPlaying, false, 1.0, false, false),
-            (IslandTab::NowPlaying, true, 0.0, false, false),
-            (IslandTab::Devices, false, 0.0, false, false),
-            (IslandTab::Focus, false, 0.0, false, false),
-            (IslandTab::Shelf, false, 0.0, false, false),
-            (IslandTab::Notes, false, 0.0, false, false),
-            (IslandTab::Settings, false, 0.0, false, false),
+        for (tab, mixer, cover_zoom, note_focus, cal_open) in [
+            (IslandTab::Home, false, false, false, false),
+            (IslandTab::Home, false, false, true, false),
+            (IslandTab::Home, false, false, false, true),
+            (IslandTab::Home, false, false, true, true),
+            (IslandTab::NowPlaying, false, false, false, false),
+            (IslandTab::NowPlaying, false, true, false, false),
+            (IslandTab::NowPlaying, true, false, false, false),
+            (IslandTab::Devices, false, false, false, false),
+            (IslandTab::Focus, false, false, false, false),
+            (IslandTab::Shelf, false, false, false, false),
+            (IslandTab::Notes, false, false, false, false),
+            (IslandTab::Settings, false, false, false, false),
         ] {
             let regions = expanded_hit_regions(
                 pill,
@@ -6695,8 +6947,8 @@ mod tests {
                 4,
                 4,
                 mixer,
+                cover_zoom,
                 3,
-                vol_t,
                 note_focus,
                 cal_open,
                 true,
@@ -6727,6 +6979,18 @@ mod tests {
                     regions.iter().any(|r| r.target == HitTarget::ToggleLanguage),
                     "missing Settings EN/RU language toggle button"
                 );
+                assert!(
+                    regions.iter().any(|r| r.target == HitTarget::ToggleCompactClockCycle),
+                    "missing Settings Clock w/ Track toggle button"
+                );
+                for r in &regions {
+                    assert!(
+                        r.rect.bottom <= pill.top + 302.0 + 0.1,
+                        "Settings region {:?} bottom {} collides with toast zone (y0+306)",
+                        r.target,
+                        r.rect.bottom
+                    );
+                }
                 for &preset in FontPreset::ALL {
                     assert!(
                         regions.iter().any(|r| r.target == HitTarget::SetClockFont(preset)),
@@ -6781,6 +7045,7 @@ mod tests {
             snap_preview: None,
             idle_show_clock: true,
             idle_show_seconds: true,
+            compact_clock_cycle: true,
             auto_hide_fullscreen: true,
             autostart_enabled: false,
             monitor_label: "DISPLAY1",
@@ -6802,6 +7067,7 @@ mod tests {
             audio: &audio,
             app_sessions: &[],
             mixer_open: false,
+            media_cover_zoom: false,
             batteries: &[],
             focus: &focus,
             shelf: &[],
@@ -6899,6 +7165,7 @@ mod tests {
             snap_preview: None,
             idle_show_clock: true,
             idle_show_seconds: false,
+            compact_clock_cycle: true,
             auto_hide_fullscreen: true,
             autostart_enabled: false,
             monitor_label: "DISPLAY1",
@@ -6920,6 +7187,7 @@ mod tests {
             audio: &audio,
             app_sessions: &[],
             mixer_open: false,
+            media_cover_zoom: false,
             batteries: &[],
             focus: &focus,
             shelf: &[],
@@ -7136,6 +7404,7 @@ mod tests {
             snap_preview: None,
             idle_show_clock: true,
             idle_show_seconds: false,
+            compact_clock_cycle: true,
             auto_hide_fullscreen: true,
             autostart_enabled: false,
             monitor_label: "DISPLAY1",
@@ -7157,6 +7426,7 @@ mod tests {
             audio: &audio,
             app_sessions: &[],
             mixer_open: false,
+            media_cover_zoom: false,
             batteries: &[],
             focus: &focus,
             shelf: &[],
@@ -7211,8 +7481,8 @@ mod tests {
             0,
             0,
             false,
+            false,
             0,
-            0.0,
             false,
             false,
             false,
@@ -7282,6 +7552,7 @@ mod tests {
                 snap_preview: None,
                 idle_show_clock: true,
                 idle_show_seconds: false,
+                compact_clock_cycle: true,
                 auto_hide_fullscreen: true,
                 autostart_enabled: true,
                 monitor_label: "DISPLAY1",
@@ -7303,6 +7574,7 @@ mod tests {
                 audio: &audio,
                 app_sessions: &[],
                 mixer_open: false,
+                media_cover_zoom: false,
                 batteries: &[],
                 focus: &focus,
                 shelf: &[],
@@ -7446,6 +7718,7 @@ mod tests {
             snap_preview: None,
             idle_show_clock: true,
             idle_show_seconds: false,
+            compact_clock_cycle: true,
             auto_hide_fullscreen: true,
             autostart_enabled: false,
             monitor_label: "DISPLAY1",
@@ -7467,6 +7740,7 @@ mod tests {
             audio: &audio,
             app_sessions: &[],
             mixer_open: false,
+            media_cover_zoom: false,
             batteries: &[],
             focus: &focus,
             shelf: &[],
@@ -7567,50 +7841,89 @@ mod tests {
     }
 
     #[test]
-    fn volume_capsule_has_zero_dead_zones_and_select_today_hidden_when_viewing_today() {
+    fn two_row_deck_cover_zoom_and_lightbox_hit_regions_valid() {
         let (pill, _) = compute_target_rect(
             IslandVisualState::Expanded,
             DockPosition::TopCenter,
             HOST_W_DIP,
             HOST_H_DIP,
         );
-        let (cap_collapsed, _) = volume_capsule_rect(pill, 0.0);
-        let hit_badge = hit_test(
-            cap_collapsed.right - 10.0,
-            cap_collapsed.center_y(),
-            IslandVisualState::Expanded,
-            &PillLayout { rects: vec![pill], radius_dip: EXPANDED_R_DIP },
-            IslandTab::NowPlaying,
-            0, 0, None, 8, 0, 0, false, 0, 0.0, false, false, false,
+        let layout = PillLayout { rects: vec![pill], radius_dip: EXPANDED_R_DIP };
+        // Two-Row Deck Volume Mute + Full-Width Slider
+        assert_eq!(
+            hit_test(
+                pill.left + 48.0,
+                pill.top + 271.0,
+                IslandVisualState::Expanded,
+                &layout,
+                IslandTab::NowPlaying,
+                0, 0, None, 8, 0, 0, false, false, 0, false, false, false,
+            ),
+            Some(HitTarget::VolumeMute)
         );
-        assert_eq!(hit_badge, Some(HitTarget::VolumeMute));
-
-        let (cap_exp, _) = volume_capsule_rect(pill, 1.0);
-        for probe_x in [cap_exp.left + 36.5, cap_exp.right - 2.0] {
+        let deck_vol = volume_track_rect(pill, IslandVisualState::Expanded, false, false).unwrap();
+        for probe_x in [deck_vol.left + 1.0, deck_vol.right - 1.0] {
             let hit_bar = hit_test(
                 probe_x,
-                cap_exp.center_y(),
+                deck_vol.center_y(),
                 IslandVisualState::Expanded,
-                &PillLayout { rects: vec![pill], radius_dip: EXPANDED_R_DIP },
+                &layout,
                 IslandTab::NowPlaying,
-                0, 0, None, 8, 0, 0, false, 0, 1.0, false, false, false,
+                0, 0, None, 8, 0, 0, false, false, 0, false, false, false,
             );
             assert_eq!(hit_bar, Some(HitTarget::VolumeBar));
         }
+
+        // Cover-Zoom view: art square, Back button, SeekBar & compact VolumeBar
+        assert_eq!(
+            hit_test(
+                pill.left + 120.0,
+                pill.top + 160.0,
+                IslandVisualState::Expanded,
+                &layout,
+                IslandTab::NowPlaying,
+                0, 0, None, 8, 0, 0, false, true, 0, false, false, false,
+            ),
+            Some(HitTarget::ToggleCoverArtView)
+        );
+        let cz_seek = seek_track_rect(pill, true);
+        assert_eq!(
+            hit_test(
+                cz_seek.left + 2.0,
+                cz_seek.center_y(),
+                IslandVisualState::Expanded,
+                &layout,
+                IslandTab::NowPlaying,
+                0, 0, None, 8, 0, 0, false, true, 0, false, false, false,
+            ),
+            Some(HitTarget::SeekBar)
+        );
+        let cz_vol = volume_track_rect(pill, IslandVisualState::Expanded, false, true).unwrap();
+        assert_eq!(
+            hit_test(
+                cz_vol.center_x(),
+                cz_vol.center_y(),
+                IslandVisualState::Expanded,
+                &layout,
+                IslandTab::NowPlaying,
+                0, 0, None, 8, 0, 0, false, true, 0, false, false, false,
+            ),
+            Some(HitTarget::VolumeBar)
+        );
 
         let hit_today = hit_test(
             pill.left + 210.0,
             pill.top + 135.0,
             IslandVisualState::Expanded,
-            &PillLayout { rects: vec![pill], radius_dip: EXPANDED_R_DIP },
+            &layout,
             IslandTab::Home,
-            0, 0, None, 8, 0, 0, false, 0, 0.0, false, false, false,
+            0, 0, None, 8, 0, 0, false, false, 0, false, false, false,
         );
         assert_ne!(hit_today, Some(HitTarget::SelectToday));
 
         // Shelf lightbox non-overlap + card remove separation
         let prev_regions = expanded_hit_regions(
-            pill, IslandTab::Shelf, 4, 0, Some(0), 8, 0, 0, false, 0, 0.0, false, false, false,
+            pill, IslandTab::Shelf, 4, 0, Some(0), 8, 0, 0, false, false, 0, false, false, false,
         );
         assert!(prev_regions.iter().any(|r| r.target == HitTarget::ShelfPreviewCopy(0)));
         assert!(prev_regions.iter().any(|r| r.target == HitTarget::ShelfPreviewClose));
@@ -7668,6 +7981,7 @@ mod tests {
             snap_preview: None,
             idle_show_clock: true,
             idle_show_seconds: false,
+            compact_clock_cycle: true,
             auto_hide_fullscreen: true,
             autostart_enabled: false,
             monitor_label: "DISPLAY1",
@@ -7689,6 +8003,7 @@ mod tests {
             audio: &audio,
             app_sessions: &[],
             mixer_open: false,
+            media_cover_zoom: false,
             batteries: &bats,
             focus: &focus,
             shelf: &[],
@@ -7817,5 +8132,198 @@ mod tests {
             assert_eq!(bad_blue, 0, "unexpected blue glare in RU tab {:?} + snow", tab);
             assert_eq!(bad_green, 0, "unexpected green glare in RU tab {:?} + snow", tab);
         }
+
+        // Cover-zoom mode without cover art must keep Obsidian zero-blue monochrome invariant
+        compact_frame.active_tab = IslandTab::NowPlaying;
+        compact_frame.media_cover_zoom = true;
+        compact_frame.snowfall_enabled = false;
+        let cz_no_art = r.render_to_pixmap(&compact_frame);
+        let bad_blue_cz = cz_no_art
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[3] > 60 && p[2] > p[0].saturating_add(40) && p[2] > p[1].saturating_add(25))
+            .count();
+        assert_eq!(bad_blue_cz, 0, "CoverZoom without cover art must keep monochrome Obsidian");
+
+        // Cover-zoom mode with saturated blue art must clip glow strictly inside pill bounds
+        let mut blue_art = Vec::with_capacity(32 * 32 * 4);
+        for _ in 0..(32 * 32) {
+            blue_art.extend_from_slice(&[210, 95, 22, 255]);
+        }
+        let media_with_art = MediaSnapshot {
+            app_id: "spotifast.exe".into(),
+            cover_key: "cz-blue".into(),
+            title: "Пятый нэп".into(),
+            artist: "Basta".into(),
+            cover: Some(std::sync::Arc::new(CoverArt { width: 32, height: 32, bgra_premul: blue_art })),
+            is_playing: true,
+            position_secs: 60,
+            duration_secs: 180,
+            ..Default::default()
+        };
+        compact_frame.media = &media_with_art;
+        let cz_art_px = r.render_to_pixmap(&compact_frame);
+        let pill_cz = exp_layout.rects[0];
+        let rad_px = EXPANDED_R_DIP * scale;
+        let cx_l = pill_cz.left * scale;
+        let cy_t = pill_cz.top * scale;
+        let off_tl = (((cy_t.floor() as u32).saturating_sub(2) * w_px + cx_l.floor() as u32) as usize) * 4;
+        assert_eq!(cz_art_px[off_tl + 2], 0, "ambient cover glow must not bleed above top pill edge (r={rad_px})");
+    }
+
+    #[test]
+    fn render_v24_states_and_optional_snapshot_dump() {
+        let scale = 1.5_f32;
+        let w_px = (HOST_W_DIP * scale).round() as u32;
+        let h_px = (HOST_H_DIP * scale).round() as u32;
+        let mut r = Renderer::new_headless(w_px, h_px, 144).expect("headless renderer");
+        let apps = default_quick_apps();
+        let cal_ru = crate::services::calendar::build_calendar_snapshot_lang(2026, 12, 10, 0, UiLanguage::Ru);
+        let cal_en = crate::services::calendar::build_calendar_snapshot_lang(2026, 12, 10, 0, UiLanguage::En);
+
+        // 64x64 burgundy-red / silver album art gradient mimicking Basta/Guf 2010 aesthetic
+        let mut bgra = Vec::with_capacity(64 * 64 * 4);
+        for y in 0..64 {
+            for x in 0..64 {
+                let rad = (((x as f32 - 32.0).powi(2) + (y as f32 - 32.0).powi(2)).sqrt() / 45.0).clamp(0.0, 1.0);
+                let red_strip = y > 24 && y < 40 && x > 10 && x < 54;
+                let (rr, gg, bb) = if red_strip {
+                    (204u8, 42u8, 42u8)
+                } else {
+                    let v = (210.0 - rad * 95.0) as u8;
+                    (v, v.saturating_sub(4), v.saturating_sub(8))
+                };
+                bgra.extend_from_slice(&[bb, gg, rr, 255]);
+            }
+        }
+        let media = MediaSnapshot {
+            app_id: "spotifast.exe".into(),
+            cover_key: "basta-2010".into(),
+            title: "Только сегодня".into(),
+            artist: "Basta, GUF".into(),
+            cover: Some(std::sync::Arc::new(CoverArt { width: 64, height: 64, bgra_premul: bgra })),
+            is_playing: true,
+            position_secs: 94,
+            duration_secs: 339,
+            ..Default::default()
+        };
+        let audio = AudioSnapshot { volume_pct: 83, muted: false, available: true };
+        let focus = FocusTimer::new(25);
+        let bats = vec![DeviceBattery {
+            id: "buds6".into(),
+            name: "Redmi Buds 6 Lite".into(),
+            kind: crate::sensors::battery::DeviceKind::AirPods,
+            percent: 60,
+        }];
+
+        let dump = std::env::var_os("LIGHTISLAND_DUMP_SNAPS").is_some();
+        if dump {
+            let _ = std::fs::create_dir_all("target/snaps");
+        }
+        let save_comp = |name: &str, rgba_premul: &[u8]| {
+            if !dump {
+                return;
+            }
+            let mut out = vec![0u8; rgba_premul.len()];
+            let bg = [26u8, 30, 38];
+            for (dst, src) in out.as_chunks_mut::<4>().0.iter_mut().zip(rgba_premul.as_chunks::<4>().0.iter()) {
+                let sa = src[3] as u32;
+                let inv = 255u32.saturating_sub(sa);
+                dst[0] = (src[0] as u32 + (bg[0] as u32 * inv + 127) / 255).min(255) as u8;
+                dst[1] = (src[1] as u32 + (bg[1] as u32 * inv + 127) / 255).min(255) as u8;
+                dst[2] = (src[2] as u32 + (bg[2] as u32 * inv + 127) / 255).min(255) as u8;
+                dst[3] = 255;
+            }
+            if let Some(sz) = tiny_skia::IntSize::from_wh(w_px, h_px)
+                && let Some(pm) = tiny_skia::Pixmap::from_vec(out, sz)
+            {
+                let _ = pm.save_png(format!("target/snaps/{name}.png"));
+            }
+        };
+
+        let idle_layout = compute_pill_layout(IslandVisualState::Idle, 0.0, 0.0, HOST_W_DIP);
+        let compact_layout = compute_pill_layout(IslandVisualState::Compact, 0.0, 0.0, HOST_W_DIP);
+        let exp_layout = compute_pill_layout(IslandVisualState::Expanded, 1.0, 0.0, HOST_W_DIP);
+
+        let mut frame = RenderFrameData {
+            visual_state: IslandVisualState::Compact,
+            layout: &compact_layout,
+            expand_t: 0.0,
+            vol_expand_t: 0.0,
+            vol_level_t: 0.83,
+            vol_waves: [1.0, 0.9, 0.45],
+            active_tab: IslandTab::NowPlaying,
+            dock_position: DockPosition::TopCenter,
+            drag_locked: false,
+            pinned: false,
+            snap_preview: None,
+            idle_show_clock: true,
+            idle_show_seconds: false,
+            compact_clock_cycle: true,
+            auto_hide_fullscreen: true,
+            autostart_enabled: false,
+            monitor_label: "DISPLAY1",
+            clock_hh_mm: "21:28",
+            clock_ss: "00",
+            date_label: &cal_ru.header_label,
+            font_preset: FontPreset::Onest,
+            clock_font_preset: FontPreset::Manrope,
+            theme_style: ThemeStyle::Obsidian,
+            snowfall_enabled: true,
+            language: UiLanguage::Ru,
+            calendar: &cal_ru,
+            selected_date: None,
+            home_calendar_open: false,
+            media: &media,
+            media_visible: true,
+            eq_bands: [0.7, 0.88, 0.62, 0.48, 0.32, 0.25],
+            eq_color_mode: EqColorMode::Silver,
+            audio: &audio,
+            app_sessions: &[],
+            mixer_open: false,
+            media_cover_zoom: false,
+            batteries: &bats,
+            focus: &focus,
+            shelf: &[],
+            shelf_drag_over: false,
+            shelf_page: 0,
+            shelf_preview_idx: None,
+            quick_apps: &apps,
+            notes: &[],
+            note_draft: "",
+            note_input_focused: false,
+            clips: &[],
+            notification: None,
+            toast_msg: None,
+            now_ms: 4_000,
+            now_unix_secs: 1_800_000_000,
+            hover_target: None,
+        };
+        save_comp("v24_compact_track", r.render_to_pixmap(&frame));
+
+        frame.visual_state = IslandVisualState::Idle;
+        frame.layout = &idle_layout;
+        save_comp("v24_compact_clock", r.render_to_pixmap(&frame));
+
+        frame.visual_state = IslandVisualState::Expanded;
+        frame.layout = &exp_layout;
+        frame.expand_t = 1.0;
+        frame.vol_expand_t = 1.0;
+        save_comp("v24_nowplaying_deck", r.render_to_pixmap(&frame));
+
+        frame.media_cover_zoom = true;
+        save_comp("v24_cover_zoom", r.render_to_pixmap(&frame));
+
+        frame.media_cover_zoom = false;
+        frame.active_tab = IslandTab::Settings;
+        frame.toast_msg = Some("Часы в треке: Вкл");
+        save_comp("v24_settings_ru_toast", r.render_to_pixmap(&frame));
+
+        frame.language = UiLanguage::En;
+        frame.calendar = &cal_en;
+        frame.date_label = &cal_en.header_label;
+        frame.toast_msg = Some("Track Clock: On");
+        save_comp("v24_settings_en", r.render_to_pixmap(&frame));
     }
 }

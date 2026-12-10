@@ -4,6 +4,8 @@ pub const HOVER_DWELL_MS: u64 = 140;
 pub const VOLUME_HUD_MS: u64 = 2_200;
 pub const NOTIFICATION_HUD_MS: u64 = 4_800;
 pub const PAUSE_AUTO_RETURN_MS: u64 = 8_000;
+pub const MEDIA_CLOCK_CYCLE_MS: u64 = 10_000;
+pub const MEDIA_CLOCK_TRACK_MS: u64 = 7_500;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IslandTab {
@@ -144,6 +146,13 @@ pub struct Arbiter {
     pub paused_since_ms: Option<u64>,
     pub last_active_media_key: String,
     pub was_media_playing: bool,
+    pub compact_clock_cycle: bool,
+    pub idle_show_clock: bool,
+    pub media_cycle_epoch_ms: u64,
+    pub media_cycle_frozen_at_ms: Option<u64>,
+    pub pill_hovered: bool,
+    pub pending_cycle_reset_on_leave: bool,
+    pub media_cycle_armed: bool,
     pub expand_spring: SpringScalar,
     pub split_spring: SpringScalar,
     pub vol_expand_spring: SpringScalar,
@@ -176,6 +185,13 @@ impl Arbiter {
             paused_since_ms: None,
             last_active_media_key: String::new(),
             was_media_playing: false,
+            compact_clock_cycle: true,
+            idle_show_clock: true,
+            media_cycle_epoch_ms: 0,
+            media_cycle_frozen_at_ms: None,
+            pill_hovered: false,
+            pending_cycle_reset_on_leave: false,
+            media_cycle_armed: false,
             expand_spring: SpringScalar::new(0.0),
             split_spring: SpringScalar::new(0.0),
             vol_expand_spring: SpringScalar::new(0.0),
@@ -294,6 +310,8 @@ impl Arbiter {
         let media_live = self.is_media_visible(snap);
         if media_live && focus_live {
             IslandVisualState::Split
+        } else if self.media_shows_clock_phase(now_ms, snap) {
+            IslandVisualState::Idle
         } else if media_live || focus_live || snap.shelf_count > 0 {
             IslandVisualState::Compact
         } else {
@@ -301,7 +319,65 @@ impl Arbiter {
         }
     }
 
+    pub fn is_media_clock_cycle_eligible(&self, snap: &ActivitySnapshot) -> bool {
+        let focus_live = matches!(
+            snap.focus_phase,
+            Some(FocusPhase::Running | FocusPhase::Paused | FocusPhase::Completed)
+        );
+        self.is_media_visible(snap)
+            && snap.media_playing
+            && !focus_live
+            && self.idle_show_clock
+            && self.compact_clock_cycle
+    }
+
+    pub fn media_shows_clock_phase(&self, now_ms: u64, snap: &ActivitySnapshot) -> bool {
+        if !self.is_media_clock_cycle_eligible(snap) {
+            return false;
+        }
+        let eval_now = self.media_cycle_frozen_at_ms.unwrap_or(now_ms);
+        let elapsed = eval_now.saturating_sub(self.media_cycle_epoch_ms) % MEDIA_CLOCK_CYCLE_MS;
+        elapsed >= MEDIA_CLOCK_TRACK_MS
+    }
+
+    pub fn next_media_cycle_transition_in_ms(
+        &self,
+        now_ms: u64,
+        snap: &ActivitySnapshot,
+    ) -> Option<u64> {
+        if self.expanded
+            || self.user_hidden
+            || self.game_hidden
+            || self.pill_hovered
+            || self.media_cycle_frozen_at_ms.is_some()
+            || !self.is_media_clock_cycle_eligible(snap)
+        {
+            return None;
+        }
+        let elapsed = now_ms.saturating_sub(self.media_cycle_epoch_ms) % MEDIA_CLOCK_CYCLE_MS;
+        let rem = if elapsed < MEDIA_CLOCK_TRACK_MS {
+            MEDIA_CLOCK_TRACK_MS - elapsed
+        } else {
+            MEDIA_CLOCK_CYCLE_MS - elapsed
+        };
+        Some(rem.max(1))
+    }
+
+    pub fn reset_media_cycle(&mut self, now_ms: u64) {
+        if self.pill_hovered {
+            self.pending_cycle_reset_on_leave = true;
+        } else {
+            self.media_cycle_epoch_ms = now_ms;
+            self.media_cycle_frozen_at_ms = None;
+            self.pending_cycle_reset_on_leave = false;
+        }
+    }
+
     pub fn on_pointer_enter(&mut self, now_ms: u64) {
+        self.pill_hovered = true;
+        if self.media_cycle_frozen_at_ms.is_none() {
+            self.media_cycle_frozen_at_ms = Some(now_ms);
+        }
         let notif_active = self.notification_until_ms.is_some_and(|u| now_ms < u);
         let vol_active = self.volume_hud_until_ms.is_some_and(|u| now_ms < u);
         if !self.expanded && !self.user_hidden && !self.game_hidden && !notif_active && !vol_active {
@@ -309,9 +385,18 @@ impl Arbiter {
         }
     }
 
-    pub fn on_pointer_leave(&mut self) {
+    pub fn on_pointer_leave(&mut self, now_ms: u64) {
+        self.pill_hovered = false;
         self.hover_since_ms = None;
         self.volume_hovered = false;
+        if self.pending_cycle_reset_on_leave {
+            self.pending_cycle_reset_on_leave = false;
+            self.media_cycle_frozen_at_ms = None;
+            self.media_cycle_epoch_ms = now_ms;
+        } else if let Some(frozen_at) = self.media_cycle_frozen_at_ms.take() {
+            let paused_dur = now_ms.saturating_sub(frozen_at);
+            self.media_cycle_epoch_ms = self.media_cycle_epoch_ms.saturating_add(paused_dur);
+        }
     }
 
     pub fn on_volume_event(&mut self, now_ms: u64) {
@@ -349,16 +434,24 @@ impl Arbiter {
         let mut changed = false;
 
         // Track change or resume from pause clears prior dismiss lock automatically.
-        if !snap.media_key.is_empty() && snap.media_key != self.last_active_media_key {
+        let track_changed = !snap.media_key.is_empty() && snap.media_key != self.last_active_media_key;
+        if track_changed {
             self.last_active_media_key = snap.media_key.clone();
             self.dismissed_media_key = None;
             self.paused_since_ms = None;
         }
-        if snap.media_playing && !self.was_media_playing {
+        let resumed_playing = snap.media_playing && !self.was_media_playing;
+        if resumed_playing {
             self.dismissed_media_key = None;
             self.paused_since_ms = None;
         }
         self.was_media_playing = snap.media_playing;
+
+        let eligible = self.is_media_clock_cycle_eligible(snap);
+        if track_changed || resumed_playing || (eligible && !self.media_cycle_armed) {
+            self.reset_media_cycle(now_ms);
+        }
+        self.media_cycle_armed = eligible;
 
         if snap.media_active && !snap.media_playing && self.is_media_visible(snap) {
             let since = *self.paused_since_ms.get_or_insert(now_ms);
@@ -523,10 +616,91 @@ mod tests {
         assert!(arb.expanded, "should expand once dwell exceeds 140ms");
         assert_eq!(arb.effective_state(1_145, &snap), IslandVisualState::Expanded);
 
-        arb.on_pointer_leave();
+        arb.on_pointer_leave(1_150);
         assert!(arb.expanded);
         arb.collapse();
         assert!(!arb.expanded);
+    }
+
+    #[test]
+    fn media_clock_cycle_alternates_7500ms_track_and_2500ms_clock_and_respects_shelf() {
+        let mut arb = Arbiter::new(false);
+        let snap = ActivitySnapshot {
+            media_active: true,
+            media_playing: true,
+            media_key: "spotifast|Только сегодня|Basta".into(),
+            shelf_count: 3,
+            ..Default::default()
+        };
+        arb.tick(1_000, 1.0 / 144.0, &snap);
+        assert_eq!(arb.effective_state(1_000, &snap), IslandVisualState::Compact);
+        assert_eq!(arb.effective_state(8_499, &snap), IslandVisualState::Compact);
+        assert_eq!(
+            arb.next_media_cycle_transition_in_ms(1_000, &snap),
+            Some(7_500)
+        );
+
+        // Even with shelf_count > 0, clock phase wins cleanly at +7.5s for 2.5s
+        assert_eq!(arb.effective_state(8_500, &snap), IslandVisualState::Idle);
+        assert_eq!(arb.effective_state(10_999, &snap), IslandVisualState::Idle);
+        assert_eq!(
+            arb.next_media_cycle_transition_in_ms(8_500, &snap),
+            Some(2_500)
+        );
+
+        // At +10.0s loops back cleanly to Track (Compact)
+        assert_eq!(arb.effective_state(11_000, &snap), IslandVisualState::Compact);
+    }
+
+    #[test]
+    fn media_clock_cycle_freezes_while_hovered_and_defers_track_reset_until_leave() {
+        let mut arb = Arbiter::new(false);
+        let mut snap = ActivitySnapshot {
+            media_active: true,
+            media_playing: true,
+            media_key: "spotifast|Track A|Artist".into(),
+            ..Default::default()
+        };
+        arb.tick(1_000, 1.0 / 144.0, &snap);
+        arb.on_pointer_enter(5_000);
+        assert_eq!(arb.next_media_cycle_transition_in_ms(5_000, &snap), None);
+        // Past normal 8_500 clock transition, pill stays frozen on Compact during hover
+        assert_eq!(arb.effective_state(9_500, &snap), IslandVisualState::Compact);
+
+        // Leaving at 7_000 shifted pause duration (+2_000) so Track stays up until 10_500
+        arb.on_pointer_leave(7_000);
+        assert_eq!(arb.effective_state(10_499, &snap), IslandVisualState::Compact);
+        assert_eq!(arb.effective_state(10_500, &snap), IslandVisualState::Idle);
+
+        // Track change during hover defers cycle epoch reset until pointer leave
+        arb.on_pointer_enter(11_000);
+        snap.media_key = "spotifast|Track B|Artist".into();
+        arb.tick(11_050, 1.0 / 144.0, &snap);
+        assert!(arb.pending_cycle_reset_on_leave);
+        arb.on_pointer_leave(11_100);
+        assert_eq!(arb.effective_state(11_100, &snap), IslandVisualState::Compact);
+        assert_eq!(arb.effective_state(18_599, &snap), IslandVisualState::Compact);
+        assert_eq!(arb.effective_state(18_600, &snap), IslandVisualState::Idle);
+    }
+
+    #[test]
+    fn media_clock_cycle_respects_disabled_flags() {
+        let mut arb = Arbiter::new(false);
+        let snap = ActivitySnapshot {
+            media_active: true,
+            media_playing: true,
+            media_key: "spotifast|Track|Artist".into(),
+            ..Default::default()
+        };
+        arb.tick(1_000, 1.0 / 144.0, &snap);
+        assert_eq!(arb.effective_state(8_600, &snap), IslandVisualState::Idle);
+
+        arb.compact_clock_cycle = false;
+        assert_eq!(arb.effective_state(8_600, &snap), IslandVisualState::Compact);
+
+        arb.compact_clock_cycle = true;
+        arb.idle_show_clock = false;
+        assert_eq!(arb.effective_state(8_600, &snap), IslandVisualState::Compact);
     }
 
     #[test]

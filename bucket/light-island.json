@@ -1,0 +1,27 @@
+{
+  "version": "2.4.0",
+  "description": "Featherweight pure-Rust Dynamic Island & productivity overlay for Windows 11",
+  "homepage": "https://github.com/dancho133/islanddanik",
+  "license": "MIT",
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/dancho133/islanddanik/releases/download/v2.4.0/LightIsland.exe",
+      "hash": "0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  },
+  "bin": "LightIsland.exe",
+  "shortcuts": [
+    [
+      "LightIsland.exe",
+      "Light Island"
+    ]
+  ],
+  "checkver": "github",
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/dancho133/islanddanik/releases/download/v$version/LightIsland.exe"
+      }
+    }
+  }
+}

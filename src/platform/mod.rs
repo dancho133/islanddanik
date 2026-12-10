@@ -22,6 +22,7 @@ pub const SENSOR_BATTERY: usize = 3;
 pub const SENSOR_GAMEMODE: usize = 4;
 pub const SENSOR_NOTIFICATION: usize = 5;
 pub const SENSOR_SHELF: usize = 6;
+pub const SENSOR_AUTOSTART: usize = 7;
 
 /// Posts a lightweight notification from background sensor threads to the UI HWND without blocking.
 pub fn post_sensor_wake(hwnd_raw: isize, sensor_id: usize) {

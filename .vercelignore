@@ -1,0 +1,13 @@
+target/
+.git/
+src/
+docs/
+assets/
+packaging/
+scripts/
+bucket/
+design-reference/
+logs/
+*.exe
+*.pdb
+*.log

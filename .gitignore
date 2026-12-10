@@ -1,9 +1,11 @@
 /target/
 **/*.pdb
 *.exe
+*.msix
 !design-reference/**
 .DS_Store
 Thumbs.db
 logs/
 *.log
 .superpowers/
+.vercel

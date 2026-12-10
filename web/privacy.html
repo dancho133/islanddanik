@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Privacy Policy — Light Island</title>
+  <link rel="icon" type="image/svg+xml" href="/assets/light-island-logo.svg" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="wrap topbar-inner">
+      <a href="/" class="brand">
+        <img src="/assets/light-island-logo.svg" alt="Light Island" />
+        <span>Light Island</span>
+        <span class="badge-ver">v2.4.0</span>
+      </a>
+      <div class="nav-actions">
+        <div class="lang-switch" role="group" aria-label="Language">
+          <button class="lang-btn active" data-lang="en" type="button">EN</button>
+          <button class="lang-btn" data-lang="ru" type="button">RU</button>
+        </div>
+        <a class="btn btn-ghost" href="/">Home</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <article class="policy-box">
+      <h1 data-i18n="privTitle">Privacy Policy — Light Island</h1>
+      <p><strong data-i18n="privUpdated">Effective Date: December 10, 2026</strong></p>
+      <p data-i18n="privIntro">Light Island is a local-first Windows 11 desktop utility distributed under the MIT License. Your privacy is absolute: the application collects zero telemetry and operates completely offline.</p>
+
+      <h2 data-i18n="privH1">1. Zero Data Collection or Transmission</h2>
+      <p data-i18n="privP1">Light Island does not integrate any analytics SDKs, crash reporting services, advertising identifiers, accounts, or background network updaters. Nothing is transmitted to our servers or third parties.</p>
+
+      <h2 data-i18n="privH2">2. Local Data Processed Strictly On-Device</h2>
+      <p data-i18n="privP2">All data needed for overlay functionality stays locally in your Windows user session (%LOCALAPPDATA%\LightIsland\): configuration settings, optional Quick Launch paths, local notes/reminders, clipboard history (transient in RAM, never synced), area screenshots stored in screenshots\, Windows SMTC media titles/artwork, and active Bluetooth battery percentages.</p>
+
+      <h2 data-i18n="privH3">3. Windows Capabilities &amp; Permissions</h2>
+      <p data-i18n="privP3">Packaged MSIX builds declare runFullTrust and a user-controlled StartupTask so desktop hotkeys, media controls, layered transparency, and optional Run at Startup function properly on Windows 11.</p>
+
+      <h2 data-i18n="privH4">4. External Links</h2>
+      <p data-i18n="privP4">This website and the GitHub repository contain outbound links (e.g., GitHub Releases and Microsoft Store). Navigating to third-party platforms opens external browser pages governed by their respective privacy policies.</p>
+    </article>
+  </main>
+
+  <footer>
+    <div class="wrap footer-row">
+      <span>Light Island · MIT Open Source · dancho133/islanddanik</span>
+      <div class="footer-links">
+        <a href="/">Home</a>
+        <a href="https://github.com/dancho133/islanddanik" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </div>
+    </div>
+  </footer>
+  <script src="/app.js"></script>
+</body>
+</html>

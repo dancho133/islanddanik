@@ -1,0 +1,20 @@
+PackageIdentifier: dancho133.LightIsland
+PackageVersion: 2.4.0
+PackageLocale: en-US
+Publisher: dancho133
+PublisherUrl: https://github.com/dancho133/islanddanik
+PackageName: Light Island
+PackageUrl: https://light-island-win.vercel.app
+License: MIT
+LicenseUrl: https://github.com/dancho133/islanddanik/blob/main/LICENSE
+PrivacyUrl: https://light-island-win.vercel.app/privacy
+ShortDescription: Featherweight pure-Rust Dynamic Island & productivity overlay for Windows 11.
+Tags:
+  - dynamic-island
+  - overlay
+  - rust
+  - windows-11
+  - productivity
+  - media-player
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0

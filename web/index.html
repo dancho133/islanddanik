@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Light Island — Dynamic Island for Windows 11 (Pure Rust)</title>
+  <meta name="description" content="Featherweight pure-Rust Dynamic Island overlay for Windows 11: <= 2.2 MB, < 10 MB RAM, Track & Clock alternation, Spotify Cover View, File Shelf, Bluetooth battery rings." />
+  <link rel="icon" type="image/svg+xml" href="/assets/light-island-logo.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&family=JetBrains+Mono:wght@500&family=Onest:wght@500;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="wrap topbar-inner">
+      <a href="/" class="brand">
+        <img src="/assets/light-island-logo.svg" alt="Light Island" />
+        <span>Light Island</span>
+        <span class="badge-ver">v2.4.0</span>
+      </a>
+      <nav class="nav-links">
+        <a href="#features" data-i18n="navFeatures">Features</a>
+        <a href="#comparison" data-i18n="navCompare">Comparison</a>
+        <a href="#install" data-i18n="navInstall">Install</a>
+        <a href="/privacy" data-i18n="navPrivacy">Privacy</a>
+      </nav>
+      <div class="nav-actions">
+        <div class="lang-switch" role="group" aria-label="Language">
+          <button class="lang-btn active" data-lang="en" type="button">EN</button>
+          <button class="lang-btn" data-lang="ru" type="button">RU</button>
+        </div>
+        <a class="btn btn-primary" href="https://github.com/dancho133/islanddanik" target="_blank" rel="noopener noreferrer" data-i18n="starBtn">Star on GitHub</a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero wrap">
+      <div class="eyebrow">
+        <span class="eyebrow-dot"></span>
+        <span data-i18n="eyebrow">Pure Rust · Zero Telemetry · Open Source MIT</span>
+      </div>
+      <h1 data-i18n="heroTitle">Dynamic Island for Windows 11. Built like native OS silicon.</h1>
+      <p class="hero-sub" data-i18n="heroSub">Sub-2.2 MB pure-Rust overlay with 144/240/360 Hz springs, Spotify cover zoom, Track ↔ Clock alternation, drag-out File Shelf, Bluetooth battery rings, and 3D snowfall.</p>
+      <div class="hero-cta">
+        <a class="btn btn-primary" href="https://github.com/dancho133/islanddanik/releases" target="_blank" rel="noopener noreferrer" data-i18n="dlBtn">Download v2.4.0</a>
+        <a class="btn btn-ghost" href="#install" data-i18n="navInstall">Install</a>
+        <a class="btn btn-ghost" href="/privacy" data-i18n="navPrivacy">Privacy</a>
+      </div>
+
+      <div class="sim-stage">
+        <div class="sim-desktop">
+          <div id="simPill" class="island-pill has-snow" data-mode="cycle">
+            <!-- Idle Clock -->
+            <div class="view v-idle" data-view="idle">21:28</div>
+
+            <!-- Compact Media -->
+            <div class="view v-compact" data-view="compact" data-open-deck>
+              <div class="art-mini"></div>
+              <div class="c-title">Только сегодня</div>
+              <div class="ring-mini" title="Redmi Buds 6 Lite"></div>
+              <div class="eq-bars"><span></span><span></span><span></span><span></span><span></span></div>
+            </div>
+
+            <!-- Expanded Two-Row Media Deck -->
+            <div class="view v-expanded" data-view="deck">
+              <div class="exp-header">
+                <div class="tab-row">
+                  <span class="tab-ico">H</span>
+                  <span class="tab-ico on">EQ</span>
+                  <span class="tab-ico">BT</span>
+                  <span class="tab-ico">TM</span>
+                  <span class="tab-ico">SH</span>
+                  <span class="tab-ico">NT</span>
+                </div>
+                <div class="util-row">
+                  <span class="tab-ico">Shot</span>
+                  <span class="tab-ico">Pin</span>
+                  <span class="tab-ico">Set</span>
+                </div>
+              </div>
+              <div class="deck-hero">
+                <button class="art-btn" type="button" data-open-cover title="Toggle Cover Art Showcase">2010</button>
+                <div class="meta-col">
+                  <h4>Только сегодня</h4>
+                  <p>Basta, GUF</p>
+                </div>
+                <div class="eq-bars"><span></span><span></span><span></span><span></span><span></span></div>
+              </div>
+              <div class="seek-wrap">
+                <input class="seek-input" type="range" min="0" max="339" value="94" aria-label="Seek timeline" />
+                <div class="seek-times"><span data-pos-time>1:34</span><span data-rem-time>-4:05</span></div>
+              </div>
+              <div class="deck-tray">
+                <div class="deck-row-a">
+                  <div class="glass-cap">BT · 60% ›</div>
+                  <div class="glass-cap">Mix</div>
+                  <div class="transport-cap">
+                    <button class="t-btn" type="button" aria-label="Previous">⏮</button>
+                    <button class="t-btn play" type="button" data-play-toggle aria-label="Play or Pause">⏸</button>
+                    <button class="t-btn" type="button" aria-label="Next">⏭</button>
+                  </div>
+                </div>
+                <div class="vol-row-b">
+                  <span>🔊</span>
+                  <input class="vol-slider" type="range" min="0" max="100" value="83" aria-label="Master Volume" />
+                  <span class="vol-pct" data-vol-pct>83%</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Spotify Cover Showcase -->
+            <div class="view v-expanded" data-view="cover">
+              <div class="exp-header">
+                <div class="tab-row">
+                  <span class="tab-ico">H</span>
+                  <span class="tab-ico on">EQ</span>
+                  <span class="tab-ico">BT</span>
+                  <span class="tab-ico">TM</span>
+                  <span class="tab-ico">SH</span>
+                  <span class="tab-ico">NT</span>
+                </div>
+                <div class="util-row">
+                  <span class="tab-ico">Pin</span>
+                </div>
+              </div>
+              <div class="cz-body">
+                <div class="cz-art" data-open-cover title="Click to return">
+                  <span>БАСТА / ГУФ · 2010</span>
+                  <span>Spotify Showcase</span>
+                </div>
+                <div class="cz-right">
+                  <div class="cz-top">
+                    <div class="eq-bars"><span></span><span></span><span></span><span></span><span></span></div>
+                    <button class="back-chip" type="button" data-open-deck data-i18n="backLabel">Back</button>
+                  </div>
+                  <h4 class="cz-title">Только сегодня</h4>
+                  <p class="cz-artist">Basta, GUF</p>
+                  <input class="seek-input" type="range" min="0" max="339" value="94" aria-label="Cover Seek" />
+                  <div class="seek-times"><span data-pos-time>1:34</span><span data-rem-time>-4:05</span></div>
+                  <div class="transport-cap" style="height: 38px;">
+                    <button class="t-btn" type="button">⏮</button>
+                    <button class="t-btn play" type="button" data-play-toggle>⏸</button>
+                    <button class="t-btn" type="button">⏭</button>
+                  </div>
+                  <div class="vol-row-b" style="height: 32px;">
+                    <span>🔊</span>
+                    <input class="vol-slider" type="range" min="0" max="100" value="83" aria-label="Cover Volume" />
+                    <span class="vol-pct" data-vol-pct>83%</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- File Shelf 2x2 -->
+            <div class="view v-expanded" data-view="shelf">
+              <div class="exp-header">
+                <div class="tab-row">
+                  <span class="tab-ico">H</span>
+                  <span class="tab-ico">EQ</span>
+                  <span class="tab-ico">BT</span>
+                  <span class="tab-ico">TM</span>
+                  <span class="tab-ico on">SH</span>
+                  <span class="tab-ico">NT</span>
+                </div>
+                <div class="util-row"><span class="tab-ico">Clear</span></div>
+              </div>
+              <div class="shelf-grid">
+                <div class="shelf-card"><div class="shelf-thumb"></div><div class="shelf-meta"><span>capture_01.png</span><span>just now</span></div></div>
+                <div class="shelf-card"><div class="shelf-thumb"></div><div class="shelf-meta"><span>notes_ui.png</span><span>2m ago</span></div></div>
+                <div class="shelf-card"><div class="shelf-thumb"></div><div class="shelf-meta"><span>diagram.png</span><span>8m ago</span></div></div>
+                <div class="shelf-card"><div class="shelf-thumb"></div><div class="shelf-meta"><span>export.pdf</span><span>14m ago</span></div></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="sim-hint">
+            <span id="simStatus" data-i18n="simLiveCycle">Alternating: Track (7.5s) ↔ Clock (2.5s)</span>
+            <span>60–360 Hz QPC</span>
+          </div>
+        </div>
+
+        <div class="sim-controls">
+          <button class="sim-pill active" data-sim="cycle" type="button" data-i18n="modeCycle">Track ↔ Clock Cycle</button>
+          <button class="sim-pill" data-sim="deck" type="button" data-i18n="modeDeck">Two-Row Player</button>
+          <button class="sim-pill" data-sim="cover" type="button" data-i18n="modeCover">Spotify Cover View</button>
+          <button class="sim-pill" data-sim="shelf" type="button" data-i18n="modeShelf">File Shelf 2×2</button>
+          <button class="sim-pill" data-sim="idle" type="button" data-i18n="modeIdle">Clock Only</button>
+          <button class="sim-pill active" id="btnSnow" type="button" data-i18n="modeSnow">Snowfall 3D</button>
+        </div>
+      </div>
+
+      <div class="metrics">
+        <div class="metric"><strong data-i18n="mSizeVal">≤ 2.2 MB</strong><span data-i18n="mSizeLbl">Single portable binary</span></div>
+        <div class="metric"><strong data-i18n="mRamVal">&lt; 10 MB</strong><span data-i18n="mRamLbl">Private Working Set RAM</span></div>
+        <div class="metric"><strong data-i18n="mHzVal">144–360 Hz</strong><span data-i18n="mHzLbl">QPC WaitableTimer springs</span></div>
+        <div class="metric"><strong data-i18n="mLangVal">EN / RU</strong><span data-i18n="mLangLbl">Live in Settings &amp; Tray</span></div>
+      </div>
+    </section>
+
+    <section id="features" class="wrap">
+      <h2 class="sec-title" data-i18n="featTitle">Everything sits at the top edge — cleanly out of your way.</h2>
+      <p class="sec-sub" data-i18n="featSub">Crafted in Pure Rust over tiny-skia, DirectWrite, and UpdateLayeredWindow with zero Chromium or Electron bloat.</p>
+      <div class="features-grid">
+        <article class="card"><h3 data-i18n="f1T">Track ↔ Clock Compatibility</h3><p data-i18n="f1D">Alternates playing media (7.5s) and minimal clock (2.5s) in the collapsed pill, freezing smoothly on pointer hover.</p></article>
+        <article class="card"><h3 data-i18n="f2T">Two-Row Deck &amp; Spotify View</h3><p data-i18n="f2D">Balanced lower controls with full-width volume bar plus clickable album artwork that opens a rich 232×232 showcase.</p></article>
+        <article class="card"><h3 data-i18n="f3T">Visual 2×2 File Shelf</h3><p data-i18n="f3D">Drop files or capture screenshots (Ctrl+Alt+X) with live relative timestamps (just now, 2m ago), Lightbox preview, and OLE drag-out.</p></article>
+        <article class="card"><h3 data-i18n="f4T">Verified Wireless Battery</h3><p data-i18n="f4D">Checks real Bluetooth link status and newest Windows PKEY battery timestamps — never shows phantom offline headphones.</p></article>
+        <article class="card"><h3 data-i18n="f5T">MSIX, WinGet &amp; Scoop Ready</h3><p data-i18n="f5D">Supports native Windows Package StartupTask for Microsoft Store alongside instant portable, WinGet, and Scoop installs.</p></article>
+        <article class="card"><h3 data-i18n="f6T">100% Local &amp; Private</h3><p data-i18n="f6D">No ads, no analytics, no accounts, and zero background updater daemons. Everything stays in %LOCALAPPDATA%\LightIsland.</p></article>
+      </div>
+    </section>
+
+    <section id="comparison" class="wrap">
+      <h2 class="sec-title" data-i18n="cmpTitle">Light Island vs. Paid Alternatives</h2>
+      <p class="sec-sub" data-i18n="cmpSub">Honest engineering differences against closed-source notch apps such as NotchPixel ($9.99).</p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th data-i18n="thSpec">Capability</th>
+              <th data-i18n="thLi">Light Island (MIT Open Source)</th>
+              <th data-i18n="thAlt">NotchPixel (Paid Store App)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td data-i18n="r1k">Price &amp; Source</td><td class="good" data-i18n="r1a">Free forever · Auditable MIT Rust code</td><td data-i18n="r1b">$9.99 paid closed binary</td></tr>
+            <tr><td data-i18n="r2k">Footprint &amp; RAM</td><td class="good" data-i18n="r2a">~2.1 MB exe · &lt; 10 MB private RAM</td><td data-i18n="r2b">Heavier framework runtime</td></tr>
+            <tr><td data-i18n="r3k">Track + Clock &amp; Spotify Cover View</td><td class="good" data-i18n="r3a">10s auto-cycle + interactive 232px cover view</td><td data-i18n="r3b">Fixed compact states</td></tr>
+            <tr><td data-i18n="r4k">File Shelf &amp; Screenshot Lightbox</td><td class="good" data-i18n="r4a">Relative timestamps + drag-out + Space/X capture</td><td data-i18n="r4b">Basic tray drop</td></tr>
+            <tr><td data-i18n="r5k">Installers</td><td class="good" data-i18n="r5a">MSIX Store, WinGet, Scoop &amp; Portable .exe</td><td data-i18n="r5b">Store only</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="install" class="wrap">
+      <h2 class="sec-title" data-i18n="instTitle">Install in 10 seconds</h2>
+      <p class="sec-sub" data-i18n="instSub">Choose Scoop, WinGet, GitHub Release, or inspect the source directly before running.</p>
+      <div class="install-grid">
+        <div class="card">
+          <h3 data-i18n="instScoopT">Scoop Bucket (Zero approval wait)</h3>
+          <div class="cmd-box">
+            <code id="cmdScoop">scoop bucket add light-island https://github.com/dancho133/islanddanik; scoop install light-island</code>
+            <button class="copy-btn" type="button" data-copy-target="cmdScoop" data-i18n="copyLabel">Copy</button>
+          </div>
+        </div>
+        <div class="card">
+          <h3 data-i18n="instWingetT">WinGet / GitHub Release</h3>
+          <div class="cmd-box">
+            <code id="cmdWinget">winget install dancho133.LightIsland</code>
+            <button class="copy-btn" type="button" data-copy-target="cmdWinget" data-i18n="copyLabel">Copy</button>
+          </div>
+        </div>
+      </div>
+      <div class="trust-note">
+        <strong data-i18n="smartTitle">Note on Windows SmartScreen:</strong>
+        <span data-i18n="smartBody">Standalone open-source executables compiled on GitHub Actions do not carry a paid $400/yr EV signing certificate, so Windows Defender SmartScreen may show a blue prompt on first launch. You can verify exact source builds in GitHub Actions or click More info -&gt; Run anyway (or wait for the signed Microsoft Store MSIX listing).</span>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap footer-row">
+      <span data-i18n="footNote">Pure Rust · Windows 11 x64 · Released under MIT License</span>
+      <div class="footer-links">
+        <a href="https://github.com/dancho133/islanddanik" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="https://github.com/dancho133/islanddanik/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+        <a href="/privacy" data-i18n="navPrivacy">Privacy</a>
+      </div>
+    </div>
+  </footer>
+  <script src="/app.js"></script>
+</body>
+</html>

@@ -25,8 +25,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_core::Interface;
 
-pub const MAX_COVER_CACHE: usize = 5;
-pub const MAX_COVER_DIM: u32 = 128;
+pub const MAX_COVER_CACHE: usize = 2;
+pub const MAX_COVER_DIM: u32 = 320;
 const MAX_FAILED_COVER_CACHE: usize = 32;
 const MAX_WIC_SOURCE_DIM: u32 = 8192;
 const WINRT_ASYNC_TIMEOUT_MS: u64 = 1_500;
@@ -821,9 +821,9 @@ mod tests {
     }
 
     #[test]
-    fn cover_lru_evicts_oldest_beyond_5() {
+    fn cover_lru_evicts_oldest_beyond_cache_cap() {
         let mut cache = CoverLruCache::default();
-        for i in 0..7 {
+        for i in 0..4 {
             cache.insert(
                 format!("k{i}"),
                 Arc::new(CoverArt {
@@ -832,15 +832,15 @@ mod tests {
                     bgra_premul: vec![i as u8; 16],
                 }),
             );
-            if i == 5 {
-                assert!(cache.get_mut_promote("k1").is_some());
+            if i == 1 {
+                assert!(cache.get_mut_promote("k0").is_some());
             }
         }
-        assert_eq!(cache.len(), 5);
+        assert_eq!(cache.len(), MAX_COVER_CACHE);
         assert!(cache.get_mut_promote("k0").is_none());
-        assert!(cache.get_mut_promote("k2").is_none());
-        assert!(cache.get_mut_promote("k1").is_some());
-        assert!(cache.get_mut_promote("k6").is_some());
+        assert!(cache.get_mut_promote("k1").is_none());
+        assert!(cache.get_mut_promote("k2").is_some());
+        assert!(cache.get_mut_promote("k3").is_some());
     }
 
     #[test]
