@@ -61,6 +61,10 @@ fn rasterize_hicon(hicon: HICON, sz: i32) -> Option<ExtractedIcon> {
     }
     unsafe {
         let screen_dc = GetDC(None);
+        if screen_dc.is_invalid() {
+            let _ = DestroyIcon(hicon);
+            return None;
+        }
         let mem_dc = CreateCompatibleDC(Some(screen_dc));
         if mem_dc.is_invalid() {
             let _ = ReleaseDC(None, screen_dc);
@@ -86,7 +90,21 @@ fn rasterize_hicon(hicon: HICON, sz: i32) -> Option<ExtractedIcon> {
             let _ = DestroyIcon(hicon);
             return None;
         };
+        if bits.is_null() {
+            let _ = DeleteObject(dib.into());
+            let _ = DeleteDC(mem_dc);
+            let _ = ReleaseDC(None, screen_dc);
+            let _ = DestroyIcon(hicon);
+            return None;
+        }
         let old = SelectObject(mem_dc, HGDIOBJ(dib.0));
+        if old.is_invalid() {
+            let _ = DeleteObject(dib.into());
+            let _ = DeleteDC(mem_dc);
+            let _ = ReleaseDC(None, screen_dc);
+            let _ = DestroyIcon(hicon);
+            return None;
+        }
         let len = (sz as usize) * (sz as usize) * 4;
         std::ptr::write_bytes(bits as *mut u8, 0, len);
         let drew = DrawIconEx(mem_dc, 0, 0, hicon, sz, sz, 0, None, DI_NORMAL).is_ok();

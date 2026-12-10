@@ -69,14 +69,18 @@ pub fn crop_bgra_region(
     rw: u32,
     rh: u32,
 ) -> Option<(Vec<u8>, Vec<u8>)> {
-    if rw == 0 || rh == 0 || rx + rw > src_w || ry + rh > src_h {
+    if rw == 0
+        || rh == 0
+        || rx.checked_add(rw).is_none_or(|end| end > src_w)
+        || ry.checked_add(rh).is_none_or(|end| end > src_h)
+    {
         return None;
     }
-    let expected = (src_w as usize) * (src_h as usize) * 4;
+    let expected = (src_w as usize).checked_mul(src_h as usize)?.checked_mul(4)?;
     if src_bgra.len() < expected {
         return None;
     }
-    let out_len = (rw as usize) * (rh as usize) * 4;
+    let out_len = (rw as usize).checked_mul(rh as usize)?.checked_mul(4)?;
     let mut bgra = Vec::with_capacity(out_len);
     let mut rgba = Vec::with_capacity(out_len);
     let src_stride = (src_w as usize) * 4;
@@ -237,7 +241,7 @@ pub fn capture_virtual_screen_bgra() -> Result<(i32, i32, u32, u32, Vec<u8>), St
     }
 }
 
-fn create_dib_from_bgra(bgra: &[u8], w: u32, h: u32) -> Result<CaptureDib, String> {
+fn create_dib_from_bgra(bgra: Vec<u8>, w: u32, h: u32) -> Result<CaptureDib, String> {
     unsafe {
         let screen_dc = GetDC(None);
         let mem_dc = CreateCompatibleDC(Some(screen_dc));
@@ -270,14 +274,15 @@ fn create_dib_from_bgra(bgra: &[u8], w: u32, h: u32) -> Result<CaptureDib, Strin
             let _ = DeleteDC(mem_dc);
             return Err("SelectObject failed".into());
         }
-        if !bits.is_null() && bgra.len() == (w as usize * h as usize * 4) {
+        let expected_len = (w as usize).checked_mul(h as usize).and_then(|n| n.checked_mul(4));
+        if !bits.is_null() && expected_len == Some(bgra.len()) {
             std::ptr::copy_nonoverlapping(bgra.as_ptr(), bits as *mut u8, bgra.len());
         }
         Ok(CaptureDib {
             mem_dc,
             bmp,
             old,
-            bgra: bgra.to_vec(),
+            bgra,
             width: w,
             height: h,
         })
@@ -625,7 +630,7 @@ pub fn begin_area_screenshot(owner_raw: isize, save_dir: PathBuf) -> bool {
 
 fn run_capture_session(save_dir: PathBuf) -> Result<Option<PathBuf>, String> {
     let (vx, vy, vw, vh, bgra) = capture_virtual_screen_bgra()?;
-    let dib = create_dib_from_bgra(&bgra, vw, vh)?;
+    let dib = create_dib_from_bgra(bgra, vw, vh)?;
 
     unsafe {
         let screen_dc = GetDC(None);
@@ -741,7 +746,7 @@ mod tests {
             let src_dc = CreateCompatibleDC(Some(sdc));
             let dst_dc = CreateCompatibleDC(Some(sdc));
             let _ = ReleaseDC(None, sdc);
-            let src_dib = create_dib_from_bgra(&[10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255, 100, 110, 120, 255], 2, 2)
+            let src_dib = create_dib_from_bgra(vec![10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255, 100, 110, 120, 255], 2, 2)
                 .expect("create_dib_from_bgra 2x2");
             let mut out_bits: *mut core::ffi::c_void = std::ptr::null_mut();
             let bmi = BITMAPINFO {

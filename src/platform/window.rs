@@ -198,19 +198,21 @@ fn query_display_period_qpc(hwnd: HWND, mon: &MonitorInfo, qpc_freq: i64) -> (u3
         60
     };
 
+    let _ = hwnd;
     if mon.is_primary {
         let mut ti = DWM_TIMING_INFO {
             cbSize: size_of::<DWM_TIMING_INFO>() as u32,
             ..Default::default()
         };
-        if unsafe { DwmGetCompositionTimingInfo(hwnd, &mut ti) }.is_ok()
+        // Per Win32 spec (Windows 8.1+), hwnd MUST be NULL for DwmGetCompositionTimingInfo.
+        if unsafe { DwmGetCompositionTimingInfo(HWND::default(), &mut ti) }.is_ok()
             && ti.rateRefresh.uiDenominator > 0
             && ti.qpcRefreshPeriod > 0
         {
             let dwm_hz =
                 (ti.rateRefresh.uiNumerator as f64) / (ti.rateRefresh.uiDenominator as f64);
             if (24.0..=500.0).contains(&dwm_hz)
-                && (dwm_hz - dm_hz as f64).abs() <= 2.5
+                && (dm_hz <= 60 || (dwm_hz - dm_hz as f64).abs() <= 2.5)
             {
                 let period_qpc = ((qpc_freq as f64) / dwm_hz).round().max(1.0) as i64;
                 return (dwm_hz.round() as u32, period_qpc);
@@ -462,6 +464,7 @@ struct AppController {
     home_month_offset: i32,
     last_cursor_halfsec: u64,
     last_collapsed_click_expand_ms: u64,
+    last_input_ms: u64,
 }
 
 impl Drop for AppController {
@@ -502,9 +505,11 @@ impl AppController {
     }
 
     fn collapse_island(&mut self) {
+        let now_ms = self.clock.now_ms();
         if !self.arbiter.pinned {
             self.shelf_preview_idx = None;
             self.media_cover_zoom = false;
+            self.arbiter.reset_media_cycle(now_ms);
         }
         self.arbiter.collapse();
     }
@@ -750,7 +755,10 @@ impl AppController {
         if !self.window_shown || self.hidden_for_screenshot {
             return false;
         }
-        if self.arbiter.is_animating()
+        if self.dirty
+            || self.position_dirty
+            || now_ms.saturating_sub(self.last_input_ms) < 300
+            || self.arbiter.is_animating()
             || self.eq_settling
             || self.arbiter.hover_since_ms.is_some()
             || self.drag_seek
@@ -1086,8 +1094,10 @@ impl AppController {
 
         let eq_visible = snap.media_playing
             && !audio_snap.muted
-            && ((matches!(visual, IslandVisualState::Compact | IslandVisualState::Split)
+            && (((matches!(visual, IslandVisualState::Compact | IslandVisualState::Split)
                 && self.arbiter.is_media_visible(&snap))
+                || (visual == IslandVisualState::Idle
+                    && self.arbiter.is_media_clock_cycle_eligible(&snap)))
                 || (visual == IslandVisualState::Expanded
                     && matches!(
                         self.arbiter.active_tab,
@@ -1404,9 +1414,12 @@ impl AppController {
             HitTarget::NextTrack => self.media.send(MediaCommand::Next),
             HitTarget::SeekBar => self.apply_seek_at(x_dip, layout, now_ms),
             HitTarget::ToggleCoverArtView => {
-                self.media_cover_zoom = !self.media_cover_zoom;
-                if self.media_cover_zoom {
-                    self.mixer_open = false;
+                let m = self.media.snapshot();
+                if self.media_cover_zoom || !m.title.is_empty() || m.cover.is_some() {
+                    self.media_cover_zoom = !self.media_cover_zoom;
+                    if self.media_cover_zoom {
+                        self.mixer_open = false;
+                    }
                 }
             }
             HitTarget::ToggleMixer => {
@@ -1705,16 +1718,18 @@ impl AppController {
     }
 
     fn toggle_compact_clock_cycle(&mut self, now_ms: u64) {
+        let s = tr(self.cfg.language);
+        if !self.cfg.idle_show_clock {
+            self.show_toast(s.toast_clock_cycle_need_idle, now_ms);
+            return;
+        }
         self.cfg.compact_clock_cycle = !self.cfg.compact_clock_cycle;
         self.arbiter.compact_clock_cycle = self.cfg.compact_clock_cycle;
         if self.cfg.compact_clock_cycle {
             self.arbiter.reset_media_cycle(now_ms);
         }
         self.save_cfg();
-        let s = tr(self.cfg.language);
-        let msg = if self.cfg.compact_clock_cycle && !self.cfg.idle_show_clock {
-            s.toast_clock_cycle_need_idle
-        } else if self.cfg.compact_clock_cycle {
+        let msg = if self.cfg.compact_clock_cycle {
             s.toast_clock_cycle_on
         } else {
             s.toast_clock_cycle_off
@@ -2175,6 +2190,7 @@ impl AppController {
                     self.home_calendar_open,
                     self.selected_date.is_some(),
                 );
+                self.last_input_ms = now_ms;
                 if matches!(target, Some(HitTarget::AppVolSlider(_)))
                     && let Some(HitTarget::AppVolSlider(idx)) = target
                     && let Some(sess) = self.cached_app_sessions.get(idx as usize).cloned()
@@ -2183,25 +2199,28 @@ impl AppController {
                     self.audio.set_app_volume(sess.pid, next);
                     if let Some(s) = self.cached_app_sessions.get_mut(idx as usize) {
                         s.volume_pct = (next * 100.0).round() as u8;
+                        if next > 0.01 {
+                            s.muted = false;
+                        }
                     }
                     self.dirty = true;
-                    self.on_frame_tick();
                 } else if visual != IslandVisualState::Expanded
                     || self.arbiter.active_tab == IslandTab::NowPlaying
                     || matches!(target, Some(HitTarget::VolumeMute | HitTarget::VolumeBar))
                 {
-                    let cur = (self.audio.snapshot().volume_pct as f32) / 100.0;
+                    let cur = self.arbiter.vol_level_spring.target.clamp(0.0, 1.0);
                     let next = (cur + steps * 0.04).clamp(0.0, 1.0);
                     self.audio.set_volume_scalar(next);
+                    self.arbiter.vol_level_spring.set_target(next);
                     if visual != IslandVisualState::Expanded {
                         self.arbiter.on_volume_event(now_ms);
                     }
                     self.dirty = true;
-                    self.on_frame_tick();
                 }
             }
             WM_MOUSEMOVE => {
                 let now_ms = self.clock.now_ms();
+                self.last_input_ms = now_ms;
                 if !self.hover_tracking {
                     let mut tme = TRACKMOUSEEVENT {
                         cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
@@ -2336,6 +2355,7 @@ impl AppController {
             }
             WM_LBUTTONDOWN => {
                 let now_ms = self.clock.now_ms();
+                self.last_input_ms = now_ms;
                 let (xd, yd) = pointer_dip(lparam, self.active_monitor.scale());
                 let (_, _, snap) = self.activity_snapshot();
                 let (visual, layout) = self.current_visual_and_layout(now_ms, &snap);
@@ -2828,6 +2848,7 @@ pub fn run_overlay_app() -> Result<(), String> {
             home_month_offset: 0,
             last_cursor_halfsec: 0,
             last_collapsed_click_expand_ms: 0,
+            last_input_ms: 0,
         }));
 
         let app_ptr = Box::into_raw(app_cell);
@@ -2857,10 +2878,16 @@ pub fn run_overlay_app() -> Result<(), String> {
         .ok();
         let _hi_guard = HandleGuard(hi_timer);
 
+        #[derive(Copy, Clone, PartialEq, Eq)]
+        enum PacingMode {
+            Idle,
+            Ambient60,
+            HighRate,
+        }
         let mut msg = MSG::default();
         let mut next_tick_qpc: i64 = 0;
         let mut armed_qpc: Option<i64> = None;
-        let mut was_high_rate = false;
+        let mut pacing_mode = PacingMode::Idle;
 
         'msg_loop: loop {
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
@@ -2877,15 +2904,20 @@ pub fn run_overlay_app() -> Result<(), String> {
                 let hi_rate = app.needs_high_rate_tick(now_ms);
                 let ambient = !hi_rate && app.needs_ambient_tick();
                 if hi_rate || ambient {
+                    let desired_mode = if hi_rate {
+                        PacingMode::HighRate
+                    } else {
+                        PacingMode::Ambient60
+                    };
                     let target_period = if hi_rate {
                         app.frame_period_qpc
                     } else {
                         // Cap ambient shimmer + snowfall to smooth 60 Hz when idle so CPU stays negligible.
                         (app.clock.freq_i64 / 60).max(1)
                     };
-                    if !was_high_rate {
+                    if pacing_mode != desired_mode {
                         next_tick_qpc = now_qpc;
-                        was_high_rate = true;
+                        pacing_mode = desired_mode;
                         armed_qpc = None;
                     }
                     let (due, updated) =
@@ -2907,8 +2939,8 @@ pub fn run_overlay_app() -> Result<(), String> {
                         .max(1.0) as i64;
                     Ok((true, Some(due_100ns), next_tick_qpc))
                 } else {
-                    if was_high_rate {
-                        was_high_rate = false;
+                    if pacing_mode != PacingMode::Idle {
+                        pacing_mode = PacingMode::Idle;
                         armed_qpc = None;
                     }
                     if (app.dirty || app.position_dirty) && app.window_shown && !app.hidden_for_screenshot {

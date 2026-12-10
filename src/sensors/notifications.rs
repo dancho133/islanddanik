@@ -169,20 +169,24 @@ pub fn parse_toast_xml(xml: &str) -> Option<ParsedToast> {
 }
 
 /// Scans `bytes` for complete `<toast ...>...</toast>` UTF-8 blocks and returns newly unseen parsed toasts.
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
 pub fn extract_new_toasts_from_bytes(
     bytes: &[u8],
     seen: &mut VecDeque<u64>,
 ) -> Vec<ParsedToast> {
     let mut out = Vec::new();
-    let text = String::from_utf8_lossy(bytes);
     let mut offset = 0usize;
-    while let Some(rel_start) = text[offset..].find("<toast") {
+    while let Some(rel_start) = find_subslice(&bytes[offset..], b"<toast") {
         let abs_start = offset + rel_start;
-        let Some(rel_end) = text[abs_start..].find("</toast>") else {
+        let Some(rel_end) = find_subslice(&bytes[abs_start..], b"</toast>") else {
             break;
         };
         let abs_end = abs_start + rel_end + 8;
-        let block = &text[abs_start..abs_end];
+        let block = String::from_utf8_lossy(&bytes[abs_start..abs_end]);
+        let block = block.as_ref();
         if let Some(parsed) = parse_toast_xml(block) {
             let key = format!("{}|{}", parsed.title, parsed.body);
             let h = fnv1a_64(key.as_bytes());
@@ -348,8 +352,17 @@ pub fn read_wal_tail(wal_path: &Path, cursor: &mut WalCursor) -> Vec<u8> {
     }
 }
 
+fn is_safe_local_avatar_path(path_str: &str) -> bool {
+    let b = path_str.as_bytes();
+    b.len() >= 3
+        && b[0].is_ascii_alphabetic()
+        && b[1] == b':'
+        && (b[2] == b'\\' || b[2] == b'/')
+        && !path_str.starts_with(r"\\")
+}
+
 fn load_avatar_wic(wic: &IWICImagingFactory, path_str: &str) -> Option<CoverArt> {
-    if path_str.is_empty() {
+    if !is_safe_local_avatar_path(path_str) {
         return None;
     }
     let meta = std::fs::metadata(path_str).ok()?;
@@ -603,8 +616,15 @@ impl NotificationMonitor {
                     let mut returned = 0u32;
                     if unsafe { GetOverlappedResult(dir_h.0, &overlapped, &mut returned, false) }
                         .is_err()
-                        || stop_bg.load(Ordering::Acquire)
                     {
+                        unsafe {
+                            let _ = CancelIoEx(dir_h.0, Some(&overlapped));
+                            let mut drained = 0u32;
+                            let _ = GetOverlappedResult(dir_h.0, &overlapped, &mut drained, true);
+                        }
+                        break;
+                    }
+                    if stop_bg.load(Ordering::Acquire) {
                         break;
                     }
 
