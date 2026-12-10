@@ -1004,10 +1004,14 @@ impl AppController {
             return;
         }
 
-        if now_ms.saturating_sub(self.battery_poll_tick_ms) >= 15_000
-            && self.arbiter.expanded
-            && self.arbiter.active_tab == IslandTab::Devices
-        {
+        let battery_interval_ms = if self.arbiter.expanded && self.arbiter.active_tab == IslandTab::Devices {
+            15_000
+        } else if !self.battery.snapshot().is_empty() || self.arbiter.is_media_visible(&snap) {
+            25_000
+        } else {
+            u64::MAX
+        };
+        if now_ms.saturating_sub(self.battery_poll_tick_ms) >= battery_interval_ms {
             self.battery_poll_tick_ms = now_ms;
             self.battery.trigger_refresh();
         }
