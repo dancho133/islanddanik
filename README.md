@@ -51,7 +51,11 @@
 
 ## Preview Gallery
 
-Real frames captured directly from the live v2.3.0 `tiny-skia` + DirectWrite compositor on both dark studio surfaces and pure `#FFFFFF` light backdrops:
+Real frames captured directly from the live v2.3.0 `tiny-skia` + DirectWrite compositor on both dark studio surfaces and pure `#FFFFFF` light backdrops (animated GIF preview stitched from those static captures below; live 144 Hz screen recording will follow from Windows):
+
+<p align="center">
+  <img src="assets/readme/demo-preview.gif" width="880" alt="Light Island animated preview cycling through Home Hub, Month Calendar, Monochrome Settings, and Pure White light-mode idle pill" />
+</p>
 
 <table>
   <tr>
@@ -82,7 +86,7 @@ Real frames captured directly from the live v2.3.0 `tiny-skia` + DirectWrite com
 
 | Metric | Electron / WebView2 Overlays | Light Island v2.3.0 (Pure Rust) |
 | :--- | :---: | :---: |
-| **Executable size** | ~150–200+ MB + runtime helpers | **1.7 MB** CI (`1,298,944` bytes) / **1.26 MB** local MinGW |
+| **Executable size** | ~150–200+ MB + runtime helpers | **2.12 MB** (`2,223,104` bytes) CI in v2.4.1 (`opt-level = 3` for `tiny-skia`) |
 | **Private RAM** | ~150–350+ MB | **6.50 MB** cold idle &bull; **8.79 MB** active warm (`PrivateMemorySize64`) |
 | **Idle CPU** | 1–5% background renderer | **0.0%** when hidden or static Idle (`MsgWaitForMultipleObjectsEx`) |
 | **Frame pacing** | Chromium vsync / IPC jitter | **2.83 ms** warm Expanded &bull; **3.30 ms** mid-transition (`< 6.94 ms` @ 144 Hz, `< 4.17 ms` @ 240 Hz) |
@@ -113,11 +117,29 @@ scoop bucket add light-island https://github.com/dancho133/islanddanik
 scoop install light-island
 ```
 
-### WinGet &amp; GitHub Release (`LightIsland.exe` / `LightIsland-x64.msix`)
+### WinGet (Submitted — Pending Review) &amp; GitHub Release (`LightIsland.exe` / `LightIsland-x64.msix`)
+Manifest submitted via [microsoft/winget-pkgs#504327](https://github.com/microsoft/winget-pkgs/pull/504327). Once merged:
 ```powershell
 winget install dancho133.LightIsland
 ```
-Or download portable `LightIsland.exe` (and CI-built `LightIsland-x64.msix`) directly from [GitHub Releases](https://github.com/dancho133/islanddanik/releases). Interactive browser demo &amp; Microsoft Store Privacy Policy live at [light-island-win.vercel.app](https://light-island.vercel.app) ([/privacy](https://light-island.vercel.app/privacy)).
+Right now, use Scoop above or download portable `LightIsland.exe` (`2.12 MB`) / CI-built `LightIsland-x64.msix` (`1.16 MB`) directly from [GitHub Releases](https://github.com/dancho133/islanddanik/releases/tag/v2.4.1). Interactive browser demo &amp; Microsoft Store Privacy Policy live at [light-island.vercel.app](https://light-island.vercel.app) ([/privacy](https://light-island.vercel.app/privacy)).
+
+## Windows SmartScreen FAQ
+
+**Why does Windows Defender SmartScreen show "Windows protected your PC"?**  
+`LightIsland.exe` is an independent, MIT-licensed binary without a paid EV code-signing certificate yet, so SmartScreen flags new releases by default until they build reputation or ship signed.
+
+**How to verify before running (v2.4.1):**
+* Compare the SHA-256 checksum locally in PowerShell:
+  ```powershell
+  Get-FileHash .\LightIsland.exe -Algorithm SHA256
+  ```
+  * `LightIsland.exe` (`2,223,104` bytes): `619F0C916DE0D35341A6E06A6BDAED2B4E2B449F559F5AAE4C4008CC57003703`
+  * `LightIsland-x64.msix` (`1,214,732` bytes): `2FC48073003EF3753C8A90A4CE0AEADE317AC91B4B2934E4D62975F69F0378FF`
+* Inspect the public build logs from `windows-latest` in [GitHub Actions](https://github.com/dancho133/islanddanik/actions/workflows/release.yml) or compile from source with `cargo build --release --locked --bin LightIsland`.
+* Requires **no administrator rights**, leaves all runtime data inside `%LOCALAPPDATA%\LightIsland\`, and sends **zero telemetry** (see [Privacy Policy](https://light-island.vercel.app/privacy)).
+
+If you trust the verified binary, click **More info &rarr; Run anyway**.
 
 ---
 

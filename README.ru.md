@@ -19,6 +19,11 @@
   <a href="README.md"><strong>English README</strong></a>
 </p>
 
+<p align="center">
+  <img src="assets/readme/demo-preview.gif" width="880" alt="Анимированное превью Light Island: главный хаб, календарь, настройки и компактная капсула на белом фоне" /><br/>
+  <sub>Превью собрано из реальных скриншотов рендера <code>tiny-skia</code> + DirectWrite (живое 144 Гц видео с Windows добавим отдельно).</sub>
+</p>
+
 ---
 
 ## Что нового в v2.4.1
@@ -40,10 +45,28 @@ scoop bucket add light-island https://github.com/dancho133/islanddanik
 scoop install light-island
 ```
 
-### WinGet / GitHub Releases
+### WinGet (на проверке) и GitHub Releases
+Заявка отправлена в [microsoft/winget-pkgs#504327](https://github.com/microsoft/winget-pkgs/pull/504327). После слияния PR:
 ```powershell
 winget install dancho133.LightIsland
 ```
+Прямо сейчас можно ставить через Scoop выше или скачать `LightIsland.exe` (`2.12 МБ`) / `LightIsland-x64.msix` (`1.16 МБ`) на странице [релиза v2.4.1](https://github.com/dancho133/islanddanik/releases/tag/v2.4.1).
+
+## Почему срабатывает Windows SmartScreen?
+
+У независимого open-source бинарника пока нет платного EV-сертификата подписи кода, поэтому Windows Defender SmartScreen по умолчанию показывает предупреждение «Система Windows защитила ваш компьютер» для новых релизов.
+
+**Как проверить файл `v2.4.1` перед запуском:**
+* Сверьте SHA-256 в PowerShell:
+  ```powershell
+  Get-FileHash .\LightIsland.exe -Algorithm SHA256
+  ```
+  * `LightIsland.exe` (`2,223,104` байт): `619F0C916DE0D35341A6E06A6BDAED2B4E2B449F559F5AAE4C4008CC57003703`
+  * `LightIsland-x64.msix` (`1,214,732` байт): `2FC48073003EF3753C8A90A4CE0AEADE317AC91B4B2934E4D62975F69F0378FF`
+* Бинарник собирается публично на `windows-latest` через [GitHub Actions](https://github.com/dancho133/islanddanik/actions/workflows/release.yml); также его можно собрать локально из открытого кода (`cargo build --release --locked --bin LightIsland`).
+* Права администратора **не требуются**, файлы хранятся в `%LOCALAPPDATA%\LightIsland\`, телеметрия **отсутствует** ([политика конфиденциальности](https://light-island.vercel.app/privacy)).
+
+После проверки нажмите **Подробнее &rarr; Выполнить в любом случае**.
 
 ## Лицензия
 
