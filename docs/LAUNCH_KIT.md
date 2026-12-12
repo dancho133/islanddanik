@@ -1,4 +1,4 @@
-# Light Island v2.4.0 — Microsoft Store & Organic Growth Launch Kit
+# Light Island v2.4.1 — Microsoft Store & Organic Growth Launch Kit
 
 ## 1. Microsoft Store Submission Checklist (Partner Center — `$19` One-Time Fee)
 
@@ -7,7 +7,7 @@
 3. Copy your assigned **Package Identity Name** (`Identity.Name`) and **Publisher** (`CN=...` GUID) from **Product Management -> Product Identity**.
 4. Rebuild the Store package with your Partner Center identity:
    ```powershell
-   .\scripts\build_msix.ps1 -ExePath target\release\LightIsland.exe -OutMsix target\LightIsland-Store.msix -Version "2.4.0.0" -Publisher "CN=YOUR-GUID-FROM-PARTNER-CENTER"
+   .\scripts\build_msix.ps1 -ExePath target\release\LightIsland.exe -OutMsix target\LightIsland-Store.msix -Version "2.4.1.0" -Publisher "CN=YOUR-GUID-FROM-PARTNER-CENTER"
    ```
    *(Or replace `Name`/`Publisher` in `packaging/msix/AppxManifest.xml` for CI tags).*
 5. Upload `LightIsland-Store.msix` into your Store submission:
@@ -28,7 +28,7 @@ Inspired by what performs on `r/Windows11` & Reels (`Stock Windows 11 -> Dynamic
 - **0.0–1.5s:** Empty top bar of Stock Windows 11 desktop + hook caption: *"Stock Windows 11 top bar vs 2 MB Pure Rust"*
 - **1.5–3.2s:** Light Island appears (`21:28` -> smooth Track ↔ Clock morph with `"Только сегодня"` / `"Midnight City"`, live white wireless earbuds ring `60%`, 3D top-rim snowfall).
 - **3.2–5.0s:** Cursor clicks cover thumbnail -> smooth expansion into **232×232 Spotify Cover Showcase** + drag `VolumeBar` slider + drop screenshot onto `File Shelf` (`just now`).
-- **5.0–7.0s:** Overlay badge: `Free · MIT · ~2.1 MB exe · < 10 MB RAM · scoop install light-island`. Pin link to GitHub / Vercel website in comments!
+- **5.0–7.0s:** Overlay badge: `Free · MIT · 2.12 MB exe · < 10 MB RAM · scoop install light-island`. Pin link to GitHub / Vercel website in comments!
 
 ### B. `r/Windows11` Post Draft
 **Title:** *I built a ~2 MB Dynamic Island for Windows 11 in pure Rust (< 10 MB RAM, open source MIT, no Electron)*  
@@ -41,7 +41,7 @@ Most desktop notch/island overlays wrap Electron or WebView2 and idle at 150–3
 - **Bilingual EN / RU UI**, zero telemetry, zero background updater.
 
 Try live demo without installing: `https://light-island.vercel.app`  
-Repo & binary (`v2.4.0`): `https://github.com/dancho133/islanddanik`  
+Repo & binary (`v2.4.1`): `https://github.com/dancho133/islanddanik`  
 Install via Scoop: `scoop bucket add light-island https://github.com/dancho133/islanddanik; scoop install light-island`
 
 ### C. `r/rust` / `Show HN` Post Draft

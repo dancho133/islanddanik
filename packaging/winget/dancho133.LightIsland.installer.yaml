@@ -1,11 +1,11 @@
 PackageIdentifier: dancho133.LightIsland
-PackageVersion: 2.4.0
+PackageVersion: 2.4.1
 InstallerType: portable
 Commands:
   - lightisland
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/dancho133/islanddanik/releases/download/v2.4.0/LightIsland.exe
-    InstallerSha256: 4ECDBDC698B55202ED711A9E1A00ED763B1DEC427516B6DC07F882BD04D9AFF6
+    InstallerUrl: https://github.com/dancho133/islanddanik/releases/download/v2.4.1/LightIsland.exe
+    InstallerSha256: 619F0C916DE0D35341A6E06A6BDAED2B4E2B449F559F5AAE4C4008CC57003703
 ManifestType: installer
 ManifestVersion: 1.6.0

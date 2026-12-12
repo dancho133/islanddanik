@@ -508,10 +508,10 @@
 
 <main>
   <section class="hero">
-    <div class="eyebrow"><span class="eyebrow-dot"></span> v2.4.0 &middot; Windows 11 &middot; Pure Rust &middot; EN / RU</div>
+    <div class="eyebrow"><span class="eyebrow-dot"></span> v2.4.1 &middot; Windows 11 &middot; Pure Rust &middot; EN / RU</div>
     <h1>Native Dynamic Island built for Windows 11.</h1>
     <p class="hero-lead">
-      A 2.05 MB single executable rasterized directly on Win32, DirectWrite, and tiny-skia.
+      A 2.12 MB single executable rasterized directly on Win32, DirectWrite, and tiny-skia.
       ~8.1 MB RAM, 240 Hz QPC spring pacing, Track &harr; Clock cycling, Spotify-style cover zoom, visual File Shelf v2, and zero Electron overhead.
     </p>
     <div class="hero-cta">
@@ -520,7 +520,7 @@
     </div>
     <div class="hero-telemetry">
       <span><strong>8.1 MB</strong> Private RAM</span>
-      <span><strong>2.05 MB</strong> Single .exe</span>
+      <span><strong>2.12 MB</strong> Single .exe</span>
       <span><strong>2.9 ms</strong> Render Budget</span>
       <span><strong>98 / 98</strong> Automated Tests</span>
     </div>
@@ -679,7 +679,7 @@
         <p>No Chromium process tree, no background updater daemons, and zero network telemetry.</p>
         <div class="scale-rows">
           <div>
-            <div class="scale-row-head"><span>Light Island (Rust)</span><code>8.1 MB RAM &middot; 2.05 MB .exe</code></div>
+            <div class="scale-row-head"><span>Light Island (Rust)</span><code>8.1 MB RAM &middot; 2.12 MB .exe</code></div>
             <div class="scale-track"><div class="scale-fill-rust"></div></div>
           </div>
           <div>
@@ -769,8 +769,8 @@
       Run portable <code>LightIsland.exe</code> with zero admin rights, install the Store-ready <code>.msix</code>, or update in one command via Scoop.
     </p>
     <div class="hero-cta" style="margin-bottom:18px;flex-wrap:wrap;">
-      <a class="btn btn-lg btn-white" href="https://github.com/dancho133/islanddanik/releases/download/v2.4.0/LightIsland.exe" target="_blank" rel="noopener" id="bottomDownload">Download v2.4.0 (.exe)</a>
-      <a class="btn btn-lg btn-glass" href="https://github.com/dancho133/islanddanik/releases/download/v2.4.0/LightIsland-x64.msix" target="_blank" rel="noopener">Download MSIX (.msix)</a>
+      <a class="btn btn-lg btn-white" href="https://github.com/dancho133/islanddanik/releases/download/v2.4.1/LightIsland.exe" target="_blank" rel="noopener" id="bottomDownload">Download v2.4.1 (.exe)</a>
+      <a class="btn btn-lg btn-glass" href="https://github.com/dancho133/islanddanik/releases/download/v2.4.1/LightIsland-x64.msix" target="_blank" rel="noopener">Download MSIX (.msix)</a>
       <a class="btn btn-lg btn-glass" href="https://github.com/dancho133/islanddanik" target="_blank" rel="noopener">Source on GitHub</a>
     </div>
     <div style="font-family:var(--mono-font);font-size:12px;color:var(--ink-muted);background:rgba(255,255,255,0.035);border:1px solid rgba(255,255,255,0.08);border-radius:999px;display:inline-block;padding:8px 16px;">
@@ -780,7 +780,7 @@
 </main>
 
 <footer>
-  <div>Light Island v2.4.0 &middot; Pure Rust for Windows 11 &middot; Built by <a href="https://github.com/dancho133" target="_blank" rel="noopener">Danial (dancho133)</a> &middot; MIT License</div>
+  <div>Light Island v2.4.1 &middot; Pure Rust for Windows 11 &middot; Built by <a href="https://github.com/dancho133" target="_blank" rel="noopener">Danial (dancho133)</a> &middot; MIT License</div>
   <div style="display:flex;gap:20px;">
     <a href="/privacy">Privacy Policy</a>
     <a href="https://github.com/dancho133/islanddanik" target="_blank" rel="noopener">Repository</a>
@@ -818,7 +818,7 @@
   document.getElementById('navGithub').innerHTML = svg('github', 15) + 'GitHub';
   document.getElementById('ctaDownload').innerHTML = svg('download', 16) + 'Download for Windows';
   document.getElementById('ctaGithub').innerHTML = svg('github', 16) + 'View Source (MIT)';
-  document.getElementById('bottomDownload').innerHTML = svg('download', 16) + 'Download v2.4.0 (.exe)';
+  document.getElementById('bottomDownload').innerHTML = svg('download', 16) + 'Download v2.4.1 (.exe)';
   document.getElementById('iconShield').innerHTML = svg('shieldLock', 18);
   document.getElementById('iconMixer').innerHTML = svg('waveform', 18);
   document.getElementById('iconShelf').innerHTML = svg('fileShelf', 18);
@@ -926,7 +926,7 @@
     { d: 'We', n: '2', lbl: 'Dec 2', tasks: [['Benchmark 144Hz budget', true], ['Verify clippy -D warnings', true]] },
     { d: 'Th', n: '3', lbl: 'Dec 3', tasks: [['Subset 4 OFL variable fonts', true], ['Build split font selector', true]] },
     { d: 'Fr', n: '4', lbl: 'Dec 4', tasks: [['Implement 3D snow heightfield', true], ['Fix AirPods Pro SVG seam', true]] },
-    { d: 'Sa', n: '5', lbl: 'Dec 10', tasks: [['Ship Light Island v2.4.0', true], ['Record 15s 60fps showcase', false], ['Add WASAPI mic mute pill', false]] },
+    { d: 'Sa', n: '5', lbl: 'Dec 10', tasks: [['Ship Light Island v2.4.1', true], ['Record 15s 60fps showcase', false], ['Add WASAPI mic mute pill', false]] },
     { d: 'Su', n: '6', lbl: 'Dec 6', tasks: [['Prepare winget manifest', false], ['Share launch on r/windows11', false]] },
   ];
   let selDay = 5;

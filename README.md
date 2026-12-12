@@ -10,8 +10,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/dancho133/islanddanik/releases/tag/v2.4.0">
-    <img src="https://img.shields.io/badge/Release-v2.4.0-F4F6FA?style=for-the-badge&labelColor=16181E" alt="Release v2.4.0" />
+  <a href="https://github.com/dancho133/islanddanik/releases/tag/v2.4.1">
+    <img src="https://img.shields.io/badge/Release-v2.4.1-F4F6FA?style=for-the-badge&labelColor=16181E" alt="Release v2.4.1" />
   </a>
   <a href="https://github.com/dancho133/islanddanik/actions/workflows/release.yml">
     <img src="https://img.shields.io/github/actions/workflow/status/dancho133/islanddanik/release.yml?branch=main&style=for-the-badge&label=CI%20Build&labelColor=16181E&color=D2D6DF" alt="GitHub Actions CI" />
@@ -24,7 +24,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/dancho133/islanddanik/releases/latest"><strong>Download v2.4.0 (.exe / .msix)</strong></a>
+  <a href="https://github.com/dancho133/islanddanik/releases/latest"><strong>Download v2.4.1 (.exe / .msix)</strong></a>
   &nbsp;&bull;&nbsp;
   <a href="https://light-island.vercel.app"><strong>Interactive Website</strong></a>
   &nbsp;&bull;&nbsp;
@@ -93,8 +93,9 @@ By rasterizing antialiased SDF geometry directly into a pre-allocated 32-bpp pre
 
 ---
 
-## Highlights (v2.4.0)
+## Highlights (v2.4.1)
 
+* **v2.4.1 High-Hz Input &amp; Security Hardening:** Split frame scheduler into 3-state `PacingMode` (`Idle` / `Ambient60` / `HighRate`) with a 300 ms native-rate window on hover, click, and wheel events, fixed `DwmGetCompositionTimingInfo(HWND::default())` Hz detection, enabled `opt-level = 3` for `tiny-skia` (`2.12 MB` exe), and added UNC/SMB toast avatar blocking, `CancelIoEx` overlapped drain, zero-copy screenshot DIB transfer, and byte-level notification WAL scanning.
 * **Collapsed Track &harr; Clock Alternation:** Automatically alternates between the active song title (`7.5s`) and minimal optical clock (`2.5s`) in the collapsed pill while playback is running (freezing cleanly while hovered so buttons never shift under the pointer), configurable via **"Clock w/ Track"** in Settings and tray menu.
 * **Balanced Two-Row Player &amp; Spotify-Style Artwork Showcase:** Expanded `NowPlaying` fills bottom workspace cleanly with larger `Devices` / `Mixer` / `Transport` controls and a full-width persistent Master Volume bar (`Mute + slider track + %`). Clicking the `76×76` album cover opens an interactive **`232×232` Spotify Cover View** with subtle clipped cover-palette ambient lighting (`<= 320 px` active cover decoding).
 * **Microsoft Store MSIX &amp; Native `StartupTask` Compatibility:** Uses runtime `GetCurrentPackageFullName` dispatch so MSIX Store installs manage Windows `StartupTask` (`LightIslandStartup`) cleanly via non-blocking MTA WinRT calls while portable / Scoop / WinGet builds use `HKCU\...\Run`.
